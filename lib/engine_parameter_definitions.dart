@@ -190,6 +190,15 @@ class EngineParameterDefinitions {
       help: 'Splash 1.6.1 起支持。auto 在 M5 及更新芯片的受支持 GPU 路径使用 INT8，其余保持 BF16。bf16 始终使用 BF16。',
     ),
     EngineParameterDefinition(
+      '--weights',
+      '权重加载方式',
+      'resources',
+      ParameterKind.choice,
+      choices: ['original', 'auto'],
+      initial: 'original',
+      help: 'Splash 1.7.4 起支持。original 按权重文件的原始格式加载；auto 把 16 位投影装成 Q8_0，占用更少内存，可能略微影响精度。持久缓存按加载方式区分，切换后首次请求会重新建立缓存。',
+    ),
+    EngineParameterDefinition(
       '--state-format',
       '循环状态格式',
       'resources',
