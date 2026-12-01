@@ -451,7 +451,11 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
         if (mounted) Navigator.pop(context);
       }
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) {
+        setState(
+          () => _error = error is StateError ? error.message : error.toString(),
+        );
+      }
     } finally {
       _testCancellation = null;
       if (mounted) {

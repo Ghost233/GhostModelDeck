@@ -2023,9 +2023,9 @@ class PublicGatewayServer {
           }, projection: JevDebugProjection.llmResponse),
         );
       } on DecisionCallFailure catch (error) {
-        return _upstreamError(error.kind.name);
+        return _upstreamError(error.kind.name, textError: error.message);
       } on OmlxRequestException catch (error) {
-        return _upstreamError(error.kind.name);
+        return _upstreamError(error.kind.name, textError: error.message);
       }
     });
   }
@@ -2117,9 +2117,9 @@ class PublicGatewayServer {
       if (!started) {
         // Headers are unsent until the first frame: reply truthfully.
         if (error is DecisionCallFailure) {
-          _sendUpstreamError(response, error.kind.name);
+          _sendUpstreamError(response, error.kind.name, error.message);
         } else if (error is OmlxRequestException) {
-          _sendUpstreamError(response, error.kind.name);
+          _sendUpstreamError(response, error.kind.name, error.message);
         } else if (error is HttpException) {
           // The client went away before the first frame.
           try {
@@ -2182,11 +2182,23 @@ class PublicGatewayServer {
     );
   }
 
-  (int, Map<String, Object?>) _upstreamError(String kind) {
+  (int, Map<String, Object?>) _upstreamError(String kind, {String? textError}) {
+    // Only known local protocol errors may affect the public message. Never
+    // expose an arbitrary engine error or raw response through the gateway.
+    final emptyText =
+        textError == TextProtocolException.emptyTextMessage ||
+        textError == 'oMLX 响应无效：${TextProtocolException.emptyTextMessage}';
     final (status, type, message) = switch (kind) {
       'notReady' => (503, 'model_not_ready', '模型实例未就绪'),
       'cancelled' => (499, 'cancelled', '请求已取消'),
       'timedOut' || 'timeout' => (504, 'upstream_timeout', '上游生成超时'),
+      'invalidResponse' => (
+        502,
+        'upstream_invalid_response',
+        emptyText
+            ? '上游引擎未返回非空正文；如果启用了思考，请检查输出 token 上限或关闭思考后重试。'
+            : '上游引擎返回的响应无效或不完整',
+      ),
       _ => (502, 'upstream_error', '上游引擎请求失败'),
     };
     return (
@@ -2197,8 +2209,12 @@ class PublicGatewayServer {
     );
   }
 
-  void _sendUpstreamError(HttpResponse response, String kind) {
-    final (status, body) = _upstreamError(kind);
+  void _sendUpstreamError(
+    HttpResponse response,
+    String kind,
+    String textError,
+  ) {
+    final (status, body) = _upstreamError(kind, textError: textError);
     _sendJson(response, status, body);
   }
 

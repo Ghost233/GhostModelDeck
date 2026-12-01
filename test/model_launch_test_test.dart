@@ -64,6 +64,10 @@ void main() {
             'seed': parseGenerationSeed(seed),
             'max_tokens': null,
             'temperature': 0,
+            'chat_template_kwargs': {
+              'enable_thinking': true,
+              'preserve_thinking': true,
+            },
           }),
         ),
         cancellation: DecisionCancellation(),
@@ -84,17 +88,37 @@ void main() {
       expect(fixture.io.chatBodies.last['temperature'], 0);
       expect(fixture.io.chatBodies.last['stream'], false);
       expect(
-        (fixture.io.chatBodies.last['chat_template_kwargs']
-            as Map)['enable_thinking'],
-        isFalse,
-        reason:
-            'A thinking model must not spend the probe budget on reasoning.',
+        fixture.io.chatBodies.last['chat_template_kwargs'],
+        {'enable_thinking': false, 'preserve_thinking': true},
+        reason: 'The probe disables thinking while retaining other template options.',
       );
       expect(
         runtime.runtimeInstances.every((instance) => !instance.hasLiveProcess),
         isTrue,
       );
     }
+
+    fixture.io.emptyText = true;
+    await expectLater(
+      testModelLaunch(
+        catalog: catalog,
+        engineId: registration.id,
+        artifact: fixture.asset,
+        configuration: EngineLaunchConfiguration(family: EngineFamily.splash),
+        cancellation: DecisionCancellation(),
+      ),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'empty upstream response',
+          contains('上游引擎未返回非空正文'),
+        ),
+      ),
+    );
+    expect(
+      runtime.runtimeInstances.every((instance) => !instance.hasLiveProcess),
+      isTrue,
+    );
     expect(await catalog.registryFile.readAsBytes(), before);
   });
 

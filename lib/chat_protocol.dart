@@ -139,16 +139,23 @@ class TextResult {
       if (choice['index'] != 0 ||
           message is! Map ||
           message['role'] != 'assistant' ||
-          message['content'] is! String ||
-          (message['content'] as String).trim().isEmpty ||
           !['stop', 'length'].contains(finish) ||
           tokens is! int ||
           tokens <= 0) {
         throw const TextProtocolException('响应不是已完成的非空文本生成');
       }
+      final content = message['content'];
+      if (content == null || content is String && content.trim().isEmpty) {
+        throw const TextProtocolException(
+          TextProtocolException.emptyTextMessage,
+        );
+      }
+      if (content is! String) {
+        throw const TextProtocolException('文本响应的正文需要是字符串');
+      }
       return TextResult._(
         model: expectedModel,
-        text: message['content'] as String,
+        text: content,
         finishReason: finish as String,
         outputTokens: tokens,
         usage: Map<String, Object?>.from(usage),
@@ -265,6 +272,7 @@ class TextStreamDecoder {
 
 class TextProtocolException implements Exception {
   const TextProtocolException(this.message);
+  static const emptyTextMessage = '响应未包含非空正文';
   final String message;
   @override
   String toString() => message;

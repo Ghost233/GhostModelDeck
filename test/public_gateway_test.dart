@@ -1544,7 +1544,7 @@ void main() {
           ...valid,
           'response_format': {'type': 'unsupported'},
         },
-        {...valid, 'tools': []},
+        {...valid, 'unknown_option': true},
         {...valid, 'n': 2},
         {...valid, 'stream': 'yes'},
         {...valid, 'max_tokens': 0},
@@ -1558,7 +1558,7 @@ void main() {
         {
           ...valid,
           'messages': [
-            {'role': 'tool', 'content': 'x'},
+            {'role': 'unknown', 'content': 'x'},
           ],
         },
         {
@@ -1663,6 +1663,76 @@ void main() {
       expect(response.body, isNot(contains('Hello.')));
       expect(fixture.engine.runtimeInstances.single.activeRequests, 0);
     });
+
+    test(
+      'an unreadable upstream answer is named, not a generic failure',
+      () async {
+        final fixture = await _GatewayFixture.create();
+        addTearDown(fixture.close);
+        await fixture.enableReady();
+        // A thinking model that spends its whole output budget on reasoning
+        // answers with no content at all. That is not a dead engine.
+        fixture.io.textBody = jsonEncode({
+          'model': fixture.instanceId,
+          'choices': [
+            {
+              'index': 0,
+              'message': {
+                'role': 'assistant',
+                'content': null,
+                'reasoning_content': 'thinking',
+              },
+              'finish_reason': 'length',
+            },
+          ],
+          'usage': {
+            'prompt_tokens': 4,
+            'completion_tokens': 32,
+            'total_tokens': 36,
+          },
+        });
+        final response = await _post(
+          '${fixture.gateway.baseUrl}/v1/chat/completions',
+          {
+            'model': fixture.routes.publicIdFor(fixture.asset.id),
+            'messages': [
+              {'role': 'user', 'content': 'Hi'},
+            ],
+          },
+        );
+        expect(response.status, 502);
+        expect(
+          jsonDecode(response.body)['error']['type'],
+          'upstream_invalid_response',
+        );
+        expect(
+          jsonDecode(response.body)['error']['message'],
+          contains('未返回非空正文'),
+        );
+        expect(jsonDecode(response.body)['error']['message'], contains('思考'));
+        expect(response.body, isNot(contains('reasoning_content')));
+        expect(response.body, isNot(contains('thinking')));
+        expect(fixture.engine.runtimeInstances.single.activeRequests, 0);
+
+        // A malformed response must get a different, generic diagnostic and
+        // must not expose arbitrary upstream content.
+        fixture.io.textBody = 'invalid-json-secret';
+        final malformed = await _post(
+          '${fixture.gateway.baseUrl}/v1/chat/completions',
+          {
+            'model': fixture.routes.publicIdFor(fixture.asset.id),
+            'messages': [
+              {'role': 'user', 'content': 'Hi'},
+            ],
+          },
+        );
+        expect(malformed.status, 502);
+        final error = jsonDecode(malformed.body)['error'] as Map;
+        expect(error['type'], 'upstream_invalid_response');
+        expect(error['message'], contains('无效或不完整'));
+        expect(malformed.body, isNot(contains('invalid-json-secret')));
+      },
+    );
 
     test('an upstream failure before the first SSE frame is an error, not a stream', () async {
       final fixture = await _GatewayFixture.create();
@@ -2303,6 +2373,7 @@ class _GatewayIO implements EngineProcessIO {
   String? startupFailure;
   final launchArguments = <List<String>>[];
   int textStatus = 200;
+  String? textBody;
   Map<String, Object?> textUsage = {
     'prompt_tokens': 4,
     'completion_tokens': 2,
@@ -2343,9 +2414,12 @@ class _GatewayIO implements EngineProcessIO {
             {'id': 0, 'speculative': speculativeActive},
           ]),
         );
-      } else if (nativeText != null && {
-        '/v1/responses', '/v1/messages', '/v1/messages/count_tokens',
-      }.contains(request.uri.path)) {
+      } else if (nativeText != null &&
+          {
+            '/v1/responses',
+            '/v1/messages',
+            '/v1/messages/count_tokens',
+          }.contains(request.uri.path)) {
         await nativeText!(request, arg('--alias'));
         return;
       } else if (request.uri.path == '/v1/chat/completions') {
@@ -2372,17 +2446,18 @@ class _GatewayIO implements EngineProcessIO {
           request.response.write('upstream refused');
         } else {
           request.response.write(
-            jsonEncode({
-              'model': arg('--alias'),
-              'choices': [
-                {
-                  'index': 0,
-                  'message': {'role': 'assistant', 'content': 'Hello.'},
-                  'finish_reason': 'stop',
-                },
-              ],
-              'usage': textUsage,
-            }),
+            textBody ??
+                jsonEncode({
+                  'model': arg('--alias'),
+                  'choices': [
+                    {
+                      'index': 0,
+                      'message': {'role': 'assistant', 'content': 'Hello.'},
+                      'finish_reason': 'stop',
+                    },
+                  ],
+                  'usage': textUsage,
+                }),
           );
         }
       } else {

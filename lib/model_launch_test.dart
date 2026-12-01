@@ -155,7 +155,17 @@ Future<String> testModelLaunch({
         .timeout(const Duration(seconds: 30));
     if (cancellation.isCancelled) throw StateError('测试已取消');
     if (response.statusCode != 200) {
-      throw StateError('HTTP ${response.statusCode}：$raw');
+      String detail = '引擎请求失败';
+      try {
+        final value = jsonDecode(raw);
+        if (value case {'error': {'message': final String message}}
+            when message.trim().isNotEmpty) {
+          detail = message;
+        }
+      } on FormatException {
+        // Some engines return a plain HTTP error page. The status still identifies the failure.
+      }
+      throw StateError('测试失败（HTTP ${response.statusCode}）：$detail');
     }
     if (decision != null) {
       DecisionResult.parse(raw, decision, expectedModel: model);
