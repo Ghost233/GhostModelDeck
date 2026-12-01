@@ -890,7 +890,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                     Expanded(
                       child: Text(
                         '保存配置不启动模型；生成默认值用于下一次请求。\n'
-                        '${asset?.kind != AssetKind.embedding && !decisionModel ? '测试运行仅本次输出上限 $modelLaunchTestMaxTokens token；思考与模板沿用当前配置。' : ''}'
+                        '${asset?.kind != AssetKind.embedding && !decisionModel ? '测试运行仅本次输出上限 $modelLaunchTestMaxTokens token，只验证能否返回正文（Splash 关闭思考）。' : ''}'
                         '临时测试实例完成后停止，不改保存配置。',
                         style: theme.textTheme.bodySmall,
                       ),

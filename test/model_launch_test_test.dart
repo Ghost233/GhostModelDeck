@@ -84,6 +84,13 @@ void main() {
       expect(fixture.io.chatBodies.last['temperature'], 0);
       expect(fixture.io.chatBodies.last['stream'], false);
       expect(
+        (fixture.io.chatBodies.last['chat_template_kwargs']
+            as Map)['enable_thinking'],
+        isFalse,
+        reason:
+            'A thinking model must not spend the probe budget on reasoning.',
+      );
+      expect(
         runtime.runtimeInstances.every((instance) => !instance.hasLiveProcess),
         isTrue,
       );
@@ -110,6 +117,11 @@ void main() {
       expect(result, contains('HTTP 200'));
       expect(fixture.io.bodies.last['seed'], int.parse(seed));
       expect(fixture.io.bodies.last['max_tokens'], 32);
+      expect(
+        fixture.io.bodies.last.containsKey('chat_template_kwargs'),
+        isFalse,
+        reason: 'llama.cpp does not take chat_template_kwargs.',
+      );
     }
     for (final seed in [
       '4294967296',

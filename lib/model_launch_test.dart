@@ -126,7 +126,20 @@ Future<String> testModelLaunch({
             };
     }
     if (decision == null && artifact.kind != AssetKind.embedding) {
-      body = {...configuration.generation.values, ...body};
+      body = {
+        ...configuration.generation.values,
+        // A thinking model spends the probe's whole output budget on
+        // reasoning and returns an empty message, which the text protocol
+        // rejects as an invalid response. The probe only has to prove the
+        // instance answers with text, so Splash runs it with thinking off.
+        // Other engines do not take this field and keep their own behaviour.
+        if (runtime is SplashEngine)
+          'chat_template_kwargs': {
+            ...inheritedTemplateSwitches(configuration),
+            'enable_thinking': false,
+          },
+        ...body,
+      };
     }
     final request = await client
         .postUrl(requestUrl)
@@ -202,4 +215,17 @@ Future<String> testModelLaunch({
       );
     }
   }
+}
+
+/// The template switches the saved configuration already carries, so the probe
+/// overrides thinking alone and keeps everything else it was configured with.
+Map<String, Object?> inheritedTemplateSwitches(
+  EngineLaunchConfiguration configuration,
+) {
+  final inherited = configuration.generation.values['chat_template_kwargs'];
+  if (inherited is! Map) return const {};
+  return {
+    for (final entry in inherited.entries)
+      if (entry.key is String) entry.key as String: entry.value,
+  };
 }
