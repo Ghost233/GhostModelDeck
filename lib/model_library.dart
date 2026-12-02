@@ -2114,6 +2114,11 @@ LibraryArtifact _ggufArtifact(List<_ScannedFile> files) {
           'qwen4exp',
           'qwen2',
           'qwen3',
+          // Inkling 2 states its loop count and MoE layout under
+          // inkling2_loop (Unsloth's layout, inkling2); Splash prepares the
+          // target itself, so the chat gate is the same as other text families.
+          'inkling2',
+          'inkling2_loop',
           'llama',
           'mistral',
           'gemma',

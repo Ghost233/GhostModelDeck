@@ -995,6 +995,93 @@ void main() {
     },
   );
 
+  test(
+    'Inkling 2 GGUF is classified as text while retaining asset checks',
+    () async {
+      final root = await Directory.systemTemp.createTemp('gmd-inkling2-');
+      addTearDown(() => root.delete(recursive: true));
+      final metadata = _kevMetadata()
+        ..removeWhere((key, _) => key.contains('.decision.'))
+        ..['general.architecture'] = 'inkling2_loop'
+        ..['tokenizer.chat_template'] = '{{ messages }}';
+      final tensors = _kevTensors()
+        ..removeWhere((name, _) => name.startsWith('cls.'));
+      await _writeGguf(
+        root,
+        'unsloth/model.gguf',
+        metadata: metadata,
+        tensors: tensors,
+      );
+      await _writeGguf(
+        root,
+        'caveling/model.gguf',
+        metadata: {...metadata, 'general.architecture': 'inkling2'},
+        tensors: tensors,
+      );
+      await _writeGguf(
+        root,
+        'missing/model.gguf',
+        metadata: {...metadata}..remove('tokenizer.chat_template'),
+        tensors: tensors,
+      );
+      final library = ModelLibrary();
+      addTearDown(library.close);
+      final assets = await library.scan(root, verifyFiles: true);
+      LibraryArtifact asset(String name) => assets.singleWhere(
+        (a) => a.files.any((f) => f.path.contains('/$name/')),
+      );
+      for (final name in ['unsloth', 'caveling']) {
+        expect(asset(name).kind, AssetKind.chat);
+        expect(asset(name).integrity, AssetIntegrity.complete);
+        expect(asset(name).diagnostics, isNot(contains('架构或决策布局尚未核验')));
+      }
+      expect(asset('missing').kind, AssetKind.chat);
+      expect(asset('missing').integrity, AssetIntegrity.incomplete);
+    },
+  );
+
+  test(
+    'Splash prepares an Inkling 2 target with its DFlash2 drafter',
+    () async {
+      final fixture = await SplashRuntimeFixture.create();
+      addTearDown(fixture.close);
+      final metadata = _kevMetadata()
+        ..removeWhere((key, _) => key.contains('.decision.'))
+        ..['general.architecture'] = 'inkling2_loop'
+        ..['tokenizer.chat_template'] = '{{ messages }}';
+      final target = await _writeGguf(
+        fixture.root,
+        'inkling/model.gguf',
+        metadata: metadata,
+        tensors: _kevTensors()
+          ..removeWhere((name, _) => name.startsWith('cls.')),
+      );
+      final asset = (await fixture.library.scan(target.parent)).single;
+      expect(asset.kind, AssetKind.chat);
+      await fixture.writeAssembly(target);
+      final engine = fixture.engine();
+      addTearDown(() async {
+        await engine.shutdown();
+        await engine.close();
+      });
+      final binding = await engine.prepareModelBinding(
+        asset.id,
+        configuration: EngineLaunchConfiguration(
+          family: EngineFamily.splash,
+          drafter: DrafterConfiguration(
+            enabled: true,
+            path: '${fixture.assembly.path}/draft',
+          ),
+        ),
+      );
+      expect(
+        binding.roles['target/model.gguf'],
+        await target.resolveSymbolicLinks(),
+      );
+      expect(fixture.io.starts, 0);
+    },
+  );
+
   test('Splash prepares Qwen3.5 MoE target with selected drafter', () async {
     final fixture = await SplashRuntimeFixture.create();
     addTearDown(fixture.close);
