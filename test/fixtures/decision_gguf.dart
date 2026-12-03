@@ -2,8 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-Future<File> writeDecisionKev(Directory root, {bool ordinaryChat = false}) =>
-    _writeTestGguf(root, ordinaryChat: ordinaryChat);
+Future<File> writeDecisionKev(
+  Directory root, {
+  bool ordinaryChat = false,
+  bool missingChatTemplate = false,
+}) => _writeTestGguf(
+  root,
+  ordinaryChat: ordinaryChat,
+  missingChatTemplate: missingChatTemplate,
+);
 
 Future<File> writeEmbeddingGguf(Directory root) =>
     _writeTestGguf(root, embedding: true);
@@ -12,6 +19,7 @@ Future<File> _writeTestGguf(
   Directory root, {
   bool ordinaryChat = false,
   bool embedding = false,
+  bool missingChatTemplate = false,
 }) async {
   final fields = <String, Object>{
     'general.architecture': 'qwen35',
@@ -79,7 +87,9 @@ Future<File> _writeTestGguf(
     fields.removeWhere(
       (key, _) => key.contains('.decision.') || key.endsWith('.systemone'),
     );
-    fields['tokenizer.chat_template'] = '{{ messages }}';
+    if (!missingChatTemplate) {
+      fields['tokenizer.chat_template'] = '{{ messages }}';
+    }
     tensors.removeWhere((key, _) => key.startsWith('cls.'));
   }
   final bytes = BytesBuilder()..add([71, 71, 85, 70]);

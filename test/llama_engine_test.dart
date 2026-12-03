@@ -20,6 +20,17 @@ import 'fixtures/engine_archive.dart';
 import 'fixtures/typed_answers.dart';
 
 void main() {
+  test('llama lets the engine load a locally incomplete model', () async {
+    final fixture = await _Fixture.create(
+      ordinaryChat: true,
+      missingChatTemplate: true,
+    );
+    addTearDown(fixture.close);
+    expect(fixture.asset.integrity, AssetIntegrity.incomplete);
+    final run = await fixture.engine.start(fixture.asset.id);
+    expect(run.status, LlamaInstanceStatus.ready);
+    await fixture.engine.stop(run.id);
+  });
   test('managed llama enables native monitoring metrics at startup', () async {
     final fixture = await _Fixture.create(ordinaryChat: true);
     addTearDown(fixture.close);
@@ -1873,10 +1884,17 @@ class _Fixture {
   final LibraryArtifact asset;
   final _InstallIO io;
   final LlamaEngine engine;
-  static Future<_Fixture> create({bool ordinaryChat = false}) async {
+  static Future<_Fixture> create({
+    bool ordinaryChat = false,
+    bool missingChatTemplate = false,
+  }) async {
     final root = await Directory.systemTemp.createTemp('jev-llama-boundary-');
     final models = Directory('${root.path}/models');
-    await writeDecisionKev(models, ordinaryChat: ordinaryChat);
+    await writeDecisionKev(
+      models,
+      ordinaryChat: ordinaryChat,
+      missingChatTemplate: missingChatTemplate,
+    );
     final library = ModelLibrary();
     final asset = (await library.scan(models, verifyFiles: true)).single;
     final archive = await File('${root.path}/release.tar.gz')

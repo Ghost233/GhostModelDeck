@@ -282,11 +282,6 @@ class PublicModelRoutes {
     if (artifact == null) {
       throw StateError('公开模型不存在于模型库：$artifactId');
     }
-    if (_instanceIds == null &&
-        artifact.kind != AssetKind.chat &&
-        artifact.kind != AssetKind.embedding) {
-      throw StateError('仅标准文本或嵌入模型可登记公开访问：$artifactId');
-    }
     final publicId = publicIdFor(artifactId);
     final conflict = _enabled.any(
       (other) => other != artifactId && publicIdFor(other) == publicId,
@@ -428,10 +423,7 @@ class PublicModelRoutes {
                 (_instances?.find(artifactId)?.artifactId ?? artifactId),
           )
           .firstOrNull;
-      if (_instances == null &&
-          (artifact == null ||
-              (artifact.kind != AssetKind.chat &&
-                  artifact.kind != AssetKind.embedding))) {
+      if (_instances == null && artifact == null) {
         continue;
       }
       final capability =

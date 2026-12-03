@@ -13,7 +13,7 @@
 - 使用现有 `server.server MODEL_DIRECTORY --tokenizer ... --model ... --binary ...` 启动层。模型权重通过链接引用已有文件，不复制或重新计算整份权重哈希。配置与分词器由所选引擎的本地适配器生成，运行目录独立于临时 worktree、测试目录与应用源码目录。
 - 同一份模型与相同依赖复用准备结果；上下文等启动参数保存在实例中。并发启动共享同一次准备，源文件或生成规则变化后生成新目录，已有运行继续持有原目录。
 - draft 可选。有 draft 时优先引用所选引擎稳定目录内的匹配文件，修复旧 worktree 引用；没有匹配的必需文件时如实报错，不静默换模型。主模型引用或已捕获的模型身份被改写仍报错。
-- 本地模型资产需 Splash 特定识别与验证；不把任意 GGUF/Safetensors、JEV 资产或草稿模型单独当成可运行 Splash target。兼容性由实际 model-check、Ready 和短文本调用确认。
+- 模型库的架构、类型与完整性结论用于展示和诊断，不作为 Splash 的兼容性门槛。所选引擎负责检查目标模型、草稿及其组合；兼容性以实际准备、model-check、Ready 和短文本调用确认。GMD 仍核对所选文件与装配来源一致，并报告引擎返回的错误。
 - 每个具体引擎登记项×模型资产有独立运行与配置；所有 GUI/HTTP/SDK 调用同一 EngineRuntime owner。普通启动不隐式下载；缺资产显示可操作错误，尚无匹配目标不得记成通过。
 - /health 不代表 Ready，需核对 /ready、/status 的模型/PID/transport 与 /v1/models 的原生 identity；JSON+SSE 沿现有 TextRequest/decoder。保留已发布的文本及原生 JEV 直通能力，兼容性由实际接口返回确认。
 - 正常 stop/shutdown 拒绝新启动、排空/取消请求并回收本应用创建的 Python/native 资源；用户已有 Splash 服务（当前 PID9606，port8008）保持归属外部。

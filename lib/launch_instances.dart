@@ -313,10 +313,6 @@ class LaunchInstances {
       if (asset.files.any((file) => !File(file.path).existsSync())) {
         return '模型文件缺失';
       }
-      if (asset.integrity == AssetIntegrity.corrupt ||
-          asset.integrity == AssetIntegrity.incomplete) {
-        return '模型文件损坏或不完整';
-      }
     }
     return null;
   }

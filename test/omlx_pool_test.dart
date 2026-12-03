@@ -864,6 +864,25 @@ Matcher _requestKind(OmlxRequestKind kind) =>
     isA<OmlxRequestException>().having((e) => e.kind, 'kind', kind);
 
 void main() {
+  test('oMLX lets the engine load a locally incomplete model', () async {
+    final fixture = await _PoolFixture.create();
+    addTearDown(fixture.dispose);
+    final config = File(
+      '${fixture.modelsRoot.path}/model-a/tokenizer_config.json',
+    );
+    await config.writeAsString('{}');
+    final assets = await fixture.library.scan(
+      fixture.modelsRoot,
+      verifyFiles: true,
+    );
+    final asset = assets.singleWhere(
+      (asset) => asset.files.every((file) => file.path.contains('/model-a/')),
+    );
+    expect(asset.integrity, AssetIntegrity.incomplete);
+    final run = await fixture.engine.startRuntime(asset.id);
+    expect(run.status, RuntimeInstanceStatus.ready);
+    await fixture.engine.stop(run.id);
+  });
   test('configured oMLX instances share redacted native logs across restart', () async {
     final fixture = await _PoolFixture.create();
     addTearDown(fixture.dispose);

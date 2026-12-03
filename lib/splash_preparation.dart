@@ -222,7 +222,7 @@ Future<Directory> prepareSplashModel({
 
 const splashPreparationProgram = r'''
 # Ghost Model Deck Splash preparation
-import fcntl, hashlib, json, math, os, shutil, struct, subprocess, sys, tempfile
+import fcntl, hashlib, json, os, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 request = json.loads(sys.argv[1])
@@ -271,13 +271,11 @@ def draft_files(directory):
             if key == '__metadata__': continue
             if key in tensors: raise ValueError(f'Duplicate draft tensor {key}: {path}')
             if not isinstance(tensor, dict): raise ValueError(f'Invalid draft tensor {key}: {path}')
-            shape, offsets = tensor.get('shape'), tensor.get('data_offsets')
-            if (tensor.get('dtype') != 'BF16' or not isinstance(shape, list) or len(shape) > 8 or
-                any(type(n) is not int or n < 0 for n in shape) or
-                not isinstance(offsets, list) or len(offsets) != 2 or
+            offsets = tensor.get('data_offsets')
+            if (not isinstance(offsets, list) or len(offsets) != 2 or
                 any(type(n) is not int or n < 0 for n in offsets) or
-                offsets[1] - offsets[0] != math.prod(shape) * 2 or offsets[1] > size - 8 - length):
-                raise ValueError(f'Invalid BF16 draft tensor {key}: {path}')
+                offsets[0] > offsets[1] or offsets[1] > size - 8 - length):
+                raise ValueError(f'Invalid draft tensor offsets {key}: {path}')
             tensors[key] = name
             if offsets[1] > offsets[0]: spans.append(offsets)
         spans.sort()
@@ -328,9 +326,6 @@ def check_model(config, metadata, draft):
         if result.returncode:
             raise ValueError(f'Splash 原生兼容性检查失败（drafter: {draft or "关闭"}）：{result.stderr.strip() or result.stdout.strip()}')
         family = json.loads(result.stdout)['family']
-    # model-check identifies the family before the loader enforces its required draft.
-    if draft is None and family not in {'Qwen3.5-4B', 'Kev-4B', 'Kev-0.8B', 'D3-lite', 'D3-mini', 'Julia-1', 'Laya'}:
-        raise ValueError(f'{family} 需要匹配的 drafter；请选择本地目录并启用 drafter')
     return family
 
 def select_draft():

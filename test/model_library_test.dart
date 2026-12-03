@@ -6,9 +6,14 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ghost_model_deck/engine_catalog.dart';
 import 'package:ghost_model_deck/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/engine_runtime.dart';
+import 'package:ghost_model_deck/launch_instances.dart';
+import 'package:ghost_model_deck/llama_engine.dart';
 import 'package:ghost_model_deck/model_library.dart';
+import 'package:ghost_model_deck/model_use_registry.dart';
+import 'package:ghost_model_deck/public_gateway.dart';
 
 import 'fixtures/qwen2_mlx_layout.dart';
 import 'splash_engine_test.dart' show SplashRuntimeFixture;
@@ -1121,8 +1126,189 @@ void main() {
     expect(fixture.io.starts, 0);
   });
 
+  test('Splash takes an unclassified target to the engine', () async {
+    final fixture = await SplashRuntimeFixture.create();
+    addTearDown(fixture.close);
+    final metadata = _kevMetadata()
+      ..removeWhere((key, _) => key.contains('.decision.'))
+      ..['general.architecture'] = 'flint'
+      ..['tokenizer.chat_template'] = '{{ messages }}';
+    final target = await _writeGguf(
+      fixture.root,
+      'targets/flint.gguf',
+      metadata: metadata,
+      tensors: _kevTensors()..removeWhere((name, _) => name.startsWith('cls.')),
+    );
+    final asset = (await fixture.library.scan(target.parent)).single;
+    expect(asset.kind, AssetKind.unknown);
+    await fixture.writeAssembly(target);
+    final engine = fixture.engine();
+    addTearDown(() async {
+      await engine.shutdown();
+      await engine.close();
+    });
+    final binding = await engine.prepareModelBinding(
+      asset.id,
+      configuration: EngineLaunchConfiguration(
+        family: EngineFamily.splash,
+        drafter: DrafterConfiguration(
+          enabled: true,
+          path: '${fixture.assembly.path}/draft',
+        ),
+      ),
+    );
+    expect(
+      binding.roles['target/flint.gguf'],
+      await target.resolveSymbolicLinks(),
+    );
+    expect(fixture.io.starts, 0);
+    fixture.io.preparationFailure = true;
+    await expectLater(
+      engine.prepareModelBinding(
+        asset.id,
+        configuration: EngineLaunchConfiguration(
+          family: EngineFamily.splash,
+          drafter: const DrafterConfiguration(enabled: false),
+        ),
+      ),
+      throwsA(
+        predicate(
+          (error) => error.toString().contains('native preparation failed'),
+        ),
+      ),
+    );
+  });
+
   test(
-    'Splash reports the rejected target type and integrity details',
+    'unclassified Splash target starts and serves a saved instance',
+    () async {
+      final fixture = await SplashRuntimeFixture.create();
+      addTearDown(fixture.close);
+      final metadata = _kevMetadata()
+        ..removeWhere((key, _) => key.contains('.decision.'))
+        ..['general.architecture'] = 'flint'
+        ..['tokenizer.chat_template'] = '{{ messages }}';
+      final target = await _writeGguf(
+        fixture.root,
+        'targets/flint.gguf',
+        metadata: metadata,
+        tensors: _kevTensors()
+          ..removeWhere((name, _) => name.startsWith('cls.')),
+      );
+      final asset = (await fixture.library.scan(target.parent)).single;
+      expect(asset.kind, AssetKind.unknown);
+      await fixture.writeAssembly(target);
+      final cpp = LlamaEngine(
+        library: fixture.library,
+        installationDirectory: Directory('${fixture.root.path}/cpp'),
+      );
+      addTearDown(cpp.close);
+      final catalog = EngineCatalog(
+        library: fixture.library,
+        officialEngine: cpp,
+        useRegistry: ModelUseRegistry(fixture.library),
+        registryFile: File('${fixture.root.path}/engines.json'),
+        splashIO: fixture.io,
+      );
+      addTearDown(catalog.close);
+      addTearDown(catalog.shutdown);
+      final entry = await catalog.link(fixture.source.path);
+      final configuration = EngineLaunchConfiguration(
+        family: EngineFamily.splash,
+        drafter: DrafterConfiguration(
+          enabled: true,
+          path: '${fixture.assembly.path}/draft',
+        ),
+      );
+      await catalog.saveModelLaunchOverrides(entry.id, asset.id, configuration);
+      final instances = LaunchInstances(
+        catalog: catalog,
+        file: File('${fixture.root.path}/instances.json'),
+      );
+      addTearDown(instances.close);
+      final definition = await instances.save(
+        name: 'Flint',
+        artifactId: asset.id,
+        engineId: entry.id,
+        configuration: configuration,
+      );
+      expect(instances.missingReason(definition), isNull);
+      final run = await instances.start(definition.id);
+      expect(run.status, RuntimeInstanceStatus.ready);
+      final routes = PublicModelRoutes(
+        library: fixture.library,
+        runtimes: catalog.runtimes.toList(),
+        instances: instances,
+      );
+      addTearDown(routes.close);
+      final gateway = PublicGatewayServer(routes: routes, port: 0);
+      addTearDown(gateway.close);
+      addTearDown(gateway.stop);
+      await gateway.start();
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final request = await client.postUrl(
+        gateway.baseUrl!.resolve('/v1/chat/completions'),
+      );
+      request.headers.contentType = ContentType.json;
+      request.write(
+        jsonEncode({
+          'model': definition.publicName,
+          'messages': [
+            {'role': 'user', 'content': 'Reply OK'},
+          ],
+        }),
+      );
+      final response = await request.close();
+      final body = await utf8.decoder.bind(response).join();
+      expect(response.statusCode, 200, reason: body);
+      final legacyRoutes = PublicModelRoutes(
+        library: fixture.library,
+        runtimes: catalog.runtimes.toList(),
+      );
+      addTearDown(legacyRoutes.close);
+      await legacyRoutes.enable(asset.id);
+      expect(
+        legacyRoutes.resolve(legacyRoutes.publicIdFor(asset.id)).instance.id,
+        run.id,
+      );
+      await instances.stop(definition.id);
+
+      final incomplete = await _writeGguf(
+        fixture.root,
+        'targets/incomplete.gguf',
+        metadata: _kevMetadata()
+          ..removeWhere((key, _) => key.contains('.decision.')),
+        tensors: _kevTensors()
+          ..removeWhere((name, _) => name.startsWith('cls.')),
+      );
+      final refreshed = await fixture.library.scan(target.parent);
+      final incompleteAsset = refreshed.singleWhere(
+        (a) => a.files.single.path.endsWith('/incomplete.gguf'),
+      );
+      expect(incompleteAsset.integrity, AssetIntegrity.incomplete);
+      await fixture.writeAssembly(incomplete);
+      final incompleteConfiguration = EngineLaunchConfiguration(
+        family: EngineFamily.splash,
+        drafter: const DrafterConfiguration(enabled: false),
+      );
+      final incompleteDefinition = await instances.save(
+        name: 'Incomplete scan',
+        artifactId: incompleteAsset.id,
+        engineId: entry.id,
+        configuration: incompleteConfiguration,
+      );
+      expect(instances.missingReason(incompleteDefinition), isNull);
+      expect(
+        (await instances.start(incompleteDefinition.id)).status,
+        RuntimeInstanceStatus.ready,
+      );
+      await instances.stop(incompleteDefinition.id);
+    },
+  );
+
+  test(
+    'Splash uses engine preparation despite local integrity diagnostics',
     () async {
       final fixture = await SplashRuntimeFixture.create();
       addTearDown(fixture.close);
@@ -1150,35 +1336,30 @@ void main() {
         await engine.close();
       });
       final unknownAsset = assets.singleWhere(
-        (a) => a.files.single.path == unknown.path,
+        (a) => a.files.single.path.endsWith('/unknown.gguf'),
       );
       await fixture.writeAssembly(unknown);
-      await expectLater(
-        engine.bindModel(unknownAsset.id, fixture.assembly),
-        throwsA(
-          predicate(
-            (error) =>
-                error.toString().contains('目标模型资产') &&
-                error.toString().contains('类型：未知') &&
-                error.toString().contains('架构：other') &&
-                error.toString().contains('架构或决策布局尚未核验'),
-          ),
-        ),
+      expect(unknownAsset.kind, AssetKind.unknown);
+      final unknownBinding = await engine.bindModel(
+        unknownAsset.id,
+        fixture.assembly,
+      );
+      expect(
+        unknownBinding.roles['target/model.gguf'],
+        await unknown.resolveSymbolicLinks(),
       );
       final incompleteAsset = assets.singleWhere(
-        (a) => a.files.single.path == incomplete.path,
+        (a) => a.files.single.path.endsWith('/incomplete.gguf'),
       );
       await fixture.writeAssembly(incomplete);
-      await expectLater(
-        engine.bindModel(incompleteAsset.id, fixture.assembly),
-        throwsA(
-          predicate(
-            (error) =>
-                error.toString().contains('目标模型资产') &&
-                error.toString().contains('完整性：不完整') &&
-                error.toString().contains('缺少普通 chat 模板'),
-          ),
-        ),
+      expect(incompleteAsset.integrity, AssetIntegrity.incomplete);
+      final incompleteBinding = await engine.bindModel(
+        incompleteAsset.id,
+        fixture.assembly,
+      );
+      expect(
+        incompleteBinding.roles['target/model.gguf'],
+        await incomplete.resolveSymbolicLinks(),
       );
       await expectLater(
         engine.bindModel('missing', fixture.assembly),

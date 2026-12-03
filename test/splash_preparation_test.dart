@@ -336,6 +336,32 @@ print('{"family":"Qwen3.5-4B"}')
       await module.writeAsString(originalMetadataSource);
       await compactDraftConfig.writeAsString(originalDraftConfig);
     }
+    final f16Header = utf8.encode(
+      utf8.decode(header).replaceFirst('BF16', 'F16'),
+    );
+    await draftWeights.writeAsBytes([
+      ...(ByteData(
+        8,
+      )..setUint64(0, f16Header.length, Endian.little)).buffer.asUint8List(),
+      ...f16Header,
+      0,
+      0,
+    ]);
+    await prepare(); // The selected engine decides which draft dtypes it supports.
+    await draftWeights.writeAsBytes(weightsBefore);
+    final originalBinary = await binary.readAsString();
+    await binary.writeAsString(
+      originalBinary.replaceFirst('Qwen3.5-4B', 'Flint'),
+    );
+    final withoutDraft = await prepare(
+      policy: const DrafterConfiguration(enabled: false),
+    );
+    final noDraftManifest = jsonDecode(
+      await File('${withoutDraft.path}/model.json').readAsString(),
+    ) as Map;
+    expect(noDraftManifest['family'], 'Flint');
+    expect(await Directory('${withoutDraft.path}/draft').exists(), isFalse);
+    await binary.writeAsString(originalBinary);
     Future<void> rejects(DrafterConfiguration policy, String reason) =>
         expectLater(
           prepare(policy: policy),

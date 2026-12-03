@@ -1741,12 +1741,8 @@ class OmlxEngine
         .where((asset) => asset.id == artifactId)
         .singleOrNull;
     if (artifact == null) throw const OmlxException('oMLX 模型引用缺失');
-    if (artifact.format != 'Safetensors' ||
-        ![
-          AssetIntegrity.complete,
-          AssetIntegrity.unknown,
-        ].contains(artifact.integrity)) {
-      throw const OmlxException('oMLX 需要未损坏且文件完整的 Safetensors 模型');
+    if (artifact.format != 'Safetensors') {
+      throw const OmlxException('oMLX 需要 Safetensors 模型');
     }
     final directory = await _modelDirectory(artifact);
     _checkRuntimeStart(epoch);

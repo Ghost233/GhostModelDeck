@@ -862,16 +862,14 @@ void main() {
     );
 
     test(
-      'decision-only artifacts cannot be enabled for public text chat',
+      'enabling a model does not publish a route before the engine is ready',
       () async {
         final fixture = await _GatewayFixture.create(ordinaryChat: false);
         addTearDown(fixture.close);
         expect(fixture.asset.kind, AssetKind.decision);
-        await expectLater(
-          fixture.routes.enable(fixture.asset.id),
-          throwsStateError,
-        );
-        expect(fixture.routes.isEnabled(fixture.asset.id), isFalse);
+        await fixture.routes.enable(fixture.asset.id);
+        expect(fixture.routes.isEnabled(fixture.asset.id), isTrue);
+        expect(fixture.routes.listModels(), isEmpty);
       },
     );
 

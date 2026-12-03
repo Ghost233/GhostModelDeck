@@ -1114,21 +1114,17 @@ class EngineCatalog {
       (asset) =>
           asset.id == artifactId &&
           (family == EngineFamily.llamaCpp
-              ? asset.format == 'GGUF' &&
-                    [
-                      AssetKind.decision,
-                      AssetKind.chat,
-                      AssetKind.embedding,
-                    ].contains(asset.kind)
+              ? asset.format == 'GGUF'
               : family == EngineFamily.splash
-              ? ['GGUF', 'Safetensors'].contains(asset.format) &&
-                    [AssetKind.chat, AssetKind.decision].contains(asset.kind)
-              : asset.format == 'Safetensors' && asset.kind == AssetKind.chat),
+              ? ['GGUF', 'Safetensors'].contains(asset.format)
+              : asset.format == 'Safetensors'),
     )) {
       throw LlamaEngineException(
         family == EngineFamily.llamaCpp
-            ? '请选择当前模型库中的文本、决策或嵌入 GGUF 变体'
-            : '请选择当前模型库中的聊天 Safetensors 变体；仅保存配置',
+            ? '请选择当前模型库中的 GGUF 变体'
+            : family == EngineFamily.splash
+            ? '请选择当前模型库中的 GGUF 或 Safetensors 变体'
+            : '请选择当前模型库中的 Safetensors 变体；仅保存配置',
       );
     }
   }

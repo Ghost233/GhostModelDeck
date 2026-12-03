@@ -983,12 +983,7 @@ class LlamaEngine
       final assets = library.state.artifacts
           .where((value) => value.id == artifactId)
           .toList();
-      if (assets.length != 1 ||
-          assets.single.format != 'GGUF' ||
-          ![
-            AssetIntegrity.complete,
-            AssetIntegrity.unknown,
-          ].contains(assets.single.integrity)) {
+      if (assets.length != 1 || assets.single.format != 'GGUF') {
         throw const LlamaEngineException('请选择 GGUF 模型变体');
       }
       final asset = assets.single;

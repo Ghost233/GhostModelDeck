@@ -178,15 +178,7 @@ class _LibraryPageState extends State<LibraryPage> {
     setState(() => _operationError = null);
     try {
       await catalog.refresh();
-      final asset = variant.artifacts
-          .where(
-            (a) => [
-              AssetKind.chat,
-              AssetKind.decision,
-              AssetKind.embedding,
-            ].contains(a.kind),
-          )
-          .single;
+      final asset = variant.artifacts.where((a) => a.id == variant.id).single;
       final preferred = catalog.preferredEngineFor(asset.id);
       final entries = catalog.state.entries.where(
         (e) => e.status == LlamaInstallationStatus.installed,
@@ -316,9 +308,9 @@ class _LibraryPageState extends State<LibraryPage> {
                   if (widget.publicRoutes != null &&
                       row.variant.artifacts.length == 1 &&
                       [
-                        AssetKind.chat,
-                        AssetKind.embedding,
-                      ].contains(row.variant.artifacts.single.kind))
+                        'GGUF',
+                        'Safetensors',
+                      ].contains(row.variant.artifacts.single.format))
                     _publicApiRow(row.variant.artifacts.single),
                 ],
               ],
