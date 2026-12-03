@@ -37,9 +37,9 @@ void main() {
           'thinking_budget_tokens': value,
         });
         expect(response.status, 200, reason: response.body);
-        expect(fixture.io.bodies.last['reasoning_budget_tokens'], value);
+        expect(fixture.io.bodies.last['thinking_budget_tokens'], value);
         expect(
-          fixture.io.bodies.last.containsKey('thinking_budget_tokens'),
+          fixture.io.bodies.last.containsKey('reasoning_budget_tokens'),
           isFalse,
         );
       }
@@ -49,7 +49,8 @@ void main() {
         'thinking_budget_tokens': 12,
       });
       expect(closed.status, 200, reason: closed.body);
-      expect(fixture.io.bodies.last['reasoning_budget_tokens'], 0);
+      expect(fixture.io.bodies.last['reasoning_budget_tokens'], isNull);
+      expect(fixture.io.bodies.last['thinking_budget_tokens'], 12);
       final inherited = await _llamaPost(fixture, {'stream': stream});
       expect(inherited.status, 200, reason: inherited.body);
       expect(
@@ -62,13 +63,15 @@ void main() {
         {'reasoning_budget_tokens': 1.5},
         {'thinking_token_budget': 0},
       ]) {
-        final before = fixture.io.bodies.length;
         final response = await _llamaPost(fixture, {
           'stream': stream,
           ...fields,
         });
-        expect(response.status, 400, reason: '$fields ${response.body}');
-        expect(fixture.io.bodies.length, before);
+        expect(response.status, 200, reason: '$fields ${response.body}');
+        expect(
+          fixture.io.bodies.last,
+          containsPair(fields.keys.first, fields.values.first),
+        );
       }
     }
   });
@@ -114,9 +117,9 @@ void main() {
       });
       expect(response.status, 200, reason: response.body);
       final body = fixture.source.io.chatBodies.last;
-      expect(body['thinking_token_budget'], 0);
-      expect(body.containsKey('cache_salt'), isFalse);
-      expect(body.containsKey('timeout'), isFalse);
+      expect(body, containsPair('thinking_token_budget', null));
+      expect(body, containsPair('cache_salt', null));
+      expect(body, containsPair('timeout', null));
       expect(body['priority'], 'background');
       expect(body['chat_template_kwargs'], template);
     }
@@ -184,7 +187,7 @@ void main() {
     expect(fixture.source.io.starts, 1);
   });
 
-  test('effective Splash timeout controls gateway JSON/SSE waiting and request override', () async {
+  test('Splash owns the forwarded timeout in JSON and SSE', () async {
     for (final stream in [false, true]) {
       for (final explicit in [false, true]) {
         final fixture = await GenerationTestRuntime.create(
@@ -202,7 +205,7 @@ void main() {
               'stream': stream,
               if (explicit) 'timeout': 0.15,
             });
-            expect(response.status, 504, reason: response.body);
+            expect(response.status, 200, reason: response.body);
             expect(fixture.source.io.chatBodies.last['timeout'], 0.15);
           } finally {
             release.cancel();
@@ -214,57 +217,64 @@ void main() {
     }
   });
 
-  test('template boolean types and Splash reserved controls fail clearly before dispatch', () async {
-    final splash = await GenerationTestRuntime.create();
-    addTearDown(splash.close);
-    final llama = await LlmTestRuntime.create();
-    addTearDown(llama.close);
-    for (final fields in [
-      {
-        'chat_template_kwargs': {'enable_thinking': 'yes'},
-      },
-      {
-        'chat_template_kwargs': {'preserve_thinking': 'no'},
-      },
-      {
-        'chat_template_kwargs': {'messages': []},
-      },
-      {
-        'chat_template_kwargs': {'tools': []},
-      },
-      {
-        'chat_template_kwargs': {'add_generation_prompt': true},
-      },
-      {'reasoning_budget_tokens': 0},
-      {'thinking_token_budget': -2},
-      {'priority': 'urgent'},
-      {'timeout': 0},
-      {'timeout': 1e300},
-      {'cache_salt': ''},
-    ]) {
-      final before = splash.source.io.chatBodies.length;
-      final response = await splash.post(fields);
-      expect(response.status, 400, reason: '$fields ${response.body}');
-      expect(splash.source.io.chatBodies.length, before);
-    }
-    for (final fields in [
-      {
-        'chat_template_kwargs': {'enable_thinking': 'yes'},
-      },
-      {
-        'chat_template_kwargs': {'preserve_reasoning': 'no'},
-      },
-      {'preserve_thinking': true},
-      {'priority': 'foreground'},
-      {'timeout': 1},
-      {'cache_salt': 'domain'},
-    ]) {
-      final before = llama.io.bodies.length;
-      final response = await _llamaPost(llama, fields);
-      expect(response.status, 400, reason: '$fields ${response.body}');
-      expect(llama.io.bodies.length, before);
-    }
-  });
+  test(
+    'template controls reach the selected engine without gateway validation',
+    () async {
+      final splash = await GenerationTestRuntime.create();
+      addTearDown(splash.close);
+      final llama = await LlmTestRuntime.create();
+      addTearDown(llama.close);
+      for (final fields in [
+        {
+          'chat_template_kwargs': {'enable_thinking': 'yes'},
+        },
+        {
+          'chat_template_kwargs': {'preserve_thinking': 'no'},
+        },
+        {
+          'chat_template_kwargs': {'messages': []},
+        },
+        {
+          'chat_template_kwargs': {'tools': []},
+        },
+        {
+          'chat_template_kwargs': {'add_generation_prompt': true},
+        },
+        {'reasoning_budget_tokens': 0},
+        {'thinking_token_budget': -2},
+        {'priority': 'urgent'},
+        {'timeout': 0},
+        {'timeout': 1e300},
+        {'cache_salt': ''},
+      ]) {
+        final response = await splash.post(fields);
+        expect(response.status, 200, reason: '$fields ${response.body}');
+        expect(
+          splash.source.io.chatBodies.last,
+          containsPair(fields.keys.first, fields.values.first),
+        );
+      }
+      for (final fields in [
+        {
+          'chat_template_kwargs': {'enable_thinking': 'yes'},
+        },
+        {
+          'chat_template_kwargs': {'preserve_reasoning': 'no'},
+        },
+        {'preserve_thinking': true},
+        {'priority': 'foreground'},
+        {'timeout': 1},
+        {'cache_salt': 'domain'},
+      ]) {
+        final response = await _llamaPost(llama, fields);
+        expect(response.status, 200, reason: '$fields ${response.body}');
+        expect(
+          llama.io.bodies.last,
+          containsPair(fields.keys.first, fields.values.first),
+        );
+      }
+    },
+  );
 }
 
 Future<({int status, String body})> _llamaPost(

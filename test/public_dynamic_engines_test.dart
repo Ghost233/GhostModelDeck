@@ -74,7 +74,7 @@ void main() {
       io.bodies.clear();
       final reply = await _http(gateway, 'POST', path, body: body);
       expect(reply.status, 200);
-      expect(reply.body['model'], id);
+      expect(reply.body['model'], embedding ? id : instance.id);
       if (embedding) {
         expect((reply.body['data'] as List).single['embedding'], [3.0, 0.0]);
       } else {

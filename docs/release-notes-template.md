@@ -1,13 +1,14 @@
 # Ghost Model Deck {{VERSION}}
 
-发布 tag：`{{TAG}}`。版本号与发布纪律见 [发布版本号规则](https://github.com/Ghost233/GhostModelDeck/blob/{{TAG}}/docs/release-versioning.md)。
+发布标签为 `{{TAG}}`。参见[发布版本号规则](https://github.com/Ghost233/GhostModelDeck/blob/{{TAG}}/docs/release-versioning.md)。
 
 ## 本次变更
 
 <!-- 每次发布前人工更新本节；workflow 不自动推导变更内容。 -->
 
-- 修复 Flint 等模型因 GMD 无法识别架构而被拦截的问题。目标模型和草稿的兼容性由所选 Splash 引擎检查。
-- llama.cpp 和 oMLX 根据实际加载结果判断模型可用性。GMD 在模型库展示扫描诊断，并在启动失败时显示引擎错误。
+- 修复普通聊天流在输出中文或 emoji 时提前中断的问题。
+- Splash、llama.cpp 和 oMLX 的 `/v1/chat/completions` 转发引擎原始响应。流式与非流式都保留引擎给出的正文、思考、工具调用、用量、计时和 HTTP 错误。
+- 公开模型名继续用于选择实例。响应中的 `model` 由所选引擎提供。
 
 ## 资产
 

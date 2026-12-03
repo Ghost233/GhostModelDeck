@@ -29,6 +29,9 @@ void main() {
           '18446744073709551615',
           '-9223372036854775808',
           '-1',
+          '18446744073709551616',
+          '-9223372036854775809',
+          List.filled(100, '9').join(),
         ]) {
           final response = await fixture.post('"seed":$seed', stream: stream);
           expect(response.status, 200, reason: '$seed ${response.body}');
@@ -38,21 +41,11 @@ void main() {
           );
           if (stream) expect(response.body, contains('data: [DONE]'));
         }
-        for (final seed in [
-          '18446744073709551616',
-          '-9223372036854775809',
-          List.filled(100, '9').join(),
-        ]) {
-          final before = fixture.source.io.rawChatBodies.length;
-          final response = await fixture.post('"seed":$seed', stream: stream);
-          expect(response.status, 400, reason: seed);
-          expect(fixture.source.io.rawChatBodies.length, before);
-        }
       }
     }, _Network()),
   );
   test(
-    'public seed decoding follows escaped names and the final top-level value',
+    'public chat preserves escaped fields, duplicate seed values and native types',
     () => HttpOverrides.runWithHttpOverrides(() async {
       final fixture = await _SeedRuntime.create();
       addTearDown(fixture.close);
@@ -70,10 +63,8 @@ void main() {
         for (final (fields, expected) in cases) {
           final response = await fixture.post(fields, stream: stream);
           expect(response.status, 200, reason: response.body);
-          expect(
-            fixture.source.io.rawChatBodies.last,
-            contains('"seed":$expected'),
-          );
+          expect(fixture.source.io.rawChatBodies.last, contains(fields));
+          expect(fields, contains(expected));
         }
         for (final fields in [
           r'"chat_template_kwargs":{"seed":18446744073709551615}',
@@ -81,20 +72,16 @@ void main() {
         ]) {
           final response = await fixture.post(fields, stream: stream);
           expect(response.status, 200, reason: response.body);
-          expect(
-            fixture.source.io.chatBodies.last.containsKey('seed'),
-            isFalse,
-          );
+          expect(fixture.source.io.rawChatBodies.last, contains(fields));
         }
         for (final fields in [
           r'"seed":18446744073709551615,"seed":"1"',
           r'"seed":18446744073709551615,"seed":true',
           r'"seed":18446744073709551615,"seed":1e0',
         ]) {
-          final before = fixture.source.io.rawChatBodies.length;
           final response = await fixture.post(fields, stream: stream);
-          expect(response.status, 400, reason: fields);
-          expect(fixture.source.io.rawChatBodies.length, before);
+          expect(response.status, 200, reason: fields);
+          expect(fixture.source.io.rawChatBodies.last, contains(fields));
         }
       }
     }, _Network()),
@@ -195,7 +182,7 @@ void main() {
         () => HttpOverrides.runWithHttpOverrides(() async {
           await fixture.store.start(fixture.definition.id);
           for (final stream in [false, true]) {
-            final inherited = await fixture.post('"seed":null', stream: stream);
+            final inherited = await fixture.post('', stream: stream);
             expect(inherited.status, 200, reason: inherited.body);
             expect(
               fixture.source.io.rawChatBodies.last,
@@ -244,7 +231,7 @@ void main() {
         );
         expect(
           fixture.source.io.rawChatBodies.last,
-          contains('"seed":18446744073709551614'),
+          contains('"seed": 18446744073709551614'),
         );
         final evidence = jsonDecode(
           tester
@@ -356,7 +343,7 @@ class _SeedRuntime {
       );
       request.headers.contentType = ContentType.json;
       request.write(
-        '{"model":${jsonEncode(definition.publicName)},"messages":[{"role":"user","content":"Reply OK"}],"stream":$stream,$fields}',
+        '{"model":${jsonEncode(definition.publicName)},"messages":[{"role":"user","content":"Reply OK"}],"stream":$stream${fields.isEmpty ? '' : ',$fields'}}',
       );
       final response = await request.close();
       return (

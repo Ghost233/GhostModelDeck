@@ -74,11 +74,7 @@ class EmbeddingTestRuntime {
     final routes = PublicModelRoutes(library: library, runtimes: [engine]);
     await routes.enable(asset.id);
     await engine.start(asset.id);
-    final gateway = PublicGatewayServer(
-      routes: routes,
-      port: 0,
-      heartbeatInterval: const Duration(milliseconds: 20),
-    );
+    final gateway = PublicGatewayServer(routes: routes, port: 0);
     await gateway.start();
     io.bodies.clear();
     return EmbeddingTestRuntime._(

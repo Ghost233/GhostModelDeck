@@ -116,7 +116,7 @@ void main() {
     for (final definition in [first, second]) {
       final (status, response) = await post(definition.publicName);
       expect(status, 200);
-      expect(response['model'], definition.publicName);
+      expect(response['model'], fixture.io.nativeResponseModel);
       expect(response['choices'].single['message']['content'], 'OK');
     }
     expect(fixture.io.chatModels, [firstRun.id, secondRun.id]);
@@ -134,7 +134,7 @@ void main() {
     expect(fixture.io.chatModels.last, firstRun.id);
     final alias = await post('fast-v');
     expect(alias.$1, 200);
-    expect(alias.$2['model'], 'fast-v');
+    expect(alias.$2['model'], fixture.io.nativeResponseModel);
     expect(alias.$2['choices'].single['message']['content'], 'OK');
     expect(fixture.io.chatModels.last, firstRun.id);
     final listing = await client.getUrl(gateway.baseUrl!.resolve('/v1/models'));

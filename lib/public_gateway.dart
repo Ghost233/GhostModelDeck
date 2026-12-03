@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'chat_protocol.dart';
 import 'generation_configuration.dart';
 import 'generation_seed.dart';
 import 'decision_protocol.dart';
@@ -539,21 +538,9 @@ class PublicJevRequestLease {
   }
 }
 
-class _ParsedChat {
-  const _ParsedChat({
-    required this.model,
-    required this.request,
-    required this.stream,
-  });
-  final String model;
-  final TextRequest request;
-  final bool stream;
-}
-
 /// The public loopback text API: GET /v1/models and
-/// POST /v1/chat/completions (JSON + SSE) on a fixed port. Every refusal is
-/// explicit; upstream failures are never disguised as success and public
-/// replies never carry credentials, native aliases or internal details.
+/// POST /v1/chat/completions (JSON + SSE) on a fixed port. Chat returns the
+/// selected engine's response status and body, with connection headers managed here.
 class PublicGatewayServer {
   PublicGatewayServer({
     required this._routes,
@@ -562,7 +549,6 @@ class PublicGatewayServer {
     this.prefillService,
     this.prefillServiceFactory,
     this.port = defaultPort,
-    this.heartbeatInterval = const Duration(seconds: 15),
   }) : assert(prefillService == null || prefillServiceFactory == null);
 
   static const defaultPort = 54841;
@@ -581,10 +567,6 @@ class PublicGatewayServer {
       prefillControl ?? _prefillService?.control;
   final int port;
 
-  /// SSE comment-frame cadence. dart:io only surfaces a dead client on the
-  /// next write, so streaming responses need periodic writes to notice a
-  /// disconnect and cancel the upstream promptly. Tests inject a short one.
-  final Duration heartbeatInterval;
   final _changes = StreamController<PublicGatewayState>.broadcast();
   final _inflight = <_InflightRequest>{};
   final _routedResponses = RoutedResponseHistory();
@@ -594,7 +576,6 @@ class PublicGatewayServer {
   PublicGatewayState _state = PublicGatewayState.stopped;
   String? _error;
   bool _sealed = false;
-  int _requestCounter = 0;
 
   PublicGatewayState get state => _state;
   String? get error => _error;
@@ -997,7 +978,11 @@ class PublicGatewayServer {
         return;
       }
       if (request.method == 'POST' && path == '/v1/chat/completions') {
-        await _chat(request, inflight.cancellation);
+        await _nativeText(
+          request,
+          NativeTextEndpoint.chat,
+          inflight.cancellation,
+        );
         return;
       }
       if (request.method == 'POST') {
@@ -1292,21 +1277,69 @@ class PublicGatewayServer {
     }
   }
 
+  Future<void> _relayChatResponse(
+    Socket socket,
+    HttpClientResponse upstream,
+    DecisionCancellation cancellation,
+  ) async {
+    final status = upstream.statusCode;
+    final hasBody =
+        status != HttpStatus.noContent &&
+        status != HttpStatus.notModified &&
+        status != HttpStatus.resetContent;
+    final chunked = hasBody && upstream.contentLength < 0;
+    socket.write('HTTP/1.1 $status Response\r\n');
+    for (final name in [
+      'content-type',
+      'content-encoding',
+      'cache-control',
+      'retry-after',
+    ]) {
+      for (final value in upstream.headers[name] ?? const <String>[]) {
+        socket.write('$name: $value\r\n');
+      }
+    }
+    if (chunked) {
+      socket.write('Transfer-Encoding: chunked\r\n');
+    } else if (hasBody) {
+      socket.write('Content-Length: ${upstream.contentLength}\r\n');
+    }
+    socket.write('Connection: close\r\n\r\n');
+    final cancelled = cancellation.whenCancelled.then((_) => false);
+    Future<void> flush() async {
+      if (cancellation.isCancelled ||
+          !await Future.any([socket.flush().then((_) => true), cancelled])) {
+        throw const NativeTextFailure(DecisionFailureKind.cancelled);
+      }
+    }
+
+    await flush();
+    await for (final bytes in upstream) {
+      if (!hasBody || bytes.isEmpty) continue;
+      if (chunked) socket.write('${bytes.length.toRadixString(16)}\r\n');
+      socket.add(bytes);
+      if (chunked) socket.write('\r\n');
+      await flush();
+    }
+    if (chunked) {
+      socket.write('0\r\n\r\n');
+      await flush();
+    }
+  }
+
   Future<void> _nativeText(
     HttpRequest request,
     NativeTextEndpoint endpoint,
-    DecisionCancellation cancellation, {
-    Map<String, Object?>? parsedInput,
-    bool requiresVision = false,
-  }) async {
+    DecisionCancellation cancellation,
+  ) async {
     late PublicRouteTarget target;
     late NativeTextCall call;
     var rememberResponse = false;
     String? previousResponseId;
     try {
-      final input =
-          parsedInput ?? await _readModelBody(request, endpoint: endpoint);
-      if (input == null) return;
+      final read = await _readModelBody(request, endpoint: endpoint);
+      if (read == null) return;
+      final (input, source) = read;
       final model = input['model'];
       if (model is! String || model.isEmpty) {
         throw const FormatException('model 需要是非空字符串');
@@ -1318,7 +1351,9 @@ class PublicGatewayServer {
         throw const FormatException('公开 API 不接受原生槽位编号');
       }
       target = _routes.resolve(model);
-      if (target.runtime is! NativeTextRuntime) {
+      if (target.runtime is! NativeTextRuntime ||
+          (target.family == EngineFamily.omlx &&
+              endpoint != NativeTextEndpoint.chat)) {
         throw const PublicRequestException(
           501,
           'unsupported_protocol',
@@ -1326,17 +1361,29 @@ class PublicGatewayServer {
         );
       }
       final splash = target.runtime is SplashEngine;
-      if (requiresVision &&
-          (!splash ||
-              target.instance.inputModalities?.contains('image') != true)) {
-        throw const FormatException('当前实例未挂载视觉，无法接收图片');
-      }
       final body = nativeTextBody(
         endpoint,
         input,
         target.generationDefaults,
         splash: splash,
       );
+      String? chatDocument;
+      if (endpoint == NativeTextEndpoint.chat) {
+        chatDocument = source;
+        final missing = {
+          for (final entry in body.entries)
+            if (!input.containsKey(entry.key)) entry.key: entry.value,
+        };
+        if (missing.isNotEmpty) {
+          final fields = encodeGenerationRequest(missing);
+          final end = source.lastIndexOf('}');
+          chatDocument = source.replaceRange(
+            end,
+            end,
+            ',${fields.substring(1, fields.length - 1)}',
+          );
+        }
+      }
       if (endpoint == NativeTextEndpoint.responses &&
           target.instancePublicId != null) {
         rememberResponse = input['store'] != false;
@@ -1368,7 +1415,9 @@ class PublicGatewayServer {
           }
         }
       }
-      final seconds = splash ? body['timeout'] : null;
+      final seconds = splash && endpoint != NativeTextEndpoint.chat
+          ? body['timeout']
+          : null;
       if (seconds != null &&
           (seconds is! num ||
               !seconds.isFinite ||
@@ -1381,6 +1430,13 @@ class PublicGatewayServer {
         endpoint,
         body,
         {
+          if (endpoint == NativeTextEndpoint.chat)
+            for (final name in [
+              HttpHeaders.acceptHeader,
+              HttpHeaders.acceptEncodingHeader,
+            ])
+              if (request.headers[name] case final List<String> values)
+                name: values.join(','),
           if (endpoint.isAnthropic)
             for (final name in ['anthropic-version', 'anthropic-beta'])
               if (request.headers[name] case final List<String> values)
@@ -1391,6 +1447,7 @@ class PublicGatewayServer {
                 microseconds: (seconds * Duration.microsecondsPerSecond).ceil(),
               )
             : const Duration(seconds: 120),
+        chatDocument: chatDocument,
       );
     } on PublicRequestException catch (error) {
       _sendJson(
@@ -1426,6 +1483,12 @@ class PublicGatewayServer {
           cancellation: cancellation,
           consume: (upstream, redact, permit) async {
             final status = upstream.statusCode;
+            if (endpoint == NativeTextEndpoint.chat) {
+              started = true;
+              await _relayChatResponse(socket, upstream, permit);
+              completed = status == HttpStatus.ok;
+              return;
+            }
             final chunks = nativeTextChunks(upstream);
             if (status == 200 &&
                 upstream.headers.contentType?.mimeType == 'text/event-stream') {
@@ -1539,108 +1602,6 @@ class PublicGatewayServer {
         await _writeSocketJson(socket, result.$1, result.$2);
       }
     });
-  }
-
-  Future<void> _chat(
-    HttpRequest request,
-    DecisionCancellation cancellation,
-  ) async {
-    final input = await _readModelBody(request);
-    if (input == null) return;
-    final messages = input['messages'];
-    final media =
-        messages is List &&
-        messages.any((message) {
-          final content = message is Map ? message['content'] : null;
-          return content is List &&
-              content.any(
-                (part) =>
-                    part is Map &&
-                    (part['type'] == 'image_url' || part['type'] == 'file'),
-              );
-        });
-    final tools =
-        const {
-          'tools',
-          'tool_choice',
-          'parallel_tool_calls',
-          'functions',
-          'function_call',
-        }.any(input.containsKey) ||
-        messages is List &&
-            messages.any(
-              (message) =>
-                  message is Map &&
-                  (message.containsKey('tool_calls') ||
-                      message.containsKey('function_call') ||
-                      message['role'] == 'tool' ||
-                      message['role'] == 'function'),
-            );
-    if (media || tools) {
-      await _nativeText(
-        request,
-        NativeTextEndpoint.chat,
-        cancellation,
-        parsedInput: input,
-        requiresVision: media,
-      );
-      return;
-    }
-    var parsed = _parseChat(input);
-    final target = _routes.resolve(parsed.model);
-    try {
-      final effective = parsed.request.withDefaults(target.generationDefaults);
-      if (target.family == EngineFamily.omlx &&
-          effective.parameters.values.keys.any(
-            (key) => !{'max_tokens', 'temperature', 'top_p'}.contains(key),
-          )) {
-        throw const FormatException(
-          '当前 oMLX 仅支持 max_tokens、temperature 和 top_p 生成参数',
-        );
-      }
-      effective.parameters.nativeValues(splash: target.runtime is SplashEngine);
-      parsed = _ParsedChat(
-        model: parsed.model,
-        request: effective,
-        stream: parsed.stream,
-      );
-    } on FormatException catch (error) {
-      throw PublicRequestException(400, 'invalid_request_error', error.message);
-    } on TextProtocolException catch (error) {
-      throw PublicRequestException(400, 'invalid_request_error', error.message);
-    }
-    final lease = await _reserveSplashCache(
-      target,
-      parsed.request.parameters.values['cache_salt'],
-    );
-    var releaseConfirmed = false;
-    try {
-      if (parsed.stream) {
-        unawaited(
-          request.response.done.then(
-            (_) => cancellation.cancel(),
-            onError: (Object _) => cancellation.cancel(),
-          ),
-        );
-        await _chatStream(
-          request,
-          parsed,
-          target,
-          cancellation,
-          onNativeComplete: () => releaseConfirmed = true,
-        );
-      } else {
-        await _chatOnce(
-          request,
-          parsed,
-          target,
-          cancellation,
-          onNativeComplete: () => releaseConfirmed = true,
-        );
-      }
-    } finally {
-      await _finishSplashCache(lease, releaseConfirmed);
-    }
   }
 
   Future<(PrefillLegacyLease?, bool)> _reserveSplashCache(
@@ -1800,7 +1761,7 @@ class PublicGatewayServer {
     });
   }
 
-  Future<Map<String, Object?>?> _readModelBody(
+  Future<(Map<String, Object?>, String)?> _readModelBody(
     HttpRequest request, {
     NativeTextEndpoint? endpoint,
   }) async {
@@ -1833,8 +1794,12 @@ class PublicGatewayServer {
       await body.cancel();
     }
     final Object? decoded;
+    final String source;
     try {
-      decoded = decodeGenerationRequest(utf8.decode(builder.takeBytes()));
+      source = utf8.decode(builder.takeBytes());
+      decoded = endpoint == NativeTextEndpoint.chat
+          ? jsonDecode(source)
+          : decodeGenerationRequest(source);
     } on FormatException {
       throw const PublicRequestException(
         400,
@@ -1849,337 +1814,10 @@ class PublicGatewayServer {
         '请求体需要是 JSON 对象',
       );
     }
-    return Map<String, Object?>.from(decoded);
+    return (Map<String, Object?>.from(decoded), source);
   }
 
-  _ParsedChat _parseChat(Map<String, Object?> decoded) {
-    if (decoded['seed'] is String) {
-      throw const PublicRequestException(
-        400,
-        'invalid_request_error',
-        'seed 需要是 JSON 整数',
-      );
-    }
-    const allowed = {
-      'model',
-      'messages',
-      'stream',
-      ...GenerationConfiguration.acceptedKeys,
-    };
-    for (final key in decoded.keys) {
-      if (!allowed.contains(key)) {
-        throw PublicRequestException(
-          400,
-          'invalid_request_error',
-          '不支持的字段：$key',
-        );
-      }
-    }
-    final model = decoded['model'];
-    if (model is! String || model.isEmpty) {
-      throw const PublicRequestException(
-        400,
-        'invalid_request_error',
-        'model 需要是非空字符串',
-      );
-    }
-    final messages = decoded['messages'];
-    if (messages is! List || messages.isEmpty) {
-      throw const PublicRequestException(
-        400,
-        'invalid_request_error',
-        'messages 需要是非空数组',
-      );
-    }
-    final typed = <TextMessage>[];
-    try {
-      for (final entry in messages) {
-        if (entry is! Map) {
-          throw const PublicRequestException(
-            400,
-            'invalid_request_error',
-            '消息需要是对象',
-          );
-        }
-        for (final key in entry.keys) {
-          if (key != 'role' && key != 'content') {
-            throw PublicRequestException(
-              400,
-              'invalid_request_error',
-              '不支持的消息字段：$key',
-            );
-          }
-        }
-        final role = entry['role'];
-        final content = entry['content'];
-        if (role is! String) {
-          throw const PublicRequestException(
-            400,
-            'invalid_request_error',
-            '消息 role 需要是字符串',
-          );
-        }
-        if (content is List) {
-          throw const PublicRequestException(
-            400,
-            'invalid_request_error',
-            '暂不支持多模态消息内容',
-          );
-        }
-        if (content is! String) {
-          throw const PublicRequestException(
-            400,
-            'invalid_request_error',
-            '消息 content 需要是字符串',
-          );
-        }
-        typed.add(TextMessage(role: role, content: content));
-      }
-      final stream = decoded['stream'];
-      if (stream != null && stream is! bool) {
-        throw const PublicRequestException(
-          400,
-          'invalid_request_error',
-          'stream 需要是布尔值',
-        );
-      }
-      return _ParsedChat(
-        model: model,
-        request: TextRequest.messages(
-          messages: typed,
-          parameters: GenerationConfiguration.fromJson({
-            for (final key in GenerationConfiguration.acceptedKeys)
-              if (decoded.containsKey(key)) key: decoded[key],
-          }),
-        ),
-        stream: (stream as bool?) ?? false,
-      );
-    } on TextProtocolException catch (error) {
-      throw PublicRequestException(400, 'invalid_request_error', error.message);
-    } on FormatException catch (error) {
-      throw PublicRequestException(400, 'invalid_request_error', error.message);
-    }
-  }
-
-  Duration? _splashRequestTimeout(
-    _ParsedChat parsed,
-    PublicRouteTarget target,
-  ) {
-    if (target.family != EngineFamily.splash) return null;
-    final seconds = parsed.request.parameters.values['timeout'];
-    return seconds is num
-        ? Duration(
-            microseconds: (seconds * Duration.microsecondsPerSecond).round(),
-          )
-        : null;
-  }
-
-  Future<void> _chatOnce(
-    HttpRequest request,
-    _ParsedChat parsed,
-    PublicRouteTarget target,
-    DecisionCancellation cancellation, {
-    void Function()? onNativeComplete,
-  }) async {
-    await _jsonConnection(request, cancellation, () async {
-      try {
-        final timeout = _splashRequestTimeout(parsed, target);
-        final result = await (timeout == null
-            ? target.runtime.generateText(
-                target.instance.id,
-                parsed.request,
-                cancellation: cancellation,
-              )
-            : target.runtime.generateText(
-                target.instance.id,
-                parsed.request,
-                timeout: timeout,
-                cancellation: cancellation,
-              ));
-        onNativeComplete?.call();
-        return (
-          200,
-          sealDebugJson({
-            'id': _nextCompletionId(),
-            'object': 'chat.completion',
-            'created': _nowSeconds(),
-            'model': target.publicId,
-            'choices': [
-              {
-                'index': 0,
-                'message': {'role': 'assistant', 'content': result.text},
-                'finish_reason': result.finishReason,
-              },
-            ],
-            'usage': result.usage,
-          }, projection: JevDebugProjection.llmResponse),
-        );
-      } on DecisionCallFailure catch (error) {
-        return _upstreamError(error.kind.name, textError: error.message);
-      } on OmlxRequestException catch (error) {
-        return _upstreamError(error.kind.name, textError: error.message);
-      }
-    });
-  }
-
-  Future<void> _chatStream(
-    HttpRequest request,
-    _ParsedChat parsed,
-    PublicRouteTarget target,
-    DecisionCancellation cancellation, {
-    void Function()? onNativeComplete,
-  }) async {
-    final response = request.response;
-    var started = false;
-    StreamSubscription<TextStreamEvent>? subscription;
-    Timer? heartbeat;
-    try {
-      final finished = Completer<void>();
-      final timeout = _splashRequestTimeout(parsed, target);
-      final events = timeout == null
-          ? target.runtime.streamText(
-              target.instance.id,
-              parsed.request,
-              cancellation: cancellation,
-            )
-          : target.runtime.streamText(
-              target.instance.id,
-              parsed.request,
-              timeout: timeout,
-              cancellation: cancellation,
-            );
-      subscription = events.listen(
-        (event) {
-          if (finished.isCompleted) return;
-          try {
-            final result = event.result;
-            if (result != null) {
-              onNativeComplete?.call();
-              final write = started ? _writeSseFrame : _writeSseChunk;
-              started = true;
-              write(response, target.publicId, {
-                'index': 0,
-                'delta': <String, Object?>{},
-                'finish_reason': result.finishReason,
-              }, usage: result.usage);
-              response.write('data: [DONE]\n\n');
-            } else if (event.delta.isNotEmpty) {
-              final first = !started;
-              final write = first ? _writeSseChunk : _writeSseFrame;
-              started = true;
-              write(response, target.publicId, {
-                'index': 0,
-                'delta': {
-                  if (first) 'role': 'assistant',
-                  'content': event.delta,
-                },
-                'finish_reason': null,
-              });
-            }
-          } catch (error, stack) {
-            if (!finished.isCompleted) {
-              finished.completeError(error, stack);
-            }
-          }
-        },
-        onError: (Object error) {
-          if (!finished.isCompleted) finished.completeError(error);
-        },
-        onDone: () {
-          if (!finished.isCompleted) finished.complete();
-        },
-      );
-      if (heartbeatInterval > Duration.zero) {
-        heartbeat = Timer.periodic(heartbeatInterval, (_) {
-          // The first actual frame owns SSE headers. Earlier failures must
-          // still be able to select their truthful JSON status and headers.
-          if (!started || finished.isCompleted) return;
-          try {
-            // SSE comment frame: a dead client only surfaces on a write, at
-            // which point response.done completes and cancels the upstream.
-            response.write(': keep-alive\n\n');
-          } catch (_) {
-            // The peer is already gone.
-          }
-        });
-      }
-      await finished.future;
-      await response.close();
-    } catch (error) {
-      if (!started) {
-        // Headers are unsent until the first frame: reply truthfully.
-        if (error is DecisionCallFailure) {
-          _sendUpstreamError(response, error.kind.name, error.message);
-        } else if (error is OmlxRequestException) {
-          _sendUpstreamError(response, error.kind.name, error.message);
-        } else if (error is HttpException) {
-          // The client went away before the first frame.
-          try {
-            await response.close();
-          } catch (_) {}
-        } else {
-          _sendError(response, 502, 'upstream_error', '上游引擎请求失败');
-        }
-      } else {
-        // Mid-stream failure: drop the connection, never fabricate DONE.
-        try {
-          await response.close();
-        } catch (_) {
-          // The peer is already gone.
-        }
-      }
-    } finally {
-      heartbeat?.cancel();
-      await subscription?.cancel();
-    }
-  }
-
-  void _writeSseChunk(
-    HttpResponse response,
-    String publicId,
-    Map<String, Object?> choice, {
-    Map<String, Object?>? usage,
-  }) {
-    response
-      ..headers.contentType = ContentType('text', 'event-stream')
-      ..bufferOutput = false;
-    response.write(
-      'data: ${jsonEncode(sealDebugJson({
-        'id': _nextCompletionId(),
-        'object': 'chat.completion.chunk',
-        'created': _nowSeconds(),
-        'model': publicId,
-        'choices': [choice],
-        'usage': ?usage,
-      }, projection: JevDebugProjection.llmResponse))}\n\n',
-    );
-  }
-
-  void _writeSseFrame(
-    HttpResponse response,
-    String publicId,
-    Map<String, Object?> choice, {
-    Map<String, Object?>? usage,
-  }) {
-    // Headers are only mutable before the first frame commits them.
-    response.write(
-      'data: ${jsonEncode(sealDebugJson({
-        'id': _nextCompletionId(),
-        'object': 'chat.completion.chunk',
-        'created': _nowSeconds(),
-        'model': publicId,
-        'choices': [choice],
-        'usage': ?usage,
-      }, projection: JevDebugProjection.llmResponse))}\n\n',
-    );
-  }
-
-  (int, Map<String, Object?>) _upstreamError(String kind, {String? textError}) {
-    // Only known local protocol errors may affect the public message. Never
-    // expose an arbitrary engine error or raw response through the gateway.
-    final emptyText =
-        textError == TextProtocolException.emptyTextMessage ||
-        textError == 'oMLX 响应无效：${TextProtocolException.emptyTextMessage}';
+  (int, Map<String, Object?>) _upstreamError(String kind) {
     final (status, type, message) = switch (kind) {
       'notReady' => (503, 'model_not_ready', '模型实例未就绪'),
       'cancelled' => (499, 'cancelled', '请求已取消'),
@@ -2187,9 +1825,7 @@ class PublicGatewayServer {
       'invalidResponse' => (
         502,
         'upstream_invalid_response',
-        emptyText
-            ? '上游引擎未返回非空正文；如果启用了思考，请检查输出 token 上限或关闭思考后重试。'
-            : '上游引擎返回的响应无效或不完整',
+        '上游引擎返回的响应无效或不完整',
       ),
       _ => (502, 'upstream_error', '上游引擎请求失败'),
     };
@@ -2200,19 +1836,6 @@ class PublicGatewayServer {
       },
     );
   }
-
-  void _sendUpstreamError(
-    HttpResponse response,
-    String kind,
-    String textError,
-  ) {
-    final (status, body) = _upstreamError(kind, textError: textError);
-    _sendJson(response, status, body);
-  }
-
-  String _nextCompletionId() => 'chatcmpl-gmd-${++_requestCounter}';
-
-  int _nowSeconds() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   void _sendJson(HttpResponse response, int status, Object body) {
     try {

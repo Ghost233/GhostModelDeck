@@ -8,19 +8,19 @@ import 'llm_playground_test.dart'
     show LlmTestRuntime, llmDocument, writeLlmStream, waitForLlmPermitRelease;
 
 void main() {
-  test('普通SSE延迟首帧跨过心跳周期后仍返回正确SSE头、完整文本与实际用量', () async {
+  test('普通SSE保留延迟首帧、完整文本与原生用量', () async {
     final fixture = await LlmTestRuntime.create();
     addTearDown(fixture.close);
     fixture.io.streamResponse = (response, alias) async {
-      // Hold the native first frame past several public 20ms heartbeat ticks.
-      // The first SSE write must remain the operation that commits its headers.
       await Future<void>.delayed(const Duration(milliseconds: 150));
       await writeLlmStream(response, alias, first: 'Held ', rest: 'delta');
     };
     final reply = await _ordinaryStream(fixture);
     expect(reply.status, 200);
     expect(reply.contentType, 'text/event-stream');
-    final decoder = TextStreamDecoder(expectedModel: fixture.publicId);
+    final decoder = TextStreamDecoder(
+      expectedModel: fixture.io.bodies.single['model'] as String,
+    );
     for (final frame in reply.body.split('\n\n')) {
       final data = frame
           .split('\n')
@@ -42,7 +42,7 @@ void main() {
     await waitForLlmPermitRelease(fixture);
   });
 
-  test('普通SSE首帧前延迟上游错误仍返回JSON502，不提前提交SSE头或心跳', () async {
+  test('普通SSE保留上游错误的状态、类型和正文', () async {
     final fixture = await LlmTestRuntime.create();
     addTearDown(fixture.close);
     fixture.io.streamResponse = (response, alias) async {
@@ -52,8 +52,8 @@ void main() {
     };
     final reply = await _ordinaryStream(fixture);
     expect(reply.status, 502);
-    expect(reply.contentType, 'application/json');
-    expect(jsonDecode(reply.body)['error']['type'], 'upstream_error');
+    expect(reply.contentType, 'text/event-stream');
+    expect(reply.body, 'upstream refused');
     expect(reply.body, isNot(contains(': keep-alive')));
     expect(reply.body, isNot(contains('data:')));
     expect(reply.body, isNot(contains('[DONE]')));

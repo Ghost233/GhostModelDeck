@@ -16,6 +16,7 @@ import 'engine_launch_configuration.dart';
 import 'engine_parameter_recognition.dart';
 import 'model_library.dart';
 import 'model_use_registry.dart';
+import 'native_text_api.dart';
 import 'runtime_monitor.dart';
 import 'engine_install_progress.dart';
 import 'managed_engine_release.dart';
@@ -335,7 +336,11 @@ class OmlxRequestException implements Exception {
 /// owned front-end model pool: one supervised serve process per generation,
 /// pin-only enablement, fenced routing, and exact stop/recycle semantics.
 class OmlxEngine
-    implements EngineRuntime, RuntimeMonitorSource, EngineLogSource {
+    implements
+        EngineRuntime,
+        RuntimeMonitorSource,
+        EngineLogSource,
+        NativeTextRuntime {
   OmlxEngine({
     required this.installationDirectory,
     ManagedEngineRelease? release,
@@ -2233,6 +2238,57 @@ class OmlxEngine
   void _release(_OmlxRun run, _OmlxInFlight op) {
     run.inFlight.remove(op);
     if (!op.done.isCompleted) op.done.complete();
+  }
+
+  @override
+  Future<void> runNativeText(
+    String instanceId, {
+    required int expectedGeneration,
+    required NativeTextCall call,
+    required DecisionCancellation cancellation,
+    required NativeTextConsumer consume,
+  }) async {
+    final owner = _configuredOwner(instanceId);
+    if (owner != null && !_closed) {
+      return owner.runNativeText(
+        instanceId,
+        expectedGeneration: expectedGeneration,
+        call: call,
+        cancellation: cancellation,
+        consume: consume,
+      );
+    }
+    if (call.endpoint != NativeTextEndpoint.chat) {
+      throw const NativeTextFailure(DecisionFailureKind.notReady);
+    }
+    final _OmlxRun run;
+    try {
+      run = _admitRun(instanceId);
+    } on OmlxRequestException {
+      throw const NativeTextFailure(DecisionFailureKind.notReady);
+    }
+    final pool = run.pool;
+    if (pool.generation != expectedGeneration) {
+      throw const NativeTextFailure(DecisionFailureKind.notReady);
+    }
+    final permit = DecisionCancellation();
+    final op = _OmlxInFlight()..abort = permit.cancel;
+    run.inFlight.add(op);
+    final unlisten = cancellation.listen(permit.cancel);
+    try {
+      await call.forward(
+        address: pool.uri('/'),
+        model: run.modelId,
+        authentication: {'authorization': 'Bearer ${pool.apiKey}'},
+        redact: pool.redact,
+        remaining: call.timeout,
+        cancellation: permit,
+        consume: consume,
+      );
+    } finally {
+      unlisten();
+      _release(run, op);
+    }
   }
 
   @override

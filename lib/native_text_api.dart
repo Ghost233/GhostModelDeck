@@ -60,11 +60,18 @@ class NativeTextFailure implements DecisionCallFailure {
 }
 
 class NativeTextCall {
-  const NativeTextCall(this.endpoint, this.body, this.headers, this.timeout);
+  const NativeTextCall(
+    this.endpoint,
+    this.body,
+    this.headers,
+    this.timeout, {
+    this.chatDocument,
+  });
   final NativeTextEndpoint endpoint;
   final Map<String, Object?> body;
   final Map<String, String> headers;
   final Duration timeout;
+  final String? chatDocument;
 
   /// The owning runtime supplies the endpoint, model, authentication and permit.
   Future<void> forward({
@@ -83,21 +90,44 @@ class NativeTextCall {
       throw const NativeTextFailure(DecisionFailureKind.timedOut);
     }
     final client = HttpClient()..connectionTimeout = remaining;
+    if (endpoint == NativeTextEndpoint.chat) client.autoUncompress = false;
     final remove = cancellation.listen(() => client.close(force: true));
     try {
-      await (() async {
+      Future<void> relay() async {
         final request = await client.postUrl(address.resolve(endpoint.path));
         request.followRedirects = false;
+        if (endpoint == NativeTextEndpoint.chat) {
+          request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+        }
         headers.forEach(request.headers.set);
         authentication.forEach(request.headers.set);
         request.headers.contentType = ContentType.json;
-        final bytes = utf8.encode(
-          encodeGenerationRequest({...body, 'model': model}),
-        );
+        final original = chatDocument;
+        final String wire;
+        if (original != null) {
+          var routed = original;
+          final nativeModel = jsonEncode(model);
+          for (final (start, end) in topLevelJsonValueSpans(
+            original,
+            'model',
+          ).toList().reversed) {
+            routed = routed.replaceRange(start, end, nativeModel);
+          }
+          wire = routed;
+        } else {
+          wire = encodeGenerationRequest({...body, 'model': model});
+        }
+        final bytes = utf8.encode(wire);
         request.contentLength = bytes.length;
         request.add(bytes);
         await consume(await request.close(), redact, cancellation);
-      })().timeout(remaining);
+      }
+
+      if (endpoint == NativeTextEndpoint.chat) {
+        await relay();
+      } else {
+        await relay().timeout(remaining);
+      }
       if (cancellation.isCancelled) {
         throw const NativeTextFailure(DecisionFailureKind.cancelled);
       }
@@ -125,6 +155,17 @@ Map<String, Object?> nativeTextBody(
   required bool splash,
 }) {
   final body = {...input};
+  if (endpoint == NativeTextEndpoint.chat) {
+    final supplied = input.keys
+        .map(GenerationConfiguration.canonicalKey)
+        .toSet();
+    for (final entry in defaults.nativeValues(splash: splash).entries) {
+      if (!supplied.contains(GenerationConfiguration.canonicalKey(entry.key))) {
+        body[entry.key] = entry.value;
+      }
+    }
+    return body;
+  }
   final extra = <String, Object?>{};
   final suppliedExtra = body['extra_params'];
   if (suppliedExtra != null) {
@@ -138,19 +179,6 @@ Map<String, Object?> nativeTextBody(
       throw const FormatException('extra_params 只允许受支持的生成参数');
     }
     extra.addAll(Map<String, Object?>.from(suppliedExtra));
-  }
-  if (endpoint == NativeTextEndpoint.chat) {
-    final parameters = GenerationConfiguration({
-      for (final entry in input.entries)
-        if (GenerationConfiguration.acceptedKeys.contains(entry.key))
-          entry.key: entry.value,
-    });
-    return {
-      for (final entry in input.entries)
-        if (!GenerationConfiguration.acceptedKeys.contains(entry.key))
-          entry.key: entry.value,
-      ...defaults.withOverrides(parameters).nativeValues(splash: splash),
-    };
   }
   final responses = endpoint == NativeTextEndpoint.responses;
   if (endpoint == NativeTextEndpoint.messagesCountTokens) return body;

@@ -312,6 +312,14 @@ void main() {
         expect((await ordinary('different', 'hello')).$1, 200);
         expect((await ordinary(null, 'hello')).$1, 200);
         environment.io.emptyText = true;
+        expect((await ordinary('empty-content', 'hello')).$1, 200);
+        environment.io.nativeText = (request, _) async {
+          await request.drain<void>();
+          request.response.statusCode = HttpStatus.badGateway;
+          request.response.headers.contentType = ContentType.json;
+          request.response.write('{"error":{"type":"engine_error"}}');
+          await request.response.close();
+        };
         expect((await ordinary('unconfirmed', 'hello')).$1, 502);
         const failedToken =
             'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';

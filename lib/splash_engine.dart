@@ -1241,12 +1241,15 @@ class SplashEngine
     final budget = _SplashBudget(call.timeout, permit.cancellation);
     try {
       await _checkedIdentity(run, budget: budget);
+      final remaining = budget.remaining;
+      // Chat response deadlines are owned by Splash and the calling client.
+      if (call.endpoint == NativeTextEndpoint.chat) budget.close();
       await call.forward(
         address: run.endpoint,
         model: run.id,
         authentication: run.headers,
         redact: run.safe,
-        remaining: budget.remaining,
+        remaining: remaining,
         cancellation: permit.cancellation,
         consume: consume,
       );

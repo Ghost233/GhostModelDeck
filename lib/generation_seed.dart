@@ -27,7 +27,7 @@ BigInt? generationSeedInteger(Object? value) => switch (value) {
 Object? decodeGenerationRequest(String source) {
   final value = jsonDecode(source);
   if (value is! Map || !value.containsKey('seed')) return value;
-  final span = _seedSpan(source);
+  final span = topLevelJsonValueSpans(source, 'seed').lastOrNull;
   if (span == null) return value;
   final token = source.substring(span.$1, span.$2);
   if (RegExp(r'^-?(?:0|[1-9]\d*)$').hasMatch(token)) {
@@ -46,13 +46,12 @@ String encodeGenerationRequest(
           .convert(value);
   final seed = value['seed'];
   if (seed is! ExactGenerationSeed) return encoded;
-  final span = _seedSpan(encoded)!;
+  final span = topLevelJsonValueSpans(encoded, 'seed').single;
   return encoded.replaceRange(span.$1, span.$2, seed.toString());
 }
 
-// This is a locator over already validated JSON, not a second JSON parser.
-// Strings and nested values are skipped; duplicate decoded names use the last.
-(int, int)? _seedSpan(String source) {
+/// Locates all occurrences of a top-level field in already validated JSON.
+Iterable<(int, int)> topLevelJsonValueSpans(String source, String field) sync* {
   int whitespace(int cursor) {
     while (cursor < source.length &&
         [9, 10, 13, 32].contains(source.codeUnitAt(cursor))) {
@@ -101,19 +100,17 @@ String encodeGenerationRequest(
   }
 
   var cursor = whitespace(0);
-  if (source.codeUnitAt(cursor) != 123) return null;
+  if (source.codeUnitAt(cursor) != 123) return;
   cursor = whitespace(cursor + 1);
-  (int, int)? result;
   while (source.codeUnitAt(cursor) != 125) {
     final endOfName = stringEnd(cursor);
     final name = jsonDecode(source.substring(cursor, endOfName));
     cursor = whitespace(endOfName);
     final start = whitespace(cursor + 1); // Colon, guaranteed by jsonDecode.
     final end = valueEnd(start);
-    if (name == 'seed') result = (start, end);
+    if (name == field) yield (start, end);
     cursor = whitespace(end);
     if (source.codeUnitAt(cursor) == 125) break;
     cursor = whitespace(cursor + 1); // Comma, guaranteed by jsonDecode.
   }
-  return result;
 }

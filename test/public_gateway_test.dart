@@ -1108,82 +1108,71 @@ void main() {
       expect(listed.body, isNot(contains(fixture.instanceId)));
     });
 
-    test('ordinary public chat protects credential metadata while retaining actual usage', () async {
-      final fixture = await _GatewayFixture.create();
-      addTearDown(fixture.close);
-      await fixture.enableReady();
-      fixture.io.textUsage = {
-        'prompt_tokens': 4,
-        'completion_tokens': 2,
-        'total_tokens': 6,
-        'prompt_tokens_details': {'cached_tokens': 3},
-        'api_key': 'upstream-private-credential',
-      };
-      final response = await _post(
-        '${fixture.gateway.baseUrl}/v1/chat/completions',
-        {
-          'model': fixture.routes.publicIdFor(fixture.asset.id),
-          'messages': [
-            {'role': 'user', 'content': 'Say hello'},
-          ],
-        },
-      );
-      expect(response.status, 200);
-      expect(response.body, isNot(contains('upstream-private-credential')));
-      final body = jsonDecode(response.body) as Map;
-      expect(body['choices'].single['message']['content'], 'Hello.');
-      expect(body['usage'], {
-        'prompt_tokens': 4,
-        'completion_tokens': 2,
-        'total_tokens': 6,
-        'prompt_tokens_details': {'cached_tokens': 3},
-        'api_key': '[redacted]',
-      });
-    });
-
     test(
-      'llama public seeds use the native uint32 range and random sentinel',
+      'ordinary public chat preserves native usage and extension fields',
       () async {
         final fixture = await _GatewayFixture.create();
         addTearDown(fixture.close);
-        fixture.io.streamResponse = _defaultStream;
         await fixture.enableReady();
-        for (final stream in [false, true]) {
-          for (final seed in [-1, 0, 4294967295]) {
-            final response = await _post(
-              '${fixture.gateway.baseUrl}/v1/chat/completions',
-              {
-                'model': fixture.routes.publicIdFor(fixture.asset.id),
-                'messages': [
-                  {'role': 'user', 'content': 'Reply OK'},
-                ],
-                'stream': stream,
-                'seed': seed,
-              },
-            );
-            expect(response.status, 200, reason: response.body);
-            expect(fixture.io.textBodies.last['seed'], seed);
-          }
-          for (final seed in [-2, 4294967296, 9223372036854775807]) {
-            final before = fixture.io.textBodies.length;
-            final response = await _post(
-              '${fixture.gateway.baseUrl}/v1/chat/completions',
-              {
-                'model': fixture.routes.publicIdFor(fixture.asset.id),
-                'messages': [
-                  {'role': 'user', 'content': 'Reply OK'},
-                ],
-                'stream': stream,
-                'seed': seed,
-              },
-            );
-            expect(response.status, 400, reason: response.body);
-            expect(fixture.io.textBodies.length, before);
-            expect(response.body, contains('llama.cpp seed'));
-          }
-        }
+        fixture.io.textUsage = {
+          'prompt_tokens': 4,
+          'completion_tokens': 2,
+          'total_tokens': 6,
+          'prompt_tokens_details': {'cached_tokens': 3},
+          'vendor_counter': 17,
+        };
+        final response = await _post(
+          '${fixture.gateway.baseUrl}/v1/chat/completions',
+          {
+            'model': fixture.routes.publicIdFor(fixture.asset.id),
+            'messages': [
+              {'role': 'user', 'content': 'Say hello'},
+            ],
+          },
+        );
+        expect(response.status, 200);
+        final body = jsonDecode(response.body) as Map;
+        expect(body['choices'].single['message']['content'], 'Hello.');
+        expect(body['usage'], {
+          'prompt_tokens': 4,
+          'completion_tokens': 2,
+          'total_tokens': 6,
+          'prompt_tokens_details': {'cached_tokens': 3},
+          'vendor_counter': 17,
+        });
       },
     );
+
+    test('llama chat forwards seeds for engine validation', () async {
+      final fixture = await _GatewayFixture.create();
+      addTearDown(fixture.close);
+      fixture.io.streamResponse = _defaultStream;
+      await fixture.enableReady();
+      for (final stream in [false, true]) {
+        for (final seed in [
+          -2,
+          -1,
+          0,
+          4294967295,
+          4294967296,
+          9223372036854775807,
+        ]) {
+          final response = await _post(
+            '${fixture.gateway.baseUrl}/v1/chat/completions',
+            {
+              'model': fixture.routes.publicIdFor(fixture.asset.id),
+              'messages': [
+                {'role': 'user', 'content': 'Reply OK'},
+              ],
+              'stream': stream,
+              'seed': seed,
+            },
+          );
+          expect(response.status, 200, reason: response.body);
+          expect(fixture.io.textBodies.last['seed'], seed);
+        }
+      }
+    });
 
     test(
       'an explicit disabled response limit survives the public request',
@@ -1205,11 +1194,8 @@ void main() {
             },
           );
           expect(response.status, 200, reason: response.body);
-          expect(fixture.io.textBodies.last['max_tokens'], -1);
-          expect(
-            fixture.io.textBodies.last.containsKey('max_completion_tokens'),
-            isFalse,
-          );
+          expect(fixture.io.textBodies.last['max_completion_tokens'], isNull);
+          expect(fixture.io.textBodies.last.containsKey('max_tokens'), isFalse);
           if (stream) expect(response.body, contains('data: [DONE]'));
         }
       },
@@ -1239,10 +1225,10 @@ void main() {
       );
       expect(response.status, 200, reason: response.body);
       final upstream = fixture.io.textBodies.single;
-      expect(upstream['max_tokens'], 12000);
+      expect(upstream['max_completion_tokens'], 12000);
       expect(upstream['top_k'], 15);
       expect(upstream['min_p'], 0.05);
-      expect(upstream['repeat_penalty'], 1.12);
+      expect(upstream['repetition_penalty'], 1.12);
       expect(upstream['presence_penalty'], 0.2);
       expect(upstream['frequency_penalty'], -0.1);
       expect(upstream['seed'], 77);
@@ -1250,181 +1236,219 @@ void main() {
       expect(upstream['response_format'], {'type': 'json_object'});
     });
 
-    test('non-stream chat completion passes real messages through and binds the public ID', () async {
-      final fixture = await _GatewayFixture.create();
-      addTearDown(fixture.close);
-      await fixture.enableReady();
-      fixture.io.textRequests = 0;
-      final response = await _post(
-        '${fixture.gateway.baseUrl}/v1/chat/completions',
-        {
-          'model': fixture.routes.publicIdFor(fixture.asset.id),
-          'messages': [
+    test(
+      'non-stream chat uses the public route and preserves the native model',
+      () async {
+        final fixture = await _GatewayFixture.create();
+        addTearDown(fixture.close);
+        await fixture.enableReady();
+        fixture.io.textRequests = 0;
+        final response = await _post(
+          '${fixture.gateway.baseUrl}/v1/chat/completions',
+          {
+            'model': fixture.routes.publicIdFor(fixture.asset.id),
+            'messages': [
+              {'role': 'system', 'content': 'Be brief.'},
+              {'role': 'user', 'content': 'Say hello'},
+            ],
+            'max_tokens': 16,
+            'temperature': 0.5,
+            'top_p': 0.8,
+          },
+        );
+        expect(response.status, 200);
+        final body = jsonDecode(response.body) as Map;
+        expect(body['model'], fixture.instanceId);
+        expect(body['object'], 'chat.completion');
+        expect(body['choices'], hasLength(1));
+        final choice = body['choices'].single as Map;
+        expect(choice['index'], 0);
+        expect(choice['message'], {'role': 'assistant', 'content': 'Hello.'});
+        expect(choice['finish_reason'], 'stop');
+        expect(body['usage'], {
+          'prompt_tokens': 4,
+          'completion_tokens': 2,
+          'total_tokens': 6,
+        });
+        expect(response.body, isNot(contains('rawResponse')));
+        // The upstream saw the real request, not a reconstructed prompt.
+        expect(fixture.io.textRequests, 1);
+        final upstream = fixture.io.textBodies.single;
+        expect(upstream['model'], fixture.instanceId);
+        expect(
+          upstream['messages'],
+          equals([
             {'role': 'system', 'content': 'Be brief.'},
             {'role': 'user', 'content': 'Say hello'},
-          ],
-          'max_tokens': 16,
-          'temperature': 0.5,
-          'top_p': 0.8,
-        },
-      );
-      expect(response.status, 200);
-      final body = jsonDecode(response.body) as Map;
-      expect(body['model'], fixture.routes.publicIdFor(fixture.asset.id));
-      expect(body['object'], 'chat.completion');
-      expect(body['choices'], hasLength(1));
-      final choice = body['choices'].single as Map;
-      expect(choice['index'], 0);
-      expect(choice['message'], {'role': 'assistant', 'content': 'Hello.'});
-      expect(choice['finish_reason'], 'stop');
-      expect(body['usage'], {
-        'prompt_tokens': 4,
-        'completion_tokens': 2,
-        'total_tokens': 6,
-      });
-      // No upstream identity, internals or raw frames leak into the public reply.
-      expect(response.body, isNot(contains(fixture.instanceId)));
-      expect(response.body, isNot(contains('rawResponse')));
-      // The upstream saw the real request, not a reconstructed prompt.
-      expect(fixture.io.textRequests, 1);
-      final upstream = fixture.io.textBodies.single;
-      expect(upstream['model'], fixture.instanceId);
-      expect(
-        upstream['messages'],
-        equals([
-          {'role': 'system', 'content': 'Be brief.'},
-          {'role': 'user', 'content': 'Say hello'},
-        ]),
-      );
-      expect(upstream['max_tokens'], 16);
-      expect(upstream['temperature'], 0.5);
-      expect(upstream['top_p'], 0.8);
-      expect(upstream['stream'], false);
-    });
+          ]),
+        );
+        expect(upstream['max_tokens'], 16);
+        expect(upstream['temperature'], 0.5);
+        expect(upstream['top_p'], 0.8);
+        expect(upstream.containsKey('stream'), isFalse);
+      },
+    );
 
-    test('ordinary public SSE protects credential metadata and preserves task text', () async {
-      final fixture = await _GatewayFixture.create();
-      addTearDown(fixture.close);
-      await fixture.enableReady();
-      fixture.io.streamResponse = (response, alias, body) async {
-        for (final frame in [
-          {
-            'model': alias,
-            'choices': [
-              {
-                'index': 0,
-                'delta': {
-                  'role': 'assistant',
-                  'content': 'Authorization: allow',
+    test(
+      'ordinary public SSE preserves reasoning, timings and multilingual text',
+      () async {
+        final fixture = await _GatewayFixture.create();
+        addTearDown(fixture.close);
+        await fixture.enableReady();
+        fixture.io.streamResponse = (response, alias, body) async {
+          response.headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          );
+          for (final frame in [
+            {
+              'model': alias,
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {'role': 'assistant', 'reasoning_content': '先检查输入'},
+                  'finish_reason': null,
                 },
-                'finish_reason': null,
-              },
-            ],
-          },
-          {
-            'model': alias,
-            'choices': [
-              {
-                'index': 0,
-                'delta': <String, Object?>{},
-                'finish_reason': 'stop',
-              },
-            ],
-            'usage': {
-              'prompt_tokens': 4,
-              'completion_tokens': 2,
-              'total_tokens': 6,
-              'api_key': 'upstream-sse-private',
+              ],
             },
-          },
-        ]) {
-          response.write('data: ${jsonEncode(frame)}\n\n');
-          await response.flush();
-        }
-        response.write('data: [DONE]\n\n');
-      };
-      final client = _SseClient();
-      addTearDown(client.destroy);
-      expect(
-        await client.open('${fixture.gateway.baseUrl}/v1/chat/completions', {
-          'model': fixture.routes.publicIdFor(fixture.asset.id),
-          'messages': [
-            {'role': 'user', 'content': 'Say hello'},
-          ],
-          'stream': true,
-        }),
-        200,
-      );
-      final raw = await client.body();
-      expect(raw, contains('Authorization: allow'));
-      expect(raw, contains('data: [DONE]'));
-      expect(raw, isNot(contains('upstream-sse-private')));
-      final frames = raw
-          .split('\n\n')
-          .where((frame) => frame.startsWith('data: {'))
-          .map((frame) => jsonDecode(frame.substring(6)) as Map)
-          .toList();
-      expect(frames.last['usage'], {
-        'prompt_tokens': 4,
-        'completion_tokens': 2,
-        'total_tokens': 6,
-        'api_key': '[redacted]',
-      });
-    });
+            {
+              'model': alias,
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {'content': 'Authorization: allow'},
+                  'finish_reason': null,
+                },
+              ],
+            },
+            {
+              'model': alias,
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {'content': '\nSAY 已完成 😀'},
+                  'finish_reason': null,
+                },
+              ],
+            },
+            {
+              'model': alias,
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': <String, Object?>{},
+                  'finish_reason': 'stop',
+                },
+              ],
+              'timings': {'predicted_ms': 200, 'predicted_per_second': 55.5},
+              'usage': {
+                'prompt_tokens': 4,
+                'completion_tokens': 2,
+                'total_tokens': 6,
+                'vendor_counter': 19,
+              },
+            },
+          ]) {
+            response.write('data: ${jsonEncode(frame)}\n\n');
+            await response.flush();
+          }
+          response.write('data: [DONE]\n\n');
+        };
+        final client = _SseClient();
+        addTearDown(client.destroy);
+        expect(
+          await client.open('${fixture.gateway.baseUrl}/v1/chat/completions', {
+            'model': fixture.routes.publicIdFor(fixture.asset.id),
+            'messages': [
+              {'role': 'user', 'content': 'Say hello'},
+            ],
+            'stream': true,
+          }),
+          200,
+        );
+        final raw = await client.body();
+        expect(raw, contains('Authorization: allow'));
+        expect(raw, contains('SAY 已完成 😀'));
+        expect(raw, contains('data: [DONE]'));
+        final frames = raw
+            .split('\n\n')
+            .where((frame) => frame.startsWith('data: {'))
+            .map((frame) => jsonDecode(frame.substring(6)) as Map)
+            .toList();
+        expect(frames.first['choices'].single['delta'], {
+          'role': 'assistant',
+          'reasoning_content': '先检查输入',
+        });
+        expect(frames[2]['choices'].single['delta']['content'], '\nSAY 已完成 😀');
+        expect(frames.last['choices'].single['finish_reason'], 'stop');
+        expect(frames.last['timings'], {
+          'predicted_ms': 200,
+          'predicted_per_second': 55.5,
+        });
+        expect(frames.last['usage'], {
+          'prompt_tokens': 4,
+          'completion_tokens': 2,
+          'total_tokens': 6,
+          'vendor_counter': 19,
+        });
+      },
+    );
 
-    test('SSE chat preserves framing, usage, finish reason and DONE with public ID parity', () async {
-      final fixture = await _GatewayFixture.create();
-      addTearDown(fixture.close);
-      await fixture.enableReady();
-      fixture.io.streamResponse = _defaultStream;
-      final client = _SseClient();
-      addTearDown(client.destroy);
-      final status = await client.open(
-        '${fixture.gateway.baseUrl}/v1/chat/completions',
-        {
-          'model': fixture.routes.publicIdFor(fixture.asset.id),
-          'messages': [
-            {'role': 'user', 'content': 'Stream please'},
-          ],
-          'stream': true,
-        },
-      );
-      expect(status, 200);
-      final raw = await client.body();
-      final frames = raw
-          .split('\n\n')
-          .map((f) => f.trim())
-          .where((f) => f.isNotEmpty)
-          .toList();
-      expect(frames.last, 'data: [DONE]');
-      final chunks = frames
-          .sublist(0, frames.length - 1)
-          .map((f) => jsonDecode(f.substring('data: '.length)) as Map)
-          .toList();
-      expect(chunks.length, 3);
-      for (final chunk in chunks) {
-        expect(chunk['model'], fixture.routes.publicIdFor(fixture.asset.id));
-        expect(chunk['object'], 'chat.completion.chunk');
-      }
-      expect(chunks[0]['choices'].single['delta'], {
-        'role': 'assistant',
-        'content': 'Hel',
-      });
-      expect(chunks[1]['choices'].single['delta'], {'content': 'lo.'});
-      final terminal = chunks[2]['choices'].single as Map;
-      expect(terminal['delta'], isEmpty);
-      expect(terminal['finish_reason'], 'stop');
-      expect(chunks[2]['usage'], {
-        'prompt_tokens': 4,
-        'completion_tokens': 2,
-        'total_tokens': 6,
-      });
-      expect(raw, isNot(contains(fixture.instanceId)));
-      // The upstream SSE request carried the identity-bound stream options.
-      final upstream = fixture.io.textBodies.single;
-      expect(upstream['stream'], true);
-      expect(upstream['stream_options'], {'include_usage': true});
-    });
+    test(
+      'SSE chat preserves framing, usage, finish reason and native model',
+      () async {
+        final fixture = await _GatewayFixture.create();
+        addTearDown(fixture.close);
+        await fixture.enableReady();
+        fixture.io.streamResponse = _defaultStream;
+        final client = _SseClient();
+        addTearDown(client.destroy);
+        final status = await client.open(
+          '${fixture.gateway.baseUrl}/v1/chat/completions',
+          {
+            'model': fixture.routes.publicIdFor(fixture.asset.id),
+            'messages': [
+              {'role': 'user', 'content': 'Stream please'},
+            ],
+            'stream': true,
+          },
+        );
+        expect(status, 200);
+        final raw = await client.body();
+        final frames = raw
+            .split('\n\n')
+            .map((f) => f.trim())
+            .where((f) => f.isNotEmpty)
+            .toList();
+        expect(frames.last, 'data: [DONE]');
+        final chunks = frames
+            .sublist(0, frames.length - 1)
+            .map((f) => jsonDecode(f.substring('data: '.length)) as Map)
+            .toList();
+        expect(chunks.length, 3);
+        for (final chunk in chunks) {
+          expect(chunk['model'], fixture.instanceId);
+          expect(chunk['object'], 'chat.completion.chunk');
+        }
+        expect(chunks[0]['choices'].single['delta'], {
+          'role': 'assistant',
+          'content': 'Hel',
+        });
+        expect(chunks[1]['choices'].single['delta'], {'content': 'lo.'});
+        final terminal = chunks[2]['choices'].single as Map;
+        expect(terminal['delta'], isEmpty);
+        expect(terminal['finish_reason'], 'stop');
+        expect(chunks[2]['usage'], {
+          'prompt_tokens': 4,
+          'completion_tokens': 2,
+          'total_tokens': 6,
+        });
+        final upstream = fixture.io.textBodies.single;
+        expect(upstream['stream'], true);
+        expect(upstream.containsKey('stream_options'), isFalse);
+      },
+    );
 
     test(
       'non-stream chat preserves the full upstream usage verbatim',
@@ -1526,82 +1550,43 @@ void main() {
       });
     });
 
-    test('unsupported fields and invalid values are rejected with zero upstream forwarding', () async {
+    test('provider-specific fields are forwarded and invalid routing fields are rejected', () async {
       final fixture = await _GatewayFixture.create();
       addTearDown(fixture.close);
       await fixture.enableReady();
-      fixture.io.textRequests = 0;
-      final valid = {
+      final url = '${fixture.gateway.baseUrl}/v1/chat/completions';
+      final body = {
         'model': fixture.routes.publicIdFor(fixture.asset.id),
         'messages': [
-          {'role': 'user', 'content': 'Hi'},
+          {
+            'role': 'developer',
+            'content': 'Follow the requested format',
+            'name': 'author',
+          },
         ],
+        'n': 2,
+        'unknown_option': {'enabled': true},
+        'extra_params': {'provider_option': 'native'},
       };
-      final cases = <Map<String, Object?>>[
-        {
-          ...valid,
-          'response_format': {'type': 'unsupported'},
-        },
-        {...valid, 'unknown_option': true},
-        {...valid, 'n': 2},
-        {...valid, 'stream': 'yes'},
-        {...valid, 'max_tokens': 0},
-        {...valid, 'max_tokens': -1},
-        {...valid, 'max_tokens': true},
-        {...valid, 'temperature': -0.1},
-        {...valid, 'temperature': 'hot'},
-        {...valid, 'top_p': -0.1},
-        {...valid, 'messages': <Object?>[]},
-        {...valid, 'messages': 'Hi'},
-        {
-          ...valid,
-          'messages': [
-            {'role': 'unknown', 'content': 'x'},
-          ],
-        },
-        {
-          ...valid,
-          'messages': [
-            {'role': 'user', 'content': ''},
-          ],
-        },
-        {
-          ...valid,
-          'messages': [
-            {
-              'role': 'user',
-              'content': [
-                {'type': 'text', 'text': 'Hi'},
-              ],
-            },
-          ],
-        },
-        {
-          ...valid,
-          'messages': [
-            {'role': 'user', 'content': 'Hi', 'name': 'extra'},
-          ],
-        },
-        {'messages': valid['messages']},
-        {...valid, 'model': 42},
-        {...valid, 'model': ''},
-      ];
-      for (final body in cases) {
-        final response = await _post(
-          '${fixture.gateway.baseUrl}/v1/chat/completions',
-          body,
-        );
+      expect((await _post(url, body)).status, 200);
+      expect(fixture.io.textBodies.single, {
+        ...body,
+        'model': fixture.instanceId,
+      });
+      for (final invalid in [
+        {...body, 'stream': 'yes'},
+        {...body, 'id_slot': 0},
+        {...body, 'model': 42},
+        {...body, 'model': ''},
+      ]) {
+        final response = await _post(url, invalid);
+        expect(response.status, 400);
         expect(
-          response.status,
-          400,
-          reason: 'expected explicit rejection for $body',
+          jsonDecode(response.body)['error']['type'],
+          'invalid_request_error',
         );
-        final error = jsonDecode(response.body)['error'] as Map;
-        expect(error['type'], 'invalid_request_error');
-        expect(error['message'], isA<String>());
       }
-      expect(fixture.io.textRequests, 0);
-      expect(fixture.engine.runtimeInstances.single.activeRequests, 0);
+      expect(fixture.io.textRequests, 1);
     });
 
     test('unknown, disabled and not-ready models are refused without any upstream call', () async {
@@ -1642,7 +1627,7 @@ void main() {
       expect(fixture.io.children, hasLength(1));
     });
 
-    test('an upstream refusal surfaces as a truthful 502, never as a fake completion', () async {
+    test('an upstream refusal preserves its HTTP status and body', () async {
       final fixture = await _GatewayFixture.create();
       addTearDown(fixture.close);
       await fixture.enableReady();
@@ -1656,14 +1641,13 @@ void main() {
           ],
         },
       );
-      expect(response.status, 502);
-      expect(jsonDecode(response.body)['error']['type'], 'upstream_error');
-      expect(response.body, isNot(contains('Hello.')));
+      expect(response.status, 500);
+      expect(response.body, 'upstream refused');
       expect(fixture.engine.runtimeInstances.single.activeRequests, 0);
     });
 
     test(
-      'an unreadable upstream answer is named, not a generic failure',
+      'a reasoning-only or non-JSON upstream response is not replaced',
       () async {
         final fixture = await _GatewayFixture.create();
         addTearDown(fixture.close);
@@ -1698,23 +1682,11 @@ void main() {
             ],
           },
         );
-        expect(response.status, 502);
-        expect(
-          jsonDecode(response.body)['error']['type'],
-          'upstream_invalid_response',
-        );
-        expect(
-          jsonDecode(response.body)['error']['message'],
-          contains('未返回非空正文'),
-        );
-        expect(jsonDecode(response.body)['error']['message'], contains('思考'));
-        expect(response.body, isNot(contains('reasoning_content')));
-        expect(response.body, isNot(contains('thinking')));
+        expect(response.status, 200);
+        expect(response.body, fixture.io.textBody);
         expect(fixture.engine.runtimeInstances.single.activeRequests, 0);
 
-        // A malformed response must get a different, generic diagnostic and
-        // must not expose arbitrary upstream content.
-        fixture.io.textBody = 'invalid-json-secret';
+        fixture.io.textBody = 'engine-native body';
         final malformed = await _post(
           '${fixture.gateway.baseUrl}/v1/chat/completions',
           {
@@ -1724,41 +1696,41 @@ void main() {
             ],
           },
         );
-        expect(malformed.status, 502);
-        final error = jsonDecode(malformed.body)['error'] as Map;
-        expect(error['type'], 'upstream_invalid_response');
-        expect(error['message'], contains('无效或不完整'));
-        expect(malformed.body, isNot(contains('invalid-json-secret')));
+        expect(malformed.status, 200);
+        expect(malformed.body, 'engine-native body');
       },
     );
 
-    test('an upstream failure before the first SSE frame is an error, not a stream', () async {
-      final fixture = await _GatewayFixture.create();
-      addTearDown(fixture.close);
-      await fixture.enableReady();
-      fixture.io.streamResponse = (response, alias, body) async {
-        response.statusCode = 500;
-        response.write('upstream refused');
-      };
-      final client = _SseClient();
-      addTearDown(client.destroy);
-      final status = await client.open(
-        '${fixture.gateway.baseUrl}/v1/chat/completions',
-        {
-          'model': fixture.routes.publicIdFor(fixture.asset.id),
-          'messages': [
-            {'role': 'user', 'content': 'Hi'},
-          ],
-          'stream': true,
-        },
-      );
-      expect(status, 502);
-      final body = await client.body();
-      expect(jsonDecode(body)['error']['type'], 'upstream_error');
-      expect(body, isNot(contains('[DONE]')));
-    });
+    test(
+      'native HTTP status and body are retained for a streaming request',
+      () async {
+        final fixture = await _GatewayFixture.create();
+        addTearDown(fixture.close);
+        await fixture.enableReady();
+        fixture.io.streamResponse = (response, alias, body) async {
+          response.statusCode = 504;
+          response.write('upstream deadline reached');
+        };
+        final client = _SseClient();
+        addTearDown(client.destroy);
+        final status = await client.open(
+          '${fixture.gateway.baseUrl}/v1/chat/completions',
+          {
+            'model': fixture.routes.publicIdFor(fixture.asset.id),
+            'messages': [
+              {'role': 'user', 'content': 'Hi'},
+            ],
+            'stream': true,
+          },
+        );
+        expect(status, 504);
+        final body = await client.body();
+        expect(body, 'upstream deadline reached');
+        expect(body, isNot(contains('[DONE]')));
+      },
+    );
 
-    test('a mid-stream upstream failure closes the stream without a fabricated DONE', () async {
+    test('an early upstream EOF is relayed without synthetic events', () async {
       final fixture = await _GatewayFixture.create();
       addTearDown(fixture.close);
       await fixture.enableReady();
@@ -1794,17 +1766,13 @@ void main() {
       expect(status, 200);
       final raw = await client.body();
       expect(raw, contains('partial'));
+      expect(raw, isNot(contains('upstream_invalid_response')));
       expect(raw, isNot(contains('[DONE]')));
       expect(fixture.engine.runtimeInstances.single.activeRequests, 0);
     });
 
     test('client disconnect cancels the upstream stream and releases the permit', () async {
-      // dart:io surfaces a dead SSE client only on the next write, so this
-      // test injects a short heartbeat; the gateway then notices the dead
-      // client within one cadence and cancels the upstream.
-      final fixture = await _GatewayFixture.create(
-        heartbeatInterval: const Duration(milliseconds: 100),
-      );
+      final fixture = await _GatewayFixture.create();
       addTearDown(fixture.close);
       await fixture.enableReady();
       final upstreamOpen = Completer<void>();
@@ -2085,6 +2053,7 @@ Future<void> _defaultStream(
 ) async {
   for (final frame in [
     {
+      'object': 'chat.completion.chunk',
       'model': alias,
       'choices': [
         {
@@ -2095,6 +2064,7 @@ Future<void> _defaultStream(
       ],
     },
     {
+      'object': 'chat.completion.chunk',
       'model': alias,
       'choices': [
         {
@@ -2105,6 +2075,7 @@ Future<void> _defaultStream(
       ],
     },
     {
+      'object': 'chat.completion.chunk',
       'model': alias,
       'choices': [
         {'index': 0, 'delta': <String, Object?>{}, 'finish_reason': 'stop'},
@@ -2262,7 +2233,6 @@ class _GatewayFixture {
   static Future<_GatewayFixture> create({
     bool ordinaryChat = true,
     bool withRegistry = false,
-    Duration? heartbeatInterval,
   }) async {
     final root = await Directory.systemTemp.createTemp('gmd-public-gateway-');
     final models = Directory('${root.path}/models');
@@ -2306,11 +2276,7 @@ class _GatewayFixture {
       registryFile: registry,
     );
     await routes.load();
-    final gateway = PublicGatewayServer(
-      routes: routes,
-      port: 0,
-      heartbeatInterval: heartbeatInterval ?? const Duration(seconds: 15),
-    );
+    final gateway = PublicGatewayServer(routes: routes, port: 0);
     gateway.changes.listen((state) {
       if (state == PublicGatewayState.stopped) events.add('gateway-stopped');
     });
@@ -2446,6 +2412,7 @@ class _GatewayIO implements EngineProcessIO {
           request.response.write(
             textBody ??
                 jsonEncode({
+                  'object': 'chat.completion',
                   'model': arg('--alias'),
                   'choices': [
                     {

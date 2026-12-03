@@ -293,7 +293,7 @@ void main() {
       );
       final response = await post();
       expect(response.statusCode, 200);
-      expect((await read(response))['model'], alias);
+      expect((await read(response))['model'], fixture.io.nativeResponseModel);
       expect(fixture.io.chatModels.last, secondRun.id);
       expect(fixture.io.chatBodies.last['temperature'], 0.7);
 
@@ -319,7 +319,7 @@ void main() {
         expect(trackedModels, [secondRun.id]);
         final next = await post(temperature: 0.4);
         expect(next.statusCode, 200);
-        expect((await read(next))['model'], alias);
+        expect((await read(next))['model'], fixture.io.nativeResponseModel);
         expect(fixture.io.chatModels, [
           secondRun.id,
           secondRun.id,
@@ -338,7 +338,7 @@ void main() {
         events
             .take(events.length - 1)
             .map((event) => (jsonDecode(event.substring(6)) as Map)['model']),
-        everyElement(alias),
+        everyElement(fixture.io.nativeResponseModel),
       );
 
       final forwardedModels = <String>[];
@@ -482,7 +482,7 @@ void main() {
           toolRequest,
         );
         expect(tools.status, 200);
-        expect(jsonDecode(tools.body)['model'], alias);
+        expect(jsonDecode(tools.body)['model'], secondRun.id);
         expect(
           jsonDecode(tools.body)['choices'][0]['finish_reason'],
           'tool_calls',
@@ -496,7 +496,7 @@ void main() {
           toolStream.body,
           contains('"tool_calls":[{"index":0,"id":"call_1"}]'),
         );
-        expect(toolStream.body, contains('"model":"$alias"'));
+        expect(toolStream.body, contains('"model":"${secondRun.id}"'));
         expect(toolStream.body, endsWith('data: [DONE]\n\n'));
         await routers.select(alias, first.id);
         final resumed = await postNativeText(base, '/v1/responses', {
@@ -562,7 +562,7 @@ void main() {
       await read(removed);
       final direct = await post(model: second.publicName);
       expect(direct.statusCode, 200);
-      expect((await read(direct))['model'], second.publicName);
+      expect((await read(direct))['model'], fixture.io.nativeResponseModel);
     },
   );
 }

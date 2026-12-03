@@ -42,7 +42,8 @@ class LlmPlaygroundResult {
       request?['stream'] == true;
   String get text => result?.text ?? partialText;
   String? get finishReason => result?.finishReason;
-  Map<String, Object?>? get usage => result?.usage;
+  Map<String, Object?>? get usage =>
+      result?.usage.isNotEmpty == true ? result!.usage : null;
 
   Map<String, Object?> get _evidence {
     Object? response;
@@ -220,7 +221,6 @@ class LlmPlayground {
       sentBody = document;
       final response = await request.close();
       status = response.statusCode;
-      final model = parsedBody['model'];
       final body = utf8.decoder.bind(response).map((chunk) {
         if (!settled) raw.write(chunk);
         return chunk;
@@ -229,9 +229,8 @@ class LlmPlayground {
         await body.drain<void>();
         throw HttpException('HTTP $status');
       }
-      if (model is! String) throw const FormatException('model 需要是字符串');
       if (parsedBody['stream'] == true) {
-        final decoder = TextStreamDecoder(expectedModel: model);
+        final decoder = TextStreamDecoder(requireUsage: false);
         final data = <String>[];
         void dispatch() {
           if (settled) return;
@@ -268,7 +267,7 @@ class LlmPlayground {
         if (!settled) result = complete;
       } else {
         await body.drain<void>();
-        final complete = TextResult.parse(raw.toString(), expectedModel: model);
+        final complete = TextResult.parse(raw.toString());
         if (!settled) result = complete;
       }
     }

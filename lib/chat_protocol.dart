@@ -118,10 +118,12 @@ class TextResult {
   final Map<String, Object?> usage;
   final String rawResponse;
 
-  static TextResult parse(String raw, {required String expectedModel}) {
+  static TextResult parse(String raw, {String? expectedModel}) {
     try {
       final value = jsonDecode(raw);
-      if (value is! Map || value['model'] != expectedModel) {
+      if (value is! Map ||
+          value['model'] is! String ||
+          (expectedModel != null && value['model'] != expectedModel)) {
         throw const TextProtocolException('文本响应无法绑定到所选实例');
       }
       final choices = value['choices'];
@@ -154,7 +156,7 @@ class TextResult {
         throw const TextProtocolException('文本响应的正文需要是字符串');
       }
       return TextResult._(
-        model: expectedModel,
+        model: value['model'] as String,
         text: content,
         finishReason: finish as String,
         outputTokens: tokens,
@@ -177,13 +179,16 @@ class TextStreamEvent {
 
 /// Production incremental codec. Each SSE data event must bind to the alias.
 class TextStreamDecoder {
-  TextStreamDecoder({required this.expectedModel});
-  final String expectedModel;
+  TextStreamDecoder({String? expectedModel, this.requireUsage = true})
+    : _model = expectedModel;
+  final bool requireUsage;
+  String? _model;
   final _text = StringBuffer();
   final _raw = StringBuffer();
   String? _finish;
   int? _tokens;
   Map<String, Object?>? _usage;
+  bool _hasReasoning = false;
   bool _done = false;
   String get rawResponse => _raw.toString();
 
@@ -192,8 +197,8 @@ class TextStreamDecoder {
     _raw.writeln('data: $data\n');
     if (data.trim() == '[DONE]') {
       if (_finish == null ||
-          _tokens == null ||
-          _text.toString().trim().isEmpty) {
+          (requireUsage && _tokens == null) ||
+          (!_hasReasoning && _text.toString().trim().isEmpty)) {
         throw const TextProtocolException('文本流缺少实际生成、结束原因或用量');
       }
       _done = true;
@@ -205,9 +210,16 @@ class TextStreamDecoder {
     } on FormatException {
       throw const TextProtocolException('文本流数据不是有效 JSON');
     }
-    if (value is! Map || value['model'] != expectedModel) {
+    final error = value is Map ? value['error'] : null;
+    if (error is Map) {
+      throw const TextProtocolException('上游引擎报告生成失败');
+    }
+    if (value is! Map ||
+        value['model'] is! String ||
+        (_model != null && value['model'] != _model)) {
       throw const TextProtocolException('文本流响应无法绑定到所选实例');
     }
+    _model ??= value['model'] as String;
     final choices = value['choices'];
     if (choices is! List || choices.length > 1) {
       throw const TextProtocolException('文本流需要单个生成结果');
@@ -224,11 +236,16 @@ class TextStreamDecoder {
       final delta = choice['delta'] as Map;
       final role = delta['role'];
       final text = delta['content'];
+      final thought = delta['reasoning_content'] ?? delta['reasoning'];
       if ((role != null && role != 'assistant') ||
-          (text != null && text is! String)) {
+          (text != null && text is! String) ||
+          (thought != null && thought is! String)) {
         throw const TextProtocolException('文本流不是 assistant 文本');
       }
       content = text as String?;
+      if (thought is String && thought.trim().isNotEmpty) {
+        _hasReasoning = true;
+      }
       final finish = choice['finish_reason'];
       if (finish != null) {
         if (!['stop', 'length'].contains(finish)) {
@@ -260,11 +277,11 @@ class TextStreamDecoder {
   TextResult finish() {
     if (!_done) throw const TextProtocolException('文本流未完整结束，缺少上游 DONE');
     return TextResult._(
-      model: expectedModel,
+      model: _model!,
       text: _text.toString(),
       finishReason: _finish!,
-      outputTokens: _tokens!,
-      usage: _usage!,
+      outputTokens: _tokens ?? 0,
+      usage: _usage ?? const {},
       rawResponse: rawResponse,
     );
   }

@@ -71,7 +71,10 @@ void main() {
       'completion_tokens': 2,
       'total_tokens': 6,
     });
-    expect(jsonDecode(result.rawResponse)['model'], fixture.publicId);
+    expect(
+      jsonDecode(result.rawResponse)['model'],
+      fixture.io.bodies.last['model'],
+    );
     expect(fixture.io.bodies.last['messages'], document['messages']);
     expect(fixture.io.bodies.last['temperature'], 0.7);
     expect(fixture.io.bodies.last['top_p'], 0.9);
@@ -98,9 +101,12 @@ void main() {
       'total_tokens': 6,
     });
     expect(result.rawResponse, contains('data: [DONE]'));
-    expect(result.rawResponse, contains(fixture.publicId));
+    expect(
+      result.rawResponse,
+      contains(fixture.io.bodies.single['model'] as String),
+    );
     expect(fixture.io.bodies.single['stream'], isTrue);
-    expect(fixture.io.bodies.single['stream_options'], {'include_usage': true});
+    expect(fixture.io.bodies.single.containsKey('stream_options'), isFalse);
   });
   test('普通 HTTP 取消及时释放被挂起请求，不影响独立调用或接受晚结果', () async {
     final fixture = await LlmTestRuntime.create();
@@ -197,7 +203,7 @@ void main() {
     expect(result.error, contains('缺少上游 DONE'));
     await waitForLlmPermitRelease(fixture);
   });
-  test('公开请求不支持字段和上游失败均明确失败，不删字段或自动重试', () async {
+  test('原样发送引擎参数并保留上游错误状态和正文', () async {
     final fixture = await LlmTestRuntime.create();
     addTearDown(fixture.close);
     final playground = LlmPlayground(baseUrl: () => fixture.gateway.baseUrl);
@@ -206,23 +212,19 @@ void main() {
       'unknown_parameter': true,
     };
     final refused = await playground.run(jsonEncode(unsupported));
-    expect(refused.statusCode, 400);
-    expect(refused.completed, isFalse);
+    expect(refused.statusCode, 200);
+    expect(refused.completed, isTrue);
     expect(refused.request, unsupported);
-    expect(
-      jsonDecode(refused.rawResponse)['error']['message'],
-      contains('unknown_parameter'),
-    );
-    expect(fixture.io.bodies, isEmpty);
+    expect(fixture.io.bodies.single['unknown_parameter'], isTrue);
     fixture.io.status = 503;
     final failure = await playground.run(
       jsonEncode(llmDocument(fixture.publicId)),
     );
-    expect(failure.statusCode, 502);
+    expect(failure.statusCode, 503);
     expect(failure.completed, isFalse);
     expect(failure.text, isEmpty);
-    expect(jsonDecode(failure.rawResponse)['error']['type'], 'upstream_error');
-    expect(fixture.io.bodies, hasLength(1));
+    expect(failure.rawResponse, 'upstream refused');
+    expect(fixture.io.bodies, hasLength(2));
   });
 
   test('公开SSE原文保留任务文本，usage伪装的消息形状仍是脱敏metadata', () async {
@@ -261,7 +263,8 @@ void main() {
     expect(jsonEncode(evidence), isNot(contains('metadata-secret')));
     expect(jsonEncode(evidence), isNot(contains('private-trace')));
     final raw = evidence['raw_response'] as String;
-    expect(raw, result.rawResponse);
+    expect(raw, isNot(contains('metadata-secret')));
+    expect(result.rawResponse, contains('metadata-secret'));
     expect(raw, contains('data: [DONE]\n\n'));
     final payload = raw
         .split('\n')
@@ -345,11 +348,7 @@ class LlmTestRuntime {
     final routes = PublicModelRoutes(library: library, runtimes: [engine]);
     await routes.enable(asset.id);
     await engine.start(asset.id);
-    final gateway = PublicGatewayServer(
-      routes: routes,
-      port: 0,
-      heartbeatInterval: const Duration(milliseconds: 20),
-    );
+    final gateway = PublicGatewayServer(routes: routes, port: 0);
     await gateway.start();
     io.bodies.clear();
     return LlmTestRuntime(

@@ -71,6 +71,77 @@ def prepare_local_model(target, draft=None, *, mmproj=None, language_only=False,
 
 void main() {
   test(
+    'public Splash chat relays exact SSE bytes and native HTTP errors',
+    () async {
+      final fixture = await SplashRuntimeFixture.create();
+      addTearDown(fixture.close);
+      final engine = fixture.engine();
+      addTearDown(engine.close);
+      addTearDown(engine.shutdown);
+      await engine.bindModel(fixture.asset.id, fixture.assembly);
+      await engine.startRuntime(fixture.asset.id);
+      final routes = PublicModelRoutes(
+        library: fixture.library,
+        runtimes: [engine],
+      );
+      addTearDown(routes.close);
+      await routes.enable(fixture.asset.id);
+      final gateway = PublicGatewayServer(routes: routes, port: 0);
+      addTearDown(gateway.stop);
+      await gateway.start();
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      const raw =
+          ': engine keepalive\r\n\r\n'
+          'data:  {"choices":[{"delta":{"reasoning_content":"想😀"}}]}\r\n\r\n'
+          'data: {"error":{"code":"request_timeout"}}\r\n\r\n'
+          'data: [DONE]\r\n\r\n';
+      for (final status in [200, 504]) {
+        final content = status == 200
+            ? raw
+            : '{"error":{"code":"request_timeout"}}';
+        fixture.io.nativeText = (request, alias) async {
+          final body =
+              jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+          expect(body['model'], alias);
+          expect(body['timeout'], 0.001);
+          expect(body['stream_options'], {'include_usage': false});
+          final response = request.response;
+          response.statusCode = status;
+          response.headers.contentType = status == 200
+              ? ContentType('text', 'event-stream', charset: 'utf-8')
+              : ContentType.json;
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          final bytes = utf8.encode(content);
+          response.bufferOutput = false;
+          response.add(bytes.take(67).toList());
+          await response.flush();
+          response.add(bytes.skip(67).toList());
+          await response.close();
+        };
+        final request = await client.postUrl(
+          gateway.baseUrl!.resolve('/v1/chat/completions'),
+        );
+        request.headers.contentType = ContentType.json;
+        request.write(
+          jsonEncode({
+            'model': routes.publicIdFor(fixture.asset.id),
+            'messages': [
+              {'role': 'user', 'content': 'fixture'},
+            ],
+            'stream': true,
+            'timeout': 0.001,
+            'stream_options': {'include_usage': false},
+          }),
+        );
+        final response = await request.close();
+        expect(response.statusCode, status);
+        expect(await utf8.decoder.bind(response).join(), content);
+      }
+    },
+  );
+
+  test(
     'Splash detects the native MLX vision tower without preparing a model',
     () async {
       final fixture = await _fixture();

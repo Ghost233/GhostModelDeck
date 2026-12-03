@@ -40,12 +40,9 @@ void main() {
       final response = await fixture.post(overrides);
       expect(response.status, 200, reason: response.body);
       final body = fixture.source.io.chatBodies.last;
-      expect(body['top_k'], 0);
-      expect(body['top_p'], 1);
-      expect(body['min_p'], 0);
-      expect(body['repetition_penalty'], 1);
-      expect(body['presence_penalty'], 0);
-      expect(body['frequency_penalty'], 0);
+      for (final entry in overrides.entries) {
+        expect(body, containsPair(entry.key, entry.value));
+      }
     }
     final admitted = fixture.post({}, prompt: 'hold');
     await fixture.source.io.holdReached.future.timeout(
@@ -109,18 +106,15 @@ void main() {
           'stream': stream,
         });
         expect(disabled.status, 200, reason: disabled.body);
-        expect(fixture.io.bodies.last['top_k'], 0);
-        expect(fixture.io.bodies.last['top_p'], 1);
-        expect(fixture.io.bodies.last['min_p'], 0);
-        expect(fixture.io.bodies.last['repeat_penalty'], 1);
-        expect(fixture.io.bodies.last['presence_penalty'], 0);
-        expect(fixture.io.bodies.last['frequency_penalty'], 0);
+        for (final entry in _disabled.entries) {
+          expect(fixture.io.bodies.last, containsPair(entry.key, null));
+        }
       }
     },
   );
 
   test(
-    'Splash applies its float32 and penalty constraints before native dispatch',
+    'Splash receives numeric sampling controls for native validation',
     () async {
       final fixture = await GenerationTestRuntime.create();
       addTearDown(fixture.close);
@@ -139,7 +133,7 @@ void main() {
           1.401298464324817e-45,
         );
         expect(
-          fixture.source.io.chatBodies.last['repetition_penalty'],
+          fixture.source.io.chatBodies.last['repeat_penalty'],
           1.401298464324817e-45,
         );
         for (final invalid in [
@@ -149,10 +143,12 @@ void main() {
           {'repeat_penalty': 1e-50},
           {'repeat_penalty': 1e39},
         ]) {
-          final before = fixture.source.io.chatBodies.length;
           final response = await fixture.post({'stream': stream, ...invalid});
-          expect(response.status, 400, reason: '$invalid ${response.body}');
-          expect(fixture.source.io.chatBodies.length, before);
+          expect(response.status, 200, reason: '$invalid ${response.body}');
+          expect(
+            fixture.source.io.chatBodies.last,
+            containsPair(invalid.keys.first, invalid.values.first),
+          );
         }
       }
     },
