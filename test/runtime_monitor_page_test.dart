@@ -306,6 +306,15 @@ void main() {
           );
           source.response = RuntimeTelemetry.splash({
             ...splashStatus(),
+            'memory_actual': {'current_bytes': 8 << 30, 'peak_bytes': 9 << 30},
+            'memory_plan': {
+              'budget': {
+                'hard_budget_bytes': 12 << 30,
+                'maximum_batch_width': 2,
+                'target_weights_bytes': 6 << 30,
+              },
+            },
+            'kv': {'allocated_bytes': 512 << 20, 'active_bytes': 0},
             'disk': {
               'written_last_hour_bytes': 1024,
               'written_last_day_bytes': 1048576,
@@ -336,6 +345,19 @@ void main() {
             );
           }
           expect(find.byKey(const Key('monitor-slot:0:2')), findsNothing);
+          final instance = find.byKey(const Key('monitor-instance:0'));
+          Finder reading(String label) =>
+              find.descendant(of: instance, matching: find.text(label));
+          expect(reading('Metal 当前 8.0 GiB / 12.0 GiB'), findsOneWidget);
+          expect(reading('KV 已分配'), findsNothing);
+          await tester.ensureVisible(reading('内存明细'));
+          await tester.pump();
+          await tester.tap(reading('内存明细'));
+          await tester.pumpAndSettle();
+          for (final label in ['运行分项', '内存预算', '512.0 MiB', '0 B', '主模型权重']) {
+            expect(reading(label), findsOneWidget);
+          }
+          expect(tester.takeException(), isNull);
           for (final label in [
             '磁盘缓存写入 1 小时 1.0 KiB',
             '磁盘缓存写入 24 小时 1.0 MiB',

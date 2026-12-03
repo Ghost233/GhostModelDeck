@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'launch_instances.dart';
 import 'engine_logs.dart';
 import 'engine_logs_panel.dart';
+import 'runtime_memory.dart';
 import 'runtime_monitor.dart';
 import 'runtime_monitor_controller.dart';
 
@@ -396,6 +397,8 @@ class _InstanceMonitor extends StatelessWidget {
               ),
             ),
           ),
+          if (data != null)
+            _MemoryDetails(memory: data.memory, identity: target.identity),
           if (data != null) _SplashStatusDetails(data: data),
         ],
       ),
@@ -403,21 +406,159 @@ class _InstanceMonitor extends StatelessWidget {
   }
 }
 
+String _bytes(int bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  var unit = 0;
+  var amount = bytes.toDouble();
+  while (amount >= 1024 && unit < units.length - 1) {
+    amount /= 1024;
+    unit++;
+  }
+  return '${amount.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
+}
+
+class _MemoryDetails extends StatelessWidget {
+  const _MemoryDetails({required this.memory, required this.identity});
+
+  final RuntimeMemory? memory;
+  final String identity;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final groups = memory?.groups ?? const <RuntimeMemoryGroup>[];
+    final summary = memory?.summary;
+    if (groups.isEmpty && summary == null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text('内存明细未上报', style: theme.textTheme.bodySmall),
+      );
+    }
+    final title = Text('内存明细', style: theme.textTheme.bodyMedium);
+    final subtitle = summary == null
+        ? null
+        : Text(
+            '${summary.label} ${_memoryAmount(summary)}',
+            style: theme.textTheme.bodySmall,
+          );
+    if (groups.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [title, ?subtitle],
+        ),
+      );
+    }
+    final tile = ExpansionTile(
+      key: PageStorageKey('monitor-memory:$identity'),
+      tilePadding: EdgeInsets.zero,
+      minTileHeight: 32,
+      title: title,
+      subtitle: subtitle,
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final group in groups) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 4),
+            child: Text(switch (group.source) {
+              RuntimeMemorySource.current => '运行分项',
+              RuntimeMemorySource.budget => '内存预算',
+              RuntimeMemorySource.startup => '启动分配（引擎日志）',
+              RuntimeMemorySource.estimate => '引擎估算',
+            }, style: theme.textTheme.labelMedium),
+          ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = 16.0;
+              final scale = math.max(
+                1.0,
+                MediaQuery.textScalerOf(context).scale(12) / 12,
+              );
+              final columns = math.max(
+                1,
+                ((constraints.maxWidth + gap) / (216 * scale)).floor(),
+              );
+              final width =
+                  (constraints.maxWidth - (columns - 1) * gap) / columns;
+              return Wrap(
+                spacing: gap,
+                runSpacing: 4,
+                children: [
+                  for (final item in group.items)
+                    SizedBox(
+                      width: width,
+                      child: Tooltip(
+                        message: [
+                          '${item.label} ${item.bytes} B',
+                          if (item.limitBytes case final limit?) '上限 $limit B',
+                          ?item.parameter,
+                        ].join('\n'),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    item.label,
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                  if (item.parameter case final parameter?)
+                                    Text(
+                                      parameter,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                _memoryAmount(item),
+                                textAlign: TextAlign.end,
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+        if (groups.any((group) => group.source == RuntimeMemorySource.current))
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              '分项可能包含同一块内存，请以引擎总量为准。',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+      ],
+    );
+    return Material(type: MaterialType.transparency, child: tile);
+  }
+
+  static String _memoryAmount(RuntimeMemoryItem item) {
+    final limit = item.limitBytes;
+    final used = _bytes(item.bytes);
+    return limit == null ? used : '$used / ${_bytes(limit)}';
+  }
+}
+
 class _SplashStatusDetails extends StatelessWidget {
   const _SplashStatusDetails({required this.data});
 
   final RuntimeTelemetry data;
-
-  static String _bytes(int bytes) {
-    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-    var unit = 0;
-    var amount = bytes.toDouble();
-    while (amount >= 1024 && unit < units.length - 1) {
-      amount /= 1024;
-      unit++;
-    }
-    return '${amount.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
-  }
 
   @override
   Widget build(BuildContext context) {

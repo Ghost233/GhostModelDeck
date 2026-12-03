@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'engine_runtime.dart';
+import 'runtime_memory.dart';
 
 enum RequestPhase { queued, prefill, decode, running }
 
@@ -52,6 +53,7 @@ class RuntimeTelemetry {
     this.idleCachedCells,
     this.ttftUnitWaitP50Ms,
     this.reasoningEffort,
+    this.memory,
     List<RequestProgress> requests = const [],
     this.notice,
   }) : requests = List.unmodifiable(requests);
@@ -78,6 +80,7 @@ class RuntimeTelemetry {
   final int? idleCachedCells;
   final double? ttftUnitWaitP50Ms;
   final String? reasoningEffort;
+  final RuntimeMemory? memory;
   final List<RequestProgress> requests;
   final String? notice;
 
@@ -143,6 +146,7 @@ class RuntimeTelemetry {
     );
     return RuntimeTelemetry(
       isEncoder: isEncoder,
+      memory: RuntimeMemory.splash(row, encoder: isEncoder),
       completedScoringTasks: isEncoder
           ? _int(encoder['completed_requests'])
           : null,
@@ -208,6 +212,7 @@ class RuntimeTelemetry {
     Object? slots,
     String? metrics,
     int? capacity,
+    RuntimeMemory? memory,
   }) {
     final values = <String, double>{};
     if (metrics != null) {
@@ -256,6 +261,7 @@ class RuntimeTelemetry {
     }
     return RuntimeTelemetry(
       capacity: slots is List ? slots.length : capacity,
+      memory: memory,
       running:
           _int(values['llamacpp:requests_processing']) ??
           (slots is List &&
@@ -341,6 +347,7 @@ class RuntimeTelemetry {
     }
     return RuntimeTelemetry(
       capacity: capacity,
+      memory: RuntimeMemory.omlx(row, status),
       running: _int(status['active_requests']),
       queued: _int(status['waiting_requests']),
       prefilling: status['prefilling'] is List

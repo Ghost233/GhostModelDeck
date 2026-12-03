@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/engine_runtime.dart';
+import 'package:ghost_model_deck/runtime_memory.dart';
 import 'package:ghost_model_deck/runtime_monitor.dart';
 import 'package:ghost_model_deck/runtime_monitor_controller.dart';
 import 'package:ghost_model_deck/launch_instances.dart';
@@ -16,6 +17,116 @@ import 'package:ghost_model_deck/model_scenarios.dart';
 import 'fixtures/council_runtime.dart';
 
 void main() {
+  test(
+    'memory separates live measured, startup, budget and estimated values',
+    () {
+      final splash = RuntimeTelemetry.splash({
+        ...splashStatus(),
+        'memory_actual': {'current_bytes': 8 << 30, 'peak_bytes': 9 << 30},
+        'memory_plan': {
+          'model': {
+            'memory': {'page_table_bytes': 64, 'window_table_bytes': 32},
+          },
+          'budget': {
+            'hard_budget_bytes': 12 << 30,
+            'draft_weights_bytes': 1 << 30,
+          },
+        },
+        'memory_governor': {'host_reserve_bytes': 1 << 30},
+        'streamed_experts': {
+          'arena_bytes': 2 << 30,
+          'staging_bytes': -1,
+          'cap_bytes': 3 << 30,
+        },
+        'kv': {'active_bytes': 0, 'allocated_bytes': 512 << 20},
+        'streamed_table': {'cache_bytes': 64 << 20, 'table_bytes': 12 << 30},
+        'disk': {'used_bytes': 24 << 30},
+      }).memory!;
+      expect(splash.summary!.bytes, 8 << 30);
+      expect(splash.summary!.limitBytes, 12 << 30);
+      Map<String, int> bytes(
+        RuntimeMemory memory,
+        RuntimeMemorySource source,
+      ) => {
+        for (final item
+            in memory.groups
+                .where((g) => g.source == source)
+                .expand((g) => g.items))
+          item.label: item.bytes,
+      };
+      expect(bytes(splash, RuntimeMemorySource.current), {
+        'Metal 峰值': 9 << 30,
+        'KV 活跃': 0,
+        'KV 已分配': 512 << 20,
+        '专家缓存': 2 << 30,
+        'PLE 缓存': 64 << 20,
+      });
+      expect(bytes(splash, RuntimeMemorySource.budget), {
+        '专家存储上限': 3 << 30,
+        '草稿权重': 1 << 30,
+        '主机空闲预留目标': 1 << 30,
+        '页表': 64,
+        '窗口表': 32,
+      });
+      expect(RuntimeTelemetry.splash(splashStatus()).memory!.isEmpty, isTrue);
+      final encoder = RuntimeTelemetry.splash({
+        ...encoderStatus(),
+        'memory': {
+          'allocated_bytes': 2048,
+          'loaded_weight_bytes': 1024,
+          'workspace_bytes': 512,
+        },
+      }).memory!;
+      expect(encoder.summary!.bytes, 2048);
+      expect(bytes(encoder, RuntimeMemorySource.current), {
+        '已加载权重': 1024,
+        '工作缓冲': 512,
+      });
+
+      final omlx = RuntimeTelemetry.omlx(
+        {
+          'active_models': {
+            'model_memory_used': 4096,
+            'models': [
+              {'id': 'selected', 'estimated_size': 1024, 'actual_size': 2048},
+            ],
+          },
+          'runtime_cache': {
+            'models': [
+              {'id': 'other', 'hot_cache_size_bytes': 8192},
+              {
+                'id': 'selected',
+                'hot_cache_size_bytes': 0,
+                'hot_cache_max_bytes': 4096,
+              },
+            ],
+          },
+        },
+        'selected',
+        modelScoped: true,
+      ).memory!;
+      expect(omlx.summary, isNull);
+      expect(bytes(omlx, RuntimeMemorySource.current), {'内存热缓存': 0});
+      expect(bytes(omlx, RuntimeMemorySource.estimate), {
+        '模型池驻留估算': 4096,
+        '所选模型大小估算': 1024,
+        '模型加载后增量（可能回退估算）': 2048,
+      });
+
+      final llama = LlamaStartupMemory()
+        ..add('load_tensors:       Metal model buffer size = 512.00 MiB')
+        ..add('load_tensors:     CPU_Mapped model buffer size = 8.50 MiB')
+        ..add('llama_kv_cache:      Metal KV buffer size = 128.00 MiB')
+        ..add('llama_context:      Metal compute buffer size = 32.00 MiB')
+        ..add('unrelated: Metal KV buffer size = 1024.00 MiB');
+      expect(bytes(llama.snapshot(), RuntimeMemorySource.startup), {
+        '模型权重缓冲': (520 << 20) + (1 << 19),
+        'KV 缓冲': 128 << 20,
+        '计算缓冲': 32 << 20,
+      });
+    },
+  );
+
   test('Splash 1.7 reports disk writes, idle states and sampled TTFT wait', () {
     final status = splashStatus();
     final old = RuntimeTelemetry.splash(status);

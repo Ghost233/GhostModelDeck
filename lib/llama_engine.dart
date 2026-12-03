@@ -26,6 +26,7 @@ export 'engine_runtime.dart' show DecisionCancellation, DecisionFailureKind;
 import 'model_library.dart';
 import 'model_use_registry.dart';
 import 'runtime_monitor.dart';
+import 'runtime_memory.dart';
 
 class LlamaRelease {
   const LlamaRelease({
@@ -542,6 +543,7 @@ class _Running {
       exitCode == null || readout?.hasLiveProcess == true;
   bool stopping = false;
   String log = '';
+  final startupMemory = LlamaStartupMemory();
   final active = <_RequestPermit>{};
   final DecisionCancellation startupCancellation;
 }
@@ -749,6 +751,7 @@ class LlamaEngine
     return RuntimeTelemetry.llama(
       slots: values[0] == null ? null : jsonDecode(values[0]!),
       metrics: values[1],
+      memory: run.startupMemory.snapshot(),
       capacity: RuntimeCapacity.fromLlamaProperties(run.instance.properties)
           ?.slotCount,
     );
@@ -1077,6 +1080,13 @@ class LlamaEngine
             instance: '$alias · ${asset.name}',
             channel: output.$2,
             redact: owned.safe,
+            onLine: output.$2 == 'stderr'
+                ? (line) {
+                    if (owned.instance.status == LlamaInstanceStatus.starting) {
+                      owned.startupMemory.add(line);
+                    }
+                  }
+                : null,
             onBytes: output.$2 != 'stderr'
                 ? null
                 : (bytes) {

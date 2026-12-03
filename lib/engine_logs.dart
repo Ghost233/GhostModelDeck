@@ -40,11 +40,13 @@ class EngineLogBuffer {
     required String channel,
     required String Function(String) redact,
     void Function(List<int>)? onBytes,
+    void Function(String)? onLine,
   }) {
     void emit(String line) {
       if (_changes.isClosed || line.isEmpty) return;
       final safe =
           sealDebugJson({'message': redact(line)})['message'] as String;
+      onLine?.call(safe);
       final entry = EngineLogEntry(engine, instance, channel, safe);
       _entries.add(entry);
       while (_entries.length > limit) {
