@@ -67,8 +67,8 @@ class Release:
         if not re.search(r"^name:\s*ghost_model_deck\s*$", pubspec, re.M):
             raise ReleaseError("当前工作区不是 Ghost Model Deck")
         versions = re.findall(r"^version:\s*([^\s#]+)\s*$", pubspec, re.M)
-        if len(versions) != 1 or not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.([0-9])", versions[0]):
-            raise ReleaseError("pubspec.yaml 必须使用无 +build 的 x.y.z 版本，patch 为 0–9")
+        if len(versions) != 1 or not re.fullmatch(r"(0|[1-9][0-9]*)\.[0-9]\.[0-9]", versions[0]):
+            raise ReleaseError("pubspec.yaml 必须使用无 +build 的 x.y.z 版本，minor 和 patch 为 0–9")
         version = versions[0]
         if self.git("rev-parse", "--show-toplevel") != str(ROOT):
             raise ReleaseError("发布脚本必须位于 Ghost Model Deck 仓库根下")
