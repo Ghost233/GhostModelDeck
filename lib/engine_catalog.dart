@@ -74,7 +74,6 @@ class EngineRegistration {
     this.binaryVersion,
     this.omlxReceipt,
     this.sourceBuild,
-    this.sourcePreset,
     this.splashInstallation,
     this.error,
   });
@@ -94,7 +93,6 @@ class EngineRegistration {
   final LlamaBinaryVersion? binaryVersion;
   final OmlxReceipt? omlxReceipt;
   final Map<String, Object?>? sourceBuild;
-  final EngineSourceBuildRequest? sourcePreset;
   bool get isOfficialLlamaMainline {
     final source = sourceBuild?['source'];
     final ref = sourceBuild?['requested_ref'];
@@ -138,24 +136,9 @@ class EngineCatalogState {
   final String? error;
 
   List<EngineRegistration> get managementEntries => [
-    if (!entries.any(
-      (entry) =>
-          entry.isOfficialLlamaMainline &&
-          entry.status == LlamaInstallationStatus.installed,
-    ))
-      EngineRegistration(
-        id: EngineCatalog.officialSourcePresetId,
-        name: EngineCatalog.officialSourceRequest.name,
-        source: EngineSource.linked,
-        status: LlamaInstallationStatus.absent,
-        sourcePreset: EngineCatalog.officialSourceRequest,
-      ),
     for (final entry in entries)
       if (entry.status != LlamaInstallationStatus.absent ||
-          ![
-            EngineCatalog.officialId,
-            EngineCatalog.embeddingId,
-          ].contains(entry.id))
+          entry.id != EngineCatalog.embeddingId)
         entry,
   ];
 }
@@ -235,9 +218,8 @@ class EngineCatalog {
     });
   }
   static const omlxId = 'official-omlx-v0.7.0';
-  // The managed release remains available to existing instance configurations.
+  // Keep the stable ID used by saved instance configurations.
   static const officialId = 'official-llama-b11381';
-  static const officialSourcePresetId = 'official-llama-git-master';
   static final officialSourceRequest = EngineSourceBuildRequest(
     source: 'https://github.com/ggml-org/llama.cpp',
     name: 'llama.cpp · 官方主线',
@@ -313,10 +295,14 @@ class EngineCatalog {
           asset == null || _supportsModelFormat(entry.family, asset.format),
     );
     if (asset?.format == 'GGUF') {
-      final official = compatible
+      final release = compatible
+          .where((entry) => entry.id == officialId)
+          .firstOrNull;
+      if (release != null) return release;
+      final source = compatible
           .where((entry) => entry.isOfficialLlamaMainline)
           .lastOrNull;
-      if (official != null) return official;
+      if (source != null) return source;
     }
     return compatible.firstOrNull;
   }

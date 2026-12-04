@@ -261,22 +261,6 @@ class _EnginePageState extends State<EnginePage> {
   }
 
   Widget _tableActions(EngineRegistration entry, bool busy) {
-    if (entry.sourcePreset case final preset?) {
-      final building = widget.catalog.sourceBuildActive;
-      if (building && widget.onDownloadStarted != null) {
-        return OutlinedButton(
-          onPressed: widget.onDownloadStarted,
-          child: const Text('查看构建任务'),
-        );
-      }
-      return FilledButton(
-        key: const Key('engine-build-official-source'),
-        onPressed: busy || building || widget.catalog.sourceBuilder == null
-            ? null
-            : () => _buildSource(preset: preset),
-        child: const Text('构建并安装'),
-      );
-    }
     final checking = _checkingUpdates.contains(entry.id);
     final installing = widget.catalog.managedOperationActive(entry.id);
     busy = busy || checking || installing;
@@ -475,11 +459,7 @@ class _EnginePageState extends State<EnginePage> {
                     if (entry == null) return const Text('Splash');
                     final notice =
                         entry.error ??
-                        (entry.sourcePreset == null
-                            ? widget.catalog.configurationVersionNoticeFor(
-                                entry.id,
-                              )
-                            : null);
+                        widget.catalog.configurationVersionNoticeFor(entry.id);
                     return Tooltip(
                       message: notice ?? engineDisplayName(entry),
                       child: Column(
@@ -538,8 +518,6 @@ class _EnginePageState extends State<EnginePage> {
                   cell: (entry) => Text(
                     entry == null
                         ? '—'
-                        : entry.sourcePreset != null
-                        ? '${entry.sourcePreset!.ref} · macOS arm64'
                         : entry.version == null
                         ? '${entry.release?.tag ?? '未知版本'} · macOS arm64'
                         : engineVersionLabel(entry.version),

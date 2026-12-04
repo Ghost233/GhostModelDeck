@@ -64,7 +64,7 @@ void main() {
   );
 
   testWidgets(
-    'fresh catalog builds the official Git preset without a binary download',
+    'fresh catalog offers the official package and still supports Git builds',
     (tester) async {
       late Directory root;
       late ModelLibrary library;
@@ -72,7 +72,8 @@ void main() {
       late EngineCatalog catalog;
       final io = _BuildIO();
       await tester.runAsync(() async {
-        root = await Directory.systemTemp.createTemp('gmd-source-entry-');
+        final temp = await Directory.systemTemp.resolveSymbolicLinks();
+        root = await Directory(temp).createTemp('gmd-source-entry-');
         library = ModelLibrary();
         engine = LlamaEngine(
           library: library,
@@ -116,35 +117,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('从 Git 构建'), findsOneWidget);
       expect(find.text('关联引擎'), findsOneWidget);
-      expect(find.text('llama.cpp · 官方主线'), findsOneWidget);
-      expect(
-        find.textContaining(mainlineLlamaRelease.artifactTag!),
-        findsNothing,
-      );
+      expect(find.text('llama.cpp · 官方发行包'), findsOneWidget);
       expect(catalog.providerFor(EngineCatalog.officialId), same(engine));
       expect(
-        catalog.state.entries.map((entry) => entry.id),
-        isNot(contains(EngineCatalog.officialSourcePresetId)),
+        catalog.state.managementEntries.single.id,
+        EngineCatalog.officialId,
       );
-      final button = find.byKey(const Key('engine-build-official-source'));
+      final button = find.byKey(const Key('engine-source-open'));
       await tester.ensureVisible(button);
       await tester.tap(button);
       await tester.pumpAndSettle();
       String field(String id) =>
           tester.widget<TextFormField>(find.byKey(Key(id))).controller!.text;
-      expect(
-        field('engine-source-address'),
-        'https://github.com/ggml-org/llama.cpp',
-      );
-      expect(field('engine-source-ref'), 'master');
-      expect(
-        tester
-            .widget<CheckboxListTile>(
-              find.byKey(const Key('engine-source-systemone')),
-            )
-            .value,
-        isTrue,
-      );
+      final preset = EngineCatalog.officialSourceRequest;
+      await _set(tester, 'engine-source-name', preset.name);
+      await _set(tester, 'engine-source-address', preset.source);
+      await _set(tester, 'engine-source-ref', preset.ref!);
       await tester.runAsync(() async {
         await tester.tap(find.byKey(const Key('engine-source-build')));
         await _until(
@@ -155,7 +143,9 @@ void main() {
         );
       });
       await tester.pumpAndSettle();
-      final installed = catalog.state.managementEntries.single;
+      final installed = catalog.state.managementEntries.singleWhere(
+        (entry) => entry.isOfficialLlamaMainline,
+      );
       expect(installed.id, startsWith('source-'));
       expect(installed.status, LlamaInstallationStatus.installed);
       expect(installed.sourceBuild, containsPair('supports_systemone', true));
@@ -167,10 +157,7 @@ void main() {
         io.commands.any((args) => args.contains('master^{commit}')),
         isTrue,
       );
-      expect(
-        find.byKey(const Key('engine-build-official-source')),
-        findsNothing,
-      );
+      expect(find.text('llama.cpp · 官方发行包'), findsOneWidget);
       expect(find.text('llama.cpp · 官方主线'), findsOneWidget);
       final more = find.byKey(ValueKey('engine-more:${installed.id}'));
       await tester.ensureVisible(more);
@@ -187,7 +174,7 @@ void main() {
   );
 
   testWidgets(
-    'registered upstream source is reused and explicit selections win',
+    'managed release is the default with explicit source choices preserved',
     (tester) async {
       final fixture = await _dialogFixture(tester);
       final asset = fixture.runtime.library.state.artifacts.single;
@@ -223,8 +210,8 @@ void main() {
             unorderedEquals([EngineCatalog.officialId, registered.id]),
           );
           final mainline = catalog.launchEngineFor(asset)!;
-          expect(mainline.id, registered.id);
-          expect(engineDisplayName(mainline), 'llama.cpp · 官方主线 · 我的源码主线');
+          expect(mainline.id, EngineCatalog.officialId);
+          expect(engineDisplayName(registered), 'llama.cpp · 官方主线 · 我的源码主线');
           Future<void> openInstance(String? initialEngineId) async {
             await tester.pumpWidget(
               MaterialApp(
@@ -252,14 +239,14 @@ void main() {
 
           await openInstance(null);
           expect(
-            find.byKey(ValueKey('instance-engine:${registered.id}')),
-            findsOneWidget,
-          );
-          await openInstance(EngineCatalog.officialId);
-          expect(
             find.byKey(
               const ValueKey('instance-engine:${EngineCatalog.officialId}'),
             ),
+            findsOneWidget,
+          );
+          await openInstance(registered.id);
+          expect(
+            find.byKey(ValueKey('instance-engine:${registered.id}')),
             findsOneWidget,
           );
           await openInstance('missing-existing-engine');
@@ -290,15 +277,17 @@ void main() {
           );
           expect(catalog.launchEngineFor(safetensors), isNull);
           await catalog.saveModelLaunchOverrides(
-            EngineCatalog.officialId,
+            registered.id,
             asset.id,
             EngineLaunchConfiguration(),
             preferEngine: true,
           );
-          expect(catalog.launchEngineFor(asset)!.id, EngineCatalog.officialId);
+          expect(catalog.launchEngineFor(asset)!.id, registered.id);
           expect(
-            catalog.launchEngineFor(asset, engineId: registered.id)!.id,
-            registered.id,
+            catalog
+                .launchEngineFor(asset, engineId: EngineCatalog.officialId)!
+                .id,
+            EngineCatalog.officialId,
           );
           expect(
             catalog.launchEngineFor(asset, engineId: 'missing-existing-engine'),
@@ -556,15 +545,12 @@ void main() {
       );
       expect(find.text('失败'), findsOneWidget);
       expect(find.text('在 Finder 中显示'), findsOneWidget);
+      expect(fixture.catalog.sourceBuildLogPath, endsWith('/build.log'));
       expect(
         find.byWidgetPredicate(
           (widget) =>
               widget is SelectableText &&
-              widget.data?.startsWith(
-                    '${fixture.runtime.root.path}/source-builds/',
-                  ) ==
-                  true &&
-              widget.data!.endsWith('/build.log'),
+              widget.data == fixture.catalog.sourceBuildLogPath,
         ),
         findsOneWidget,
       );
@@ -671,7 +657,7 @@ _dialogFixture(
         holdPreflight: holdPreflight,
       );
       final builder = EngineSourceBuilder(
-        Directory('${runtime.root.path}/source-builds'),
+        Directory('${await runtime.root.resolveSymbolicLinks()}/source-builds'),
         io: io,
       );
       catalog = EngineCatalog(
