@@ -8,6 +8,7 @@ import 'engine_labels.dart';
 import 'management_table.dart';
 import 'engine_launch_editor.dart';
 import 'engine_runtime.dart';
+import 'engine_source_build.dart';
 import 'engine_source_dialog.dart';
 import 'llama_engine.dart';
 
@@ -62,11 +63,12 @@ class _EnginePageState extends State<EnginePage> {
     }
   }
 
-  Future<void> _buildSource() async {
+  Future<void> _buildSource({EngineSourceBuildRequest? preset}) async {
     final started = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => EngineSourceDialog(catalog: widget.catalog),
+      builder: (_) =>
+          EngineSourceDialog(catalog: widget.catalog, preset: preset),
     );
     if (started == true && mounted) widget.onDownloadStarted?.call();
   }
@@ -259,6 +261,22 @@ class _EnginePageState extends State<EnginePage> {
   }
 
   Widget _tableActions(EngineRegistration entry, bool busy) {
+    if (entry.sourcePreset case final preset?) {
+      final building = widget.catalog.sourceBuildActive;
+      if (building && widget.onDownloadStarted != null) {
+        return OutlinedButton(
+          onPressed: widget.onDownloadStarted,
+          child: const Text('查看构建任务'),
+        );
+      }
+      return FilledButton(
+        key: const Key('engine-build-official-source'),
+        onPressed: busy || building || widget.catalog.sourceBuilder == null
+            ? null
+            : () => _buildSource(preset: preset),
+        child: const Text('构建并安装'),
+      );
+    }
     final checking = _checkingUpdates.contains(entry.id);
     final installing = widget.catalog.managedOperationActive(entry.id);
     busy = busy || checking || installing;
@@ -340,6 +358,10 @@ class _EnginePageState extends State<EnginePage> {
             enabled: !busy,
             onSelected: (action) {
               switch (action) {
+                case 'rebuild':
+                  unawaited(
+                    _buildSource(preset: EngineCatalog.officialSourceRequest),
+                  );
                 case 'redownload':
                   _redownload(entry);
                 case 'remove':
@@ -347,6 +369,13 @@ class _EnginePageState extends State<EnginePage> {
               }
             },
             itemBuilder: (_) => [
+              if (entry.isOfficialLlamaMainline &&
+                  widget.catalog.sourceBuilder != null)
+                PopupMenuItem(
+                  value: 'rebuild',
+                  enabled: !widget.catalog.sourceBuildActive,
+                  child: const Text('从 Git 重新构建'),
+                ),
               if (canRedownload)
                 const PopupMenuItem(value: 'redownload', child: Text('重新下载')),
               if (linked || installed)
@@ -367,13 +396,7 @@ class _EnginePageState extends State<EnginePage> {
     builder: (context, snapshot) {
       final state = snapshot.data!;
       final busy = _working || state.busy;
-      final entries = state.entries
-          .where(
-            (entry) =>
-                ![EngineCatalog.embeddingId].contains(entry.id) ||
-                entry.status != LlamaInstallationStatus.absent,
-          )
-          .toList();
+      final entries = state.managementEntries;
       final showSplash = !entries.any(
         (entry) => entry.family == EngineFamily.splash,
       );
@@ -452,7 +475,11 @@ class _EnginePageState extends State<EnginePage> {
                     if (entry == null) return const Text('Splash');
                     final notice =
                         entry.error ??
-                        widget.catalog.configurationVersionNoticeFor(entry.id);
+                        (entry.sourcePreset == null
+                            ? widget.catalog.configurationVersionNoticeFor(
+                                entry.id,
+                              )
+                            : null);
                     return Tooltip(
                       message: notice ?? engineDisplayName(entry),
                       child: Column(
@@ -511,6 +538,8 @@ class _EnginePageState extends State<EnginePage> {
                   cell: (entry) => Text(
                     entry == null
                         ? '—'
+                        : entry.sourcePreset != null
+                        ? '${entry.sourcePreset!.ref} · macOS arm64'
                         : entry.version == null
                         ? '${entry.release?.tag ?? '未知版本'} · macOS arm64'
                         : engineVersionLabel(entry.version),

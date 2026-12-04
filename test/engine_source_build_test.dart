@@ -222,9 +222,7 @@ void main() {
         final builder = EngineSourceBuilder(root, io: external);
         addTearDown(builder.close);
         await IOOverrides.runZoned(() async {
-          final toolchain = await builder.preflight(
-            cmakePath: '/Users/ghost233/Ghost233Code/GhostModelDeck/.tooling/source-engine-tools/cmake-3.31.12-macos-universal/CMake.app/Contents/bin/cmake',
-          );
+          final toolchain = await builder.preflight();
           expect(toolchain.available, isTrue);
           final launchers = await root
               .list()
@@ -314,50 +312,400 @@ void main() {
     },
   );
 
-  test('independent checkout records full commit and retains all build dependencies', () async {
-    final root = await _temp('gmd-source-build-');
-    addTearDown(() => root.delete(recursive: true));
-    final io = _FixtureIO();
+  test(
+    'successful build deletes only the clone and retains runtime and receipt',
+    () async {
+      final root = await _temp('gmd-source-build-');
+      addTearDown(() => root.delete(recursive: true));
+      final peer = await Directory('${root.path}/llama-source-peer').create();
+      final retained = await File('${peer.path}/retained.txt')
+          .writeAsString('keep');
+      final io = _FixtureIO(
+        afterBuild: (job) {
+          Link('${job.path}/source/peer').createSync(peer.path);
+          Link('${job.path}/build/bin/libllama.0.dylib')
+              .createSync('libllama.dylib');
+        },
+        beforeInspection: (job) {
+          expect(Directory('${job.path}/source').existsSync(), isFalse);
+          expect(Directory('${job.path}/.source-cleanup').existsSync(), isTrue);
+        },
+      );
+      final builder = EngineSourceBuilder(
+        root,
+        io: io,
+        cmakePath: '/fixture/cmake',
+      );
+      addTearDown(builder.close);
+      final result = await builder.build(
+        EngineSourceBuildRequest(
+          source: '/fixture/source',
+          name: 'source',
+          ref: 'main',
+        ),
+        DecisionCancellation(),
+      );
+      expect(result.commit, '0123456789abcdef0123456789abcdef01234567');
+      expect(result.executablePath, endsWith('/build/bin/llama-server'));
+      expect(
+        await File('${result.buildDirectory.path}/bin/libllama.dylib')
+            .readAsString(),
+        'dependency',
+      );
+      expect(await result.checkoutDirectory.exists(), isFalse);
+      final job = result.checkoutDirectory.parent;
+      expect(await Directory('${job.path}/.source-cleanup').exists(), isFalse);
+      expect(await retained.readAsString(), 'keep');
+      final run = await Process.run(result.executablePath, ['--version']);
+      expect(run.exitCode, 0, reason: '${run.stderr}');
+      expect(run.stdout, contains('fixture runtime'));
+      expect(result.provenance['requested_ref'], 'main');
+      expect(result.provenance['source'], '/fixture/source');
+      expect(
+        result.provenance['configure_arguments'],
+        contains('-DGGML_METAL_EMBED_LIBRARY=ON'),
+      );
+      expect(result.provenance['runtime_sha256'], contains('libllama.dylib'));
+      expect(result.provenance['runtime_sha256'], contains('libllama.0.dylib'));
+      expect(result.provenance['binary_sha256'], matches(r'^[a-f0-9]{64}$'));
+      expect(
+        jsonDecode(await File('${job.path}/build-receipt.json').readAsString()),
+        result.provenance,
+      );
+      expect(
+        io.commands.firstWhere((c) => c.arguments.contains('clone')).arguments,
+        contains('--no-hardlinks'),
+      );
+      expect(
+        io.commands.any(
+          (c) =>
+              c.arguments.contains('--detach') &&
+              c.arguments.contains(result.commit),
+        ),
+        isTrue,
+      );
+      expect(
+        await File(result.logPath).readAsString(),
+        contains('Darwin arm64'),
+      );
+    },
+  );
+
+  for (final replacement in ['root', 'job', 'source', 'staged source']) {
+    test('refuses cleanup when the $replacement path is replaced', () async {
+      final root = await _temp('gmd-source-replace-');
+      addTearDown(() => root.delete(recursive: true));
+      final managed = Directory('${root.path}/managed');
+      final external = await Directory('${root.path}/external').create();
+      final sentinel = await File('${external.path}/keep')
+          .writeAsString('keep');
+      Directory? moved;
+      void replace(Directory target) {
+        moved = target.renameSync('${target.path}-original');
+        if (replacement == 'source') {
+          target.createSync();
+          File('${target.path}/keep').writeAsStringSync('replacement');
+        } else {
+          Link(target.path).createSync(external.path);
+        }
+      }
+
+      final builder = EngineSourceBuilder(
+        managed,
+        io: _FixtureIO(
+          beforeInspection: replacement == 'staged source'
+              ? (job) => replace(Directory('${job.path}/.source-cleanup'))
+              : null,
+        ),
+        cmakePath: '/fixture/cmake',
+      );
+      addTearDown(builder.close);
+      var replaced = false;
+      await expectLater(
+        builder.build(
+          EngineSourceBuildRequest(
+            source: '/fixture/source',
+            name: 'replacement',
+          ),
+          DecisionCancellation(),
+          onProgress: (progress) {
+            if (replaced ||
+                progress.phase != EngineSourceBuildPhase.inspecting ||
+                replacement == 'staged source') {
+              return;
+            }
+            replaced = true;
+            final job = managed.listSync().whereType<Directory>().single;
+            replace(switch (replacement) {
+              'root' => managed,
+              'job' => job,
+              _ => Directory('${job.path}/source'),
+            });
+          },
+        ),
+        throwsA(isA<EngineSourceBuildException>()),
+      );
+      expect(await moved!.exists(), isTrue);
+      expect(await sentinel.readAsString(), 'keep');
+      expect(await external.list().map((entry) => entry.path).toList(), [
+        sentinel.path,
+      ]);
+      if (replacement == 'source') {
+        final target = moved!.parent;
+        expect(
+          await File('${target.path}/source/keep').readAsString(),
+          'replacement',
+        );
+      }
+    });
+  }
+
+  for (final dependency in ['libbroken.dylib', 'default.metallib']) {
+    test('restores the clone when $dependency refers to source', () async {
+      final root = await _temp('gmd-source-dependency-link-');
+      addTearDown(() => root.delete(recursive: true));
+      final builder = EngineSourceBuilder(
+        root,
+        io: _FixtureIO(
+          afterBuild: (job) {
+            File('${job.path}/source/$dependency')
+                .writeAsStringSync('dependency');
+            Link('${job.path}/build/bin/$dependency')
+                .createSync('../../source/$dependency');
+          },
+        ),
+        cmakePath: '/fixture/cmake',
+      );
+      addTearDown(builder.close);
+      await expectLater(
+        builder.build(
+          EngineSourceBuildRequest(source: '/fixture/source', name: 'broken'),
+          DecisionCancellation(),
+        ),
+        throwsA(
+          isA<EngineSourceBuildException>().having(
+            (error) => error.message,
+            'message',
+            contains(dependency),
+          ),
+        ),
+      );
+      final job = root.listSync().whereType<Directory>().single;
+      expect(await File('${job.path}/source/$dependency').exists(), isTrue);
+      expect(await File('${job.path}/build-receipt.json').exists(), isFalse);
+      expect(await File('${job.path}/failure.json').exists(), isTrue);
+    });
+  }
+
+  for (final standalone in [false, true]) {
+    test('non-embedded Metal requires a retained default.metallib ($standalone)', () async {
+      final root = await _temp('gmd-source-metal-');
+      addTearDown(() => root.delete(recursive: true));
+      final builder = EngineSourceBuilder(
+        root,
+        io: _FixtureIO(
+          afterBuild: (job) {
+            File('${job.path}/build/CMakeCache.txt').writeAsStringSync(
+              'GGML_METAL:BOOL=ON\nGGML_METAL_EMBED_LIBRARY:UNINITIALIZED=ON\n',
+            );
+            if (standalone) {
+              File('${job.path}/build/bin/default.metallib')
+                  .writeAsStringSync('MTLBfixture');
+            }
+          },
+        ),
+        cmakePath: '/fixture/cmake',
+      );
+      addTearDown(builder.close);
+      final pending = builder.build(
+        EngineSourceBuildRequest(source: '/fixture/source', name: 'metal'),
+        DecisionCancellation(),
+      );
+      if (standalone) {
+        final result = await pending;
+        expect(
+          result.provenance['runtime_sha256'],
+          contains('default.metallib'),
+        );
+        expect(await result.checkoutDirectory.exists(), isFalse);
+      } else {
+        await expectLater(
+          pending,
+          throwsA(
+            isA<EngineSourceBuildException>().having(
+              (error) => error.message,
+              'message',
+              contains('Metal'),
+            ),
+          ),
+        );
+        final job = root.listSync().whereType<Directory>().single;
+        expect(await Directory('${job.path}/source').exists(), isTrue);
+      }
+    });
+  }
+
+  for (final invalid in {
+    'missing symbols': '',
+    'zero-length data':
+        '0000000100010000 S _ggml_metallib_start\n'
+        '0000000100010000 S _ggml_metallib_end\n',
+    'code symbols':
+        '0000000100010000 T _ggml_metallib_start\n'
+        '0000000100010040 T _ggml_metallib_end\n',
+  }.entries) {
+    test(
+      'CMake flags alone do not authorize cleanup (${invalid.key})',
+      () async {
+        final root = await _temp('gmd-source-metal-unproved-');
+        addTearDown(() => root.delete(recursive: true));
+        final builder = EngineSourceBuilder(
+          root,
+          io: _FixtureIO(readNmSymbols: (_) => invalid.value),
+          cmakePath: '/fixture/cmake',
+        );
+        addTearDown(builder.close);
+        await expectLater(
+          builder.build(
+            EngineSourceBuildRequest(
+              source: '/fixture/source',
+              name: 'no Metal',
+            ),
+            DecisionCancellation(),
+          ),
+          throwsA(
+            isA<EngineSourceBuildException>().having(
+              (error) => error.message,
+              'message',
+              contains('内嵌非空 Metal 库'),
+            ),
+          ),
+        );
+        final job = root.listSync().whereType<Directory>().single;
+        expect(
+          await File('${job.path}/source/CMakeLists.txt').exists(),
+          isTrue,
+        );
+        expect(await File('${job.path}/build-receipt.json').exists(), isFalse);
+      },
+    );
+  }
+
+  for (final dynamicLibrary in [false, true]) {
+    test(
+      'native nm proves Metal data in the retained Mach-O ($dynamicLibrary)',
+      () async {
+        final root = await _temp('gmd-source-metal-symbols-');
+        addTearDown(() => root.delete(recursive: true));
+        final prefix = dynamicLibrary
+            ? '_ggml_metallib_kernel_add'
+            : '_ggml_metallib';
+        final code = File('${root.path}/fixture.c');
+        await code.writeAsString(
+          '__asm__(".section __DATA,__ggml_metallib\\n"\n'
+          '        ".globl ${prefix}_start\\n${prefix}_start:\\n"\n'
+          '        ".space 64\\n"\n'
+          '        ".globl ${prefix}_end\\n${prefix}_end:\\n");\n'
+          'int main(void) { return 0; }\n',
+        );
+        final artifact = File('${root.path}/fixture-artifact');
+        final compilation = await Process.run('/usr/bin/xcrun', [
+          'clang',
+          '-arch',
+          'arm64',
+          if (dynamicLibrary) '-dynamiclib',
+          code.path,
+          '-o',
+          artifact.path,
+        ]);
+        expect(compilation.exitCode, 0, reason: '${compilation.stderr}');
+        final builder = EngineSourceBuilder(
+          Directory('${root.path}/managed'),
+          io: _FixtureIO(
+            afterBuild: (job) {
+              final name = dynamicLibrary ? 'libllama.dylib' : 'llama-server';
+              artifact.copySync('${job.path}/build/bin/$name');
+            },
+            readNmSymbols: (arguments) {
+              final name = arguments.last.split('/').last;
+              if (dynamicLibrary
+                  ? name != 'libllama.dylib'
+                  : name != 'llama-server') {
+                return '';
+              }
+              final result = Process.runSync('/usr/bin/nm', arguments);
+              expect(result.exitCode, 0, reason: '${result.stderr}');
+              return result.stdout as String;
+            },
+          ),
+          cmakePath: '/fixture/cmake',
+        );
+        addTearDown(builder.close);
+        final result = await builder.build(
+          EngineSourceBuildRequest(
+            source: '/fixture/source',
+            name: 'embedded Metal',
+          ),
+          DecisionCancellation(),
+        );
+        expect(await result.checkoutDirectory.exists(), isFalse);
+        expect(await File(result.executablePath).exists(), isTrue);
+      },
+    );
+  }
+
+  test('reports deletion failure after recording the verified build', () async {
+    final root = await _temp('gmd-source-delete-error-');
+    Directory? staged;
+    addTearDown(() async {
+      if (staged != null) {
+        await Process.run('/bin/chmod', ['700', staged!.path]);
+      }
+      await root.delete(recursive: true);
+    });
     final builder = EngineSourceBuilder(
       root,
-      io: io,
+      io: _FixtureIO(
+        beforeInspection: (job) {
+          staged = Directory('${job.path}/.source-cleanup');
+          final chmod = Process.runSync('/bin/chmod', ['500', staged!.path]);
+          expect(chmod.exitCode, 0, reason: '${chmod.stderr}');
+        },
+      ),
       cmakePath: '/fixture/cmake',
     );
     addTearDown(builder.close);
-    final result = await builder.build(
-      EngineSourceBuildRequest(
-        source: '/fixture/source',
-        name: 'source',
-        ref: 'main',
+    final phases = <EngineSourceBuildPhase>{};
+    await expectLater(
+      builder.build(
+        EngineSourceBuildRequest(
+          source: '/fixture/source',
+          name: 'cleanup failure',
+        ),
+        DecisionCancellation(),
+        onProgress: (progress) => phases.add(progress.phase),
       ),
-      DecisionCancellation(),
-    );
-    expect(result.commit, '0123456789abcdef0123456789abcdef01234567');
-    expect(result.executablePath, endsWith('/build/bin/llama-server'));
-    expect(
-      await File('${result.buildDirectory.path}/bin/libllama.dylib')
-          .readAsString(),
-      'dependency',
-    );
-    expect(
-      await File('${result.checkoutDirectory.path}/CMakeLists.txt').exists(),
-      isTrue,
-    );
-    expect(result.provenance['requested_ref'], 'main');
-    expect(result.provenance['source'], '/fixture/source');
-    expect(
-      io.commands.firstWhere((c) => c.arguments.contains('clone')).arguments,
-      contains('--no-hardlinks'),
-    );
-    expect(
-      io.commands.any(
-        (c) =>
-            c.arguments.contains('--detach') &&
-            c.arguments.contains(result.commit),
+      throwsA(
+        isA<EngineSourceBuildException>().having(
+          (error) => error.message,
+          'message',
+          contains('源码清理失败'),
+        ),
       ),
-      isTrue,
     );
-    expect(await File(result.logPath).exists(), isTrue);
+    expect(phases, contains(EngineSourceBuildPhase.failed));
+    expect(phases, isNot(contains(EngineSourceBuildPhase.complete)));
+    final job = staged!.parent;
+    expect(await staged!.exists(), isTrue);
+    expect(await File('${job.path}/build-receipt.json').exists(), isTrue);
+    expect(
+      await File('${job.path}/build.log').readAsString(),
+      contains('Darwin arm64'),
+    );
+    expect(
+      await File('${job.path}/failure.json').readAsString(),
+      contains('源码清理失败'),
+    );
   });
 
   test(
@@ -421,9 +769,65 @@ void main() {
           ),
         ),
       );
-      expect(await root.list().where((e) => e is Directory).length, 1);
+      final job = root.listSync().whereType<Directory>().single;
+      expect(await Directory('${job.path}/source').exists(), isTrue);
+      expect(
+        await File('${job.path}/build.log').readAsString(),
+        contains('compile failed'),
+      );
+      expect(await File('${job.path}/build-receipt.json').exists(), isFalse);
     },
   );
+
+  for (final cancel in [false, true]) {
+    test(
+      'preserves the clone when runtime probing fails or is cancelled ($cancel)',
+      () async {
+        final root = await _temp('gmd-source-probe-error-');
+        addTearDown(() => root.delete(recursive: true));
+        final token = DecisionCancellation();
+        final builder = EngineSourceBuilder(
+          root,
+          io: _FixtureIO(
+            failInspection: !cancel,
+            beforeInspection: cancel ? (_) => token.cancel() : null,
+          ),
+          cmakePath: '/fixture/cmake',
+        );
+        addTearDown(builder.close);
+        final phases = <EngineSourceBuildPhase>{};
+        await expectLater(
+          builder.build(
+            EngineSourceBuildRequest(source: '/fixture/source', name: 'probe'),
+            token,
+            onProgress: (progress) => phases.add(progress.phase),
+          ),
+          throwsA(
+            cancel
+                ? isA<EngineSourceBuildCancelled>()
+                : isA<EngineSourceBuildException>().having(
+                    (e) => e.exitCode,
+                    'exit code',
+                    11,
+                  ),
+          ),
+        );
+        expect(
+          phases,
+          contains(
+            cancel
+                ? EngineSourceBuildPhase.cancelled
+                : EngineSourceBuildPhase.failed,
+          ),
+        );
+        expect(phases, isNot(contains(EngineSourceBuildPhase.complete)));
+        final job = root.listSync().whereType<Directory>().single;
+        expect(await Directory('${job.path}/source').exists(), isTrue);
+        expect(await File('${job.path}/build-receipt.json').exists(), isFalse);
+        expect(await File('${job.path}/failure.json').exists(), isTrue);
+      },
+    );
+  }
 
   test(
     'failed diagnostic persistence preserves original compile failure',
@@ -634,7 +1038,8 @@ void main() {
     await git(['init', '-b', 'main']);
     await File('${source.path}/CMakeLists.txt')
         .writeAsString('committed fixture');
-    await git(['add', 'CMakeLists.txt']);
+    await File('${source.path}/.gitignore').writeAsString('ignored.txt\n');
+    await git(['add', 'CMakeLists.txt', '.gitignore']);
     await git([
       '-c',
       'user.name=source-fixture',
@@ -666,10 +1071,28 @@ void main() {
     final before = await git(['status', '--porcelain']);
     final native = NativeEngineSourceProcessIO(toolsDirectory: root);
     addTearDown(native.close);
+    String? addedPath;
     final builder = EngineSourceBuilder(
       Directory('${root.path}/managed'),
       cmakePath: '/fixture/cmake',
-      io: _RealGitIO(native, _FixtureIO()),
+      io: _RealGitIO(
+        native,
+        _FixtureIO(
+          afterBuild: (job) {
+            final clone = Directory('${job.path}/source');
+            expect(File('${clone.path}/uncommitted.txt').existsSync(), isFalse);
+            expect(
+              File('${clone.path}/dev.txt').existsSync(),
+              job.parent.listSync().whereType<Directory>().length == 1,
+            );
+            File('${clone.path}/.DS_Store')
+                .writeAsStringSync('Finder metadata');
+            if (addedPath case final path?) {
+              File('${clone.path}/$path').writeAsStringSync('user edit');
+            }
+          },
+        ),
+      ),
     );
     addTearDown(builder.close);
     final result = await builder.build(
@@ -681,33 +1104,48 @@ void main() {
       DecisionCancellation(),
     );
     expect(result.commit, dev);
-    expect(
-      await File('${result.checkoutDirectory.path}/dev.txt').readAsString(),
-      'dev commit',
-    );
-    expect(
-      await File('${result.checkoutDirectory.path}/uncommitted.txt').exists(),
-      isFalse,
-    );
+    expect(await result.checkoutDirectory.exists(), isFalse);
     expect(await git(['branch', '--show-current']), 'main');
     expect(await git(['status', '--porcelain']), before);
-    final oldConfig = await File('${result.checkoutDirectory.path}/.git/config')
-        .readAsString();
+    final oldConfig = await File('${source.path}/.git/config').readAsString();
     final next = await builder.build(
-      EngineSourceBuildRequest(source: source.path, name: 'next HEAD'),
+      EngineSourceBuildRequest(
+        source: result.provenance['source']! as String,
+        name: 'next HEAD',
+      ),
       DecisionCancellation(),
     );
-    expect(next.provenance['object_cache'], result.checkoutDirectory.path);
+    expect(next.commit, await git(['rev-parse', 'HEAD']));
+    expect(next.provenance['object_cache'], isNull);
     expect(next.checkoutDirectory.path, isNot(result.checkoutDirectory.path));
-    expect(
-      await File('${next.checkoutDirectory.path}/.git/objects/info/alternates')
-          .exists(),
-      isFalse,
-    );
-    expect(
-      await File('${result.checkoutDirectory.path}/.git/config').readAsString(),
-      oldConfig,
-    );
+    expect(await next.checkoutDirectory.exists(), isFalse);
+    expect(await File(result.executablePath).exists(), isTrue);
+    final managed = result.checkoutDirectory.parent.parent;
+    for (final path in ['CMakeLists.txt', 'added.txt', 'ignored.txt']) {
+      final existing = managed.listSync().map((entry) => entry.path).toSet();
+      addedPath = path;
+      await expectLater(
+        builder.build(
+          EngineSourceBuildRequest(source: source.path, name: 'keep user edit'),
+          DecisionCancellation(),
+        ),
+        throwsA(
+          isA<EngineSourceBuildException>().having(
+            (error) => error.message,
+            'message',
+            contains('新增或修改'),
+          ),
+        ),
+      );
+      final job = managed.listSync().singleWhere(
+        (entry) => !existing.contains(entry.path),
+      );
+      expect(
+        await File('${job.path}/source/$path').readAsString(),
+        'user edit',
+      );
+    }
+    expect(await File('${source.path}/.git/config').readAsString(), oldConfig);
     expect(await git(['status', '--porcelain']), before);
   });
 
@@ -793,6 +1231,9 @@ int main(int argc,char **argv) {
     await cancelled;
     expect(io.held!.killed, isTrue);
     expect(io.held!.groupAlive, isFalse);
+    final job = root.listSync().whereType<Directory>().single;
+    expect(await Directory('${job.path}/source').exists(), isTrue);
+    expect(await File('${job.path}/build-receipt.json').exists(), isFalse);
   });
 }
 
@@ -809,12 +1250,20 @@ class _FixtureIO implements EngineSourceProcessIO {
     this.holdBuild = false,
     this.failRecord = false,
     this.stderrInspection = false,
+    this.failInspection = false,
+    this.afterBuild,
+    this.beforeInspection,
+    this.readNmSymbols,
   });
   final bool missingCmake;
   final bool failBuild;
   final bool holdBuild;
   final bool failRecord;
   final bool stderrInspection;
+  final bool failInspection;
+  final void Function(Directory job)? afterBuild;
+  final void Function(Directory job)? beforeInspection;
+  final String Function(List<String> arguments)? readNmSymbols;
   final commands = <_Command>[];
   final buildStarted = Completer<void>();
   _Child? held;
@@ -835,8 +1284,17 @@ class _FixtureIO implements EngineSourceProcessIO {
     } else if (executable == '/usr/bin/xcrun') {
       output = '/fixture/${arguments.last}\n';
     } else if (executable == '/usr/bin/file') {
+      beforeInspection?.call(File(arguments.last).parent.parent.parent);
       output = 'Mach-O 64-bit executable arm64\n';
+    } else if (executable == '/usr/bin/lipo') {
+      output = 'arm64\n';
+    } else if (executable == '/usr/bin/nm') {
+      output =
+          readNmSymbols?.call(arguments) ??
+          '0000000100010000 S _ggml_metallib_start\n'
+              '0000000100010040 S _ggml_metallib_end\n';
     } else if (arguments.contains('--help')) {
+      if (failInspection) return _Child('runtime probe failed\n', 11);
       output = '--model --alias --host --port --ctx-size --batch-size --ubatch-size --parallel --n-gpu-layers --device\n';
     } else if (arguments.contains('--version')) {
       output =
@@ -869,10 +1327,17 @@ class _FixtureIO implements EngineSourceProcessIO {
         final bin = await Directory(
           '${arguments[arguments.indexOf('--build') + 1]}/bin',
         ).create(recursive: true);
-        final server = await File('${bin.path}/llama-server')
-            .writeAsString('server');
+        final server = await File('${bin.path}/llama-server').writeAsString(
+          '#!/bin/sh\n'
+          r'cd "$(dirname "$0")" && test -f libllama.dylib && echo fixture runtime'
+          '\n',
+        );
         await Process.run('/bin/chmod', ['755', server.path]);
         await File('${bin.path}/libllama.dylib').writeAsString('dependency');
+        await File('${bin.parent.path}/CMakeCache.txt').writeAsString(
+          'GGML_METAL:BOOL=ON\nGGML_METAL_EMBED_LIBRARY:BOOL=ON\n',
+        );
+        afterBuild?.call(bin.parent.parent);
       }
     }
     if (stderrInspection &&

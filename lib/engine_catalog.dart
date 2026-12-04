@@ -74,6 +74,7 @@ class EngineRegistration {
     this.binaryVersion,
     this.omlxReceipt,
     this.sourceBuild,
+    this.sourcePreset,
     this.splashInstallation,
     this.error,
   });
@@ -93,6 +94,28 @@ class EngineRegistration {
   final LlamaBinaryVersion? binaryVersion;
   final OmlxReceipt? omlxReceipt;
   final Map<String, Object?>? sourceBuild;
+  final EngineSourceBuildRequest? sourcePreset;
+  bool get isOfficialLlamaMainline {
+    final source = sourceBuild?['source'];
+    final ref = sourceBuild?['requested_ref'];
+    if (source is! String ||
+        ![
+          null,
+          'master',
+          'refs/heads/master',
+          'origin/master',
+          'refs/remotes/origin/master',
+          'HEAD',
+          'origin/HEAD',
+        ].contains(ref)) {
+      return false;
+    }
+    return RegExp(
+      r'^(?:https://github\.com/|git@github\.com:)ggml-org/llama\.cpp(?:\.git)?/?$',
+      caseSensitive: false,
+    ).hasMatch(source);
+  }
+
   final SplashInstallation? splashInstallation;
   String get installationId => id;
   final String? error;
@@ -113,6 +136,28 @@ class EngineCatalogState {
   final bool runtimeTransition;
   final String? runtimeError;
   final String? error;
+
+  List<EngineRegistration> get managementEntries => [
+    if (!entries.any(
+      (entry) =>
+          entry.isOfficialLlamaMainline &&
+          entry.status == LlamaInstallationStatus.installed,
+    ))
+      EngineRegistration(
+        id: EngineCatalog.officialSourcePresetId,
+        name: EngineCatalog.officialSourceRequest.name,
+        source: EngineSource.linked,
+        status: LlamaInstallationStatus.absent,
+        sourcePreset: EngineCatalog.officialSourceRequest,
+      ),
+    for (final entry in entries)
+      if (entry.status != LlamaInstallationStatus.absent ||
+          ![
+            EngineCatalog.officialId,
+            EngineCatalog.embeddingId,
+          ].contains(entry.id))
+        entry,
+  ];
 }
 
 class EngineRun {
@@ -190,8 +235,16 @@ class EngineCatalog {
     });
   }
   static const omlxId = 'official-omlx-v0.7.0';
-  // Keep the persisted identity while the app now supplies the mainline release.
+  // The managed release remains available to existing instance configurations.
   static const officialId = 'official-llama-b11381';
+  static const officialSourcePresetId = 'official-llama-git-master';
+  static final officialSourceRequest = EngineSourceBuildRequest(
+    source: 'https://github.com/ggml-org/llama.cpp',
+    name: 'llama.cpp · 官方主线',
+    ref: 'master',
+    cmakePath: 'cmake',
+    supportsSystemone: true,
+  );
   static const standardId = 'official-llama-v0.5.0';
   static const embeddingId = 'official-llama-b11457';
   Map<String, LlamaEngine> get _managed => {
@@ -241,6 +294,39 @@ class EngineCatalog {
   final _preferredModelEngines = <String, String>{};
   String? preferredEngineFor(String artifactId) =>
       _preferredModelEngines[artifactId];
+
+  EngineRegistration? launchEngineFor(
+    LibraryArtifact? asset, {
+    String? engineId,
+  }) {
+    final installed = state.entries.where(
+      (entry) => entry.status == LlamaInstallationStatus.installed,
+    );
+    final preferred =
+        engineId ?? (asset == null ? null : preferredEngineFor(asset.id));
+    if (preferred != null) {
+      final id = canonicalManagedId(preferred);
+      return installed.where((entry) => entry.id == id).firstOrNull;
+    }
+    final compatible = installed.where(
+      (entry) =>
+          asset == null || _supportsModelFormat(entry.family, asset.format),
+    );
+    if (asset?.format == 'GGUF') {
+      final official = compatible
+          .where((entry) => entry.isOfficialLlamaMainline)
+          .lastOrNull;
+      if (official != null) return official;
+    }
+    return compatible.firstOrNull;
+  }
+
+  bool _supportsModelFormat(EngineFamily family, String format) =>
+      switch (family) {
+        EngineFamily.llamaCpp => format == 'GGUF',
+        EngineFamily.splash => ['GGUF', 'Safetensors'].contains(format),
+        EngineFamily.omlx => format == 'Safetensors',
+      };
 
   final _launchDefaults = <String, EngineLaunchConfiguration>{};
   final _modelLaunchOverrides = <String, Map<String, ModelLaunchOverrides>>{};
@@ -1112,12 +1198,7 @@ class EngineCatalog {
     final family = _configurationRegistration(id).family;
     if (!library.state.artifacts.any(
       (asset) =>
-          asset.id == artifactId &&
-          (family == EngineFamily.llamaCpp
-              ? asset.format == 'GGUF'
-              : family == EngineFamily.splash
-              ? ['GGUF', 'Safetensors'].contains(asset.format)
-              : asset.format == 'Safetensors'),
+          asset.id == artifactId && _supportsModelFormat(family, asset.format),
     )) {
       throw LlamaEngineException(
         family == EngineFamily.llamaCpp
@@ -1379,31 +1460,64 @@ class EngineCatalog {
     final releaseAdmission =
         cpp?.holdStartAdmission() ?? omlx!.holdStartAdmission();
     try {
-      if (cpp != null) {
-        cpp.selectRelease(_llamaRelease(candidate));
-        await cpp.install(verifiedArchive: archive);
-      } else {
-        omlx!.selectRelease(candidate);
-        await omlx.install(verifiedArtifact: archive);
+      OmlxRemovalPlan? oldOmlxPlan;
+      var oldOmlxPlanFailed = false;
+      if (omlx != null && oldOmlx!.version != candidate.version) {
+        // The API may update before the engine-management page has refreshed.
+        await omlx.refreshInstallation();
+        if (omlx.state.status == OmlxInstallationStatus.installed) {
+          try {
+            oldOmlxPlan = await omlx.prepareRemoval();
+          } catch (_) {
+            // Do not prevent an update just because old bytes cannot be owned.
+            oldOmlxPlanFailed = true;
+          }
+        } else if (omlx.state.status == OmlxInstallationStatus.failed) {
+          oldOmlxPlanFailed = true;
+        }
       }
-      await _serial(() async {
-        final updated = {..._managedReleases, id: candidate};
-        await _save(managedReleases: updated);
-        _managedReleases.addAll(updated);
-      });
-    } catch (error, stack) {
       try {
         if (cpp != null) {
-          cpp.selectRelease(oldCpp!);
-          await cpp.refreshInstallation();
+          cpp.selectRelease(_llamaRelease(candidate));
+          await cpp.install(verifiedArchive: archive);
         } else {
-          omlx!.selectRelease(oldOmlx!);
-          await omlx.refreshInstallation();
+          omlx!.selectRelease(candidate);
+          await omlx.install(verifiedArtifact: archive);
         }
-      } catch (rollback) {
-        throw LlamaEngineException('引擎更新失败：$error；恢复原安装状态失败：$rollback');
+        await _serial(() async {
+          final updated = {..._managedReleases, id: candidate};
+          await _save(managedReleases: updated);
+          _managedReleases.addAll(updated);
+        });
+      } catch (error, stack) {
+        try {
+          if (cpp != null) {
+            cpp.selectRelease(oldCpp!);
+            await cpp.refreshInstallation();
+          } else {
+            omlx!.selectRelease(oldOmlx!);
+            await omlx.refreshInstallation();
+          }
+        } catch (rollback) {
+          throw LlamaEngineException('引擎更新失败：$error；恢复原安装状态失败：$rollback');
+        }
+        Error.throwWithStackTrace(error, stack);
       }
-      Error.throwWithStackTrace(error, stack);
+      if (oldOmlxPlanFailed) {
+        throw const OmlxException('oMLX 新版本已安装，但旧版本无法安全确认，未自动清理');
+      }
+      if (oldOmlxPlan != null) {
+        try {
+          await _serial(
+            () => omlx!.removeSupersededInstallation(
+              oldOmlxPlan!,
+              protectedPaths: _linkedOmlx.values.map((row) => row.path).toSet(),
+            ),
+          );
+        } catch (_) {
+          throw const OmlxException('oMLX 新版本已安装，但旧版本仍被使用或无法安全清理');
+        }
+      }
     } finally {
       releaseAdmission();
     }

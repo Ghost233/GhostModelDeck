@@ -179,13 +179,7 @@ class _LibraryPageState extends State<LibraryPage> {
     try {
       await catalog.refresh();
       final asset = variant.artifacts.where((a) => a.id == variant.id).single;
-      final preferred = catalog.preferredEngineFor(asset.id);
-      final entries = catalog.state.entries.where(
-        (e) => e.status == LlamaInstallationStatus.installed,
-      );
-      final entry = preferred == null
-          ? entries.firstOrNull
-          : entries.where((e) => e.id == preferred).firstOrNull;
+      final entry = catalog.launchEngineFor(asset);
       if (entry == null) throw StateError('已保存的引擎不可用，请在参数中选择引擎');
       if (entry.family == EngineFamily.omlx) throw StateError('此引擎尚未接通模型运行');
       await catalog.runtimeFor(entry.id).startRuntime(asset.id);

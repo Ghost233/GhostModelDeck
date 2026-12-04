@@ -207,17 +207,12 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
     try {
       if (widget.onSaveInstance == null) await widget.catalog.refresh();
       if (!mounted) return;
-      final installed = widget.catalog.state.entries
-          .where((value) => value.status == LlamaInstallationStatus.installed)
-          .toList();
-      final preferred =
-          widget.initialEngineId ??
-          (_configurationAsset == null
-              ? null
-              : widget.catalog.preferredEngineFor(_configurationAsset!.id));
-      final engineId =
-          installed.where((e) => e.id == preferred).firstOrNull?.id ??
-          installed.firstOrNull?.id;
+      final engineId = widget.catalog
+          .launchEngineFor(
+            _configurationAsset,
+            engineId: widget.initialEngineId,
+          )
+          ?.id;
       _engineId = engineId;
       _loadDraft(engineId);
       if (engineId != null) await widget.catalog.readParameters(engineId);
@@ -468,6 +463,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
   }
 
   int _previewGeneration = 0;
+  bool _engineExplicitlySelected = false;
   Future<void> _selectModel(String id) async {
     if (_generationError != null) {
       setState(() => _error = _generationError);
@@ -494,7 +490,11 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
         details: [],
       );
     });
-    await _selectEngine(_engineId, rememberCurrent: false);
+    final engine = widget.catalog.launchEngineFor(
+      asset,
+      engineId: _engineExplicitlySelected ? _engineId : widget.initialEngineId,
+    );
+    await _selectEngine(engine?.id, rememberCurrent: false);
   }
 
   Future<void> _checkDrafter() async {
@@ -644,8 +644,11 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                     ],
                     Expanded(
                       child: DropdownButtonFormField<String>(
-                        key: ValueKey('instance-engine:$_engineId'),
-                        initialValue: _engineId,
+                        key: ValueKey('instance-engine:${entry?.id}'),
+                        initialValue: entry?.id,
+                        hint: widget.initialEngineId == null
+                            ? null
+                            : const Text('已保存的引擎不可用，请选择引擎'),
                         isExpanded: true,
                         isDense: false,
                         decoration: const InputDecoration(labelText: '推理引擎'),
@@ -690,7 +693,10 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                         ],
                         onChanged: busy
                             ? null
-                            : (id) => unawaited(_selectEngine(id)),
+                            : (id) {
+                                _engineExplicitlySelected = true;
+                                unawaited(_selectEngine(id));
+                              },
                       ),
                     ),
                     if (choices != null && choices.isNotEmpty) ...[
@@ -914,7 +920,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                       onPressed:
                           busy ||
                               _detectingVision ||
-                              _engineId == null ||
+                              entry == null ||
                               _previewBlocked ||
                               _generationError != null ||
                               !widget.catalog.runtimeEnabled
@@ -927,6 +933,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                       onPressed:
                           busy ||
                               _detectingVision ||
+                              entry == null ||
                               draft == null ||
                               asset == null ||
                               _generationError != null

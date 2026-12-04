@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/engine_catalog.dart';
+import 'package:ghost_model_deck/engine_labels.dart';
+import 'package:ghost_model_deck/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/engine_page.dart';
 import 'package:ghost_model_deck/engine_source_build.dart';
 import 'package:ghost_model_deck/engine_source_dialog.dart';
@@ -13,62 +15,306 @@ import 'package:ghost_model_deck/download_panel.dart';
 import 'package:ghost_model_deck/download_preferences.dart';
 import 'package:ghost_model_deck/model_downloader.dart';
 import 'package:ghost_model_deck/llama_engine.dart';
+import 'package:ghost_model_deck/local_model_package.dart';
 import 'package:ghost_model_deck/model_library.dart';
+import 'package:ghost_model_deck/model_run_dialog.dart';
 import 'package:ghost_model_deck/model_use_registry.dart';
 
 import 'fixtures/council_runtime.dart';
 
 void main() {
-  testWidgets('Git source build entry is visible beside install and link', (
-    tester,
-  ) async {
-    late Directory root;
-    late ModelLibrary library;
-    late LlamaEngine engine;
-    late EngineCatalog catalog;
-    await tester.runAsync(() async {
-      root = await Directory.systemTemp.createTemp('gmd-source-entry-');
-      library = ModelLibrary();
-      engine = LlamaEngine(
-        library: library,
-        installationDirectory: Directory('${root.path}/engine'),
+  test(
+    'official mainline requires the exact repository and a mainline ref',
+    () {
+      EngineRegistration registration(String source, String? ref) =>
+          EngineRegistration(
+            id: 'source-test',
+            name: 'llama.cpp 官方主线',
+            source: EngineSource.linked,
+            status: LlamaInstallationStatus.installed,
+            sourceBuild: {'source': source, 'requested_ref': ref},
+          );
+      bool isOfficial(String source, String? ref) =>
+          registration(source, ref).isOfficialLlamaMainline;
+      expect(
+        engineDisplayName(
+          registration('https://github.com/ggml-org/llama.cpp', 'master'),
+        ),
+        'llama.cpp · 官方主线',
       );
-      catalog = EngineCatalog(
-        library: library,
-        officialEngine: engine,
-        useRegistry: ModelUseRegistry(library),
-        registryFile: File('${root.path}/registry.json'),
+
+      expect(
+        isOfficial('https://github.com/ggml-org/llama.cpp.git/', 'master'),
+        isTrue,
       );
-    });
-    addTearDown(
-      () => tester.runAsync(() async {
-        await catalog.shutdown();
-        catalog.close();
-        engine.close();
-        library.close();
-        await root.delete(recursive: true);
-      }),
-    );
-    await tester.runAsync(() async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: EnginePage(
-              catalog: catalog,
-              pickEngineDirectory: () async => null,
+      expect(
+        isOfficial('https://github.com/ggml-org/llama-cpp', 'master'),
+        isFalse,
+      );
+      expect(
+        isOfficial('https://github.com/ggml-org/llama.cpp-git', 'master'),
+        isFalse,
+      );
+      expect(
+        isOfficial('https://github.com/ggml-org/llama.cpp', 'b12359'),
+        isFalse,
+      );
+      expect(isOfficial('git@github.com:someone/llama.cpp.git', null), isFalse);
+    },
+  );
+
+  testWidgets(
+    'fresh catalog builds the official Git preset without a binary download',
+    (tester) async {
+      late Directory root;
+      late ModelLibrary library;
+      late LlamaEngine engine;
+      late EngineCatalog catalog;
+      final io = _BuildIO();
+      await tester.runAsync(() async {
+        root = await Directory.systemTemp.createTemp('gmd-source-entry-');
+        library = ModelLibrary();
+        engine = LlamaEngine(
+          library: library,
+          installationDirectory: Directory('${root.path}/engine'),
+          release: mainlineLlamaRelease,
+        );
+        catalog = EngineCatalog(
+          library: library,
+          officialEngine: engine,
+          useRegistry: ModelUseRegistry(library),
+          registryFile: File('${root.path}/registry.json'),
+          sourceBuilder: EngineSourceBuilder(
+            Directory('${root.path}/source'),
+            io: io,
+          ),
+          io: _InspectIO(),
+        );
+      });
+      addTearDown(
+        () => tester.runAsync(() async {
+          await catalog.shutdown();
+          catalog.close();
+          engine.close();
+          library.close();
+          await root.delete(recursive: true);
+        }),
+      );
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: EnginePage(
+                catalog: catalog,
+                pickEngineDirectory: () async => null,
+              ),
             ),
           ),
-        ),
+        );
+        await catalog.refresh();
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('从 Git 构建'), findsOneWidget);
+      expect(find.text('关联引擎'), findsOneWidget);
+      expect(find.text('llama.cpp · 官方主线'), findsOneWidget);
+      expect(
+        find.textContaining(mainlineLlamaRelease.artifactTag!),
+        findsNothing,
       );
-      await catalog.refresh();
-    });
-    await tester.pumpAndSettle();
-    expect(find.text('从 Git 构建'), findsOneWidget);
-    expect(find.text('关联引擎'), findsOneWidget);
-    expect(find.text('安装'), findsOneWidget);
-    expect(find.text('运行'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
+      expect(catalog.providerFor(EngineCatalog.officialId), same(engine));
+      expect(
+        catalog.state.entries.map((entry) => entry.id),
+        isNot(contains(EngineCatalog.officialSourcePresetId)),
+      );
+      final button = find.byKey(const Key('engine-build-official-source'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      String field(String id) =>
+          tester.widget<TextFormField>(find.byKey(Key(id))).controller!.text;
+      expect(
+        field('engine-source-address'),
+        'https://github.com/ggml-org/llama.cpp',
+      );
+      expect(field('engine-source-ref'), 'master');
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const Key('engine-source-systemone')),
+            )
+            .value,
+        isTrue,
+      );
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const Key('engine-source-build')));
+        await _until(
+          () =>
+              catalog.sourceBuildProgress?.phase ==
+              EngineSourceBuildPhase.complete,
+          tester,
+        );
+      });
+      await tester.pumpAndSettle();
+      final installed = catalog.state.managementEntries.single;
+      expect(installed.id, startsWith('source-'));
+      expect(installed.status, LlamaInstallationStatus.installed);
+      expect(installed.sourceBuild, containsPair('supports_systemone', true));
+      expect(
+        io.commands.singleWhere((args) => args.contains('clone')),
+        contains('https://github.com/ggml-org/llama.cpp'),
+      );
+      expect(
+        io.commands.any((args) => args.contains('master^{commit}')),
+        isTrue,
+      );
+      expect(
+        find.byKey(const Key('engine-build-official-source')),
+        findsNothing,
+      );
+      expect(find.text('llama.cpp · 官方主线'), findsOneWidget);
+      final more = find.byKey(ValueKey('engine-more:${installed.id}'));
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从 Git 重新构建'));
+      await tester.pumpAndSettle();
+      expect(field('engine-source-ref'), 'master');
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(io.commands.where((args) => args.contains('clone')), hasLength(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'registered upstream source is reused and explicit selections win',
+    (tester) async {
+      final fixture = await _dialogFixture(tester);
+      final asset = fixture.runtime.library.state.artifacts.single;
+      final variant = LocalModelVariant(
+        id: asset.id,
+        label: 'GGUF',
+        artifacts: [asset],
+      );
+      final package = LocalModelPackage(
+        directoryPath: File(asset.files.first.path).parent.path,
+        name: asset.name,
+        variants: [variant],
+        details: [],
+      );
+      await tester.runAsync(() async {
+        final registered = await fixture.catalog.buildFromSource(
+          EngineSourceBuildRequest(
+            source: 'git@github.com:ggml-org/llama.cpp.git',
+            name: '我的源码主线',
+          ),
+        );
+        final catalog = EngineCatalog(
+          library: fixture.catalog.library,
+          officialEngine: fixture.runtime.engine,
+          useRegistry: fixture.runtime.engine.useRegistry,
+          registryFile: fixture.catalog.registryFile,
+          io: _InspectIO(),
+        );
+        try {
+          await catalog.refresh();
+          expect(
+            catalog.state.managementEntries.map((entry) => entry.id),
+            unorderedEquals([EngineCatalog.officialId, registered.id]),
+          );
+          final mainline = catalog.launchEngineFor(asset)!;
+          expect(mainline.id, registered.id);
+          expect(engineDisplayName(mainline), 'llama.cpp · 官方主线 · 我的源码主线');
+          Future<void> openInstance(String? initialEngineId) async {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: ModelRunDialog(
+                    key: ValueKey(initialEngineId ?? 'new'),
+                    catalog: catalog,
+                    library: fixture.runtime.library,
+                    modelPackage: package,
+                    variant: variant,
+                    initialEngineId: initialEngineId,
+                    onSaveInstance: (_, _, _, _) async =>
+                        fail('unexpected save'),
+                  ),
+                ),
+              ),
+            );
+            await _until(
+              () =>
+                  find.text('保存').evaluate().isNotEmpty &&
+                  find.byType(CircularProgressIndicator).evaluate().isEmpty,
+              tester,
+            );
+          }
+
+          await openInstance(null);
+          expect(
+            find.byKey(ValueKey('instance-engine:${registered.id}')),
+            findsOneWidget,
+          );
+          await openInstance(EngineCatalog.officialId);
+          expect(
+            find.byKey(
+              const ValueKey('instance-engine:${EngineCatalog.officialId}'),
+            ),
+            findsOneWidget,
+          );
+          await openInstance('missing-existing-engine');
+          expect(
+            find.byKey(const ValueKey('instance-engine:null')),
+            findsOneWidget,
+          );
+          expect(find.text('已保存的引擎不可用，请选择引擎'), findsOneWidget);
+          expect(
+            tester
+                .widget<FilledButton>(find.widgetWithText(FilledButton, '保存'))
+                .onPressed,
+            isNull,
+          );
+          expect(
+            catalog
+                .launchEngineFor(asset, engineId: EngineCatalog.officialId)!
+                .id,
+            EngineCatalog.officialId,
+          );
+          final safetensors = LibraryArtifact(
+            id: 'safetensors-model',
+            files: const [],
+            format: 'Safetensors',
+            kind: AssetKind.chat,
+            integrity: AssetIntegrity.complete,
+            engineCapability: EngineCapability.awaitingVerification,
+          );
+          expect(catalog.launchEngineFor(safetensors), isNull);
+          await catalog.saveModelLaunchOverrides(
+            EngineCatalog.officialId,
+            asset.id,
+            EngineLaunchConfiguration(),
+            preferEngine: true,
+          );
+          expect(catalog.launchEngineFor(asset)!.id, EngineCatalog.officialId);
+          expect(
+            catalog.launchEngineFor(asset, engineId: registered.id)!.id,
+            registered.id,
+          );
+          expect(
+            catalog.launchEngineFor(asset, engineId: 'missing-existing-engine'),
+            isNull,
+          );
+          expect(
+            fixture.io.commands.where((args) => args.contains('clone')),
+            hasLength(1),
+          );
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          catalog.close();
+        }
+      });
+    },
+  );
 
   testWidgets(
     'source dialog validates inputs and reports all missing tools before cloning',
@@ -490,6 +736,12 @@ class _BuildIO implements EngineSourceProcessIO {
       output = '/fixture/${arguments.last}\n';
     } else if (executable == '/usr/bin/file') {
       output = 'Mach-O 64-bit executable arm64\n';
+    } else if (executable == '/usr/bin/lipo') {
+      output = 'arm64\n';
+    } else if (executable == '/usr/bin/nm') {
+      output =
+          '0000000000000001 S _ggml_metallib_fixture_start\n'
+          '0000000000000002 S _ggml_metallib_fixture_end\n';
     } else if (arguments.contains('--version')) {
       output = executable.endsWith('/llama-server')
           ? 'version: 0.6.0-dev (build 11457, commit 0123456789)\nbuilt for Darwin arm64\n'
@@ -511,9 +763,11 @@ class _BuildIO implements EngineSourceProcessIO {
         code = 7;
         output = 'compile failed\n';
       } else {
-        final bin = await Directory(
-          '${arguments[arguments.indexOf('--build') + 1]}/bin',
-        ).create(recursive: true);
+        final build = arguments[arguments.indexOf('--build') + 1];
+        final bin = await Directory('$build/bin').create(recursive: true);
+        await File('$build/CMakeCache.txt').writeAsString(
+          'GGML_METAL:BOOL=ON\nGGML_METAL_EMBED_LIBRARY:BOOL=ON\n',
+        );
         final executable = await File('${bin.path}/llama-server')
             .writeAsString('only external IO fixture');
         final chmod = await Process.run('/bin/chmod', ['+x', executable.path]);

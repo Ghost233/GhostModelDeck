@@ -107,6 +107,8 @@ class EngineSourceBuildResult {
   final String executablePath;
   final LinkedLlamaInstallation installation;
   final Directory buildDirectory;
+
+  /// The original clone location, retained for provenance after cleanup.
   final Directory checkoutDirectory;
   final String commit;
   final String logPath;
@@ -114,9 +116,11 @@ class EngineSourceBuildResult {
 }
 
 class EngineSourceBuildCancelled implements Exception {
-  const EngineSourceBuildCancelled();
+  const EngineSourceBuildCancelled([this.diagnostic]);
+  final String? diagnostic;
   @override
-  String toString() => '源码引擎构建已取消';
+  String toString() =>
+      diagnostic == null ? '源码引擎构建已取消' : '源码引擎构建已取消；$diagnostic';
 }
 
 class EngineSourceBuildException implements Exception {
@@ -517,6 +521,8 @@ class EngineSourceBuilder {
   Future<void>? _closing;
   String _log = '';
   File? _logFile;
+  RandomAccessFile? _logHandle;
+  Future<void> _logWrites = Future.value();
   EngineSourceBuildPhase _phase = EngineSourceBuildPhase.validating;
   void Function(EngineSourceBuildProgress)? _progress;
   final _commands = <Map<String, Object?>>[];
@@ -620,9 +626,10 @@ class EngineSourceBuilder {
     _tokens.add(token);
     _operations.add(done);
     _log = '';
+    _logWrites = Future.value();
     _commands.clear();
     _progress = onProgress;
-    Directory? job;
+    _SourceBuildPaths? paths;
     try {
       _check(token);
       _emit(EngineSourceBuildPhase.validating);
@@ -633,18 +640,36 @@ class EngineSourceBuilder {
       if (!tools.available) {
         throw EngineSourceBuildException(tools.missing.join('\n'));
       }
-      await _realRoot(managedRoot);
-      job = await managedRoot.createTemp('llama-source-');
+      final root = managedRoot.absolute;
+      await _realRoot(root);
+      _check(token);
+      final rootIdentity = _directoryIdentity(root);
+      final job = root.createTempSync('llama-source-');
+      paths = _SourceBuildPaths(root, rootIdentity, job);
+      paths.verifyJob();
       _logFile = File('${job.path}/build.log');
-      await _logFile!.writeAsString(_log);
-      final source = Directory('${job.path}/source');
+      _logFile!.createSync(exclusive: true);
+      final logIdentity = _pathIdentity(_logFile!);
+      _logHandle = _logFile!.openSync(mode: FileMode.append);
+      await _logHandle!.writeString(_log);
+      final source = paths.source;
       final build = Directory('${job.path}/build');
       _emit(EngineSourceBuildPhase.cloning);
+      paths.verifyJob();
       final objectCache = await _objectCache(
         request.source,
         tools.executables['git']!,
         token,
       );
+      paths.verifyJob();
+      // Git accepts an empty destination. Record its identity before handing
+      // it to Git so a replacement during cloning can never become our source.
+      if (FileSystemEntity.typeSync(source.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw const EngineSourceBuildException('源码克隆目录已存在');
+      }
+      source.createSync();
+      final sourceIdentity = _directoryIdentity(source);
       await _command(tools.executables['git']!, [
         'clone',
         '--no-hardlinks',
@@ -658,12 +683,14 @@ class EngineSourceBuilder {
         request.source,
         source.path,
       ], token);
+      paths.verifyDirectory(source, sourceIdentity);
       final alternates = File('${source.path}/.git/objects/info/alternates');
       if (await alternates.exists() &&
           (await alternates.readAsString()).trim().isNotEmpty) {
         throw const EngineSourceBuildException('新源码克隆仍依赖旧Git对象库');
       }
       _emit(EngineSourceBuildPhase.checkout);
+      paths.verifyDirectory(source, sourceIdentity);
       String commit;
       try {
         commit = (await _command(tools.executables['git']!, [
@@ -682,6 +709,7 @@ class EngineSourceBuilder {
             !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$').hasMatch(ref)) {
           rethrow;
         }
+        paths.verifyDirectory(source, sourceIdentity);
         // Clone creates only its default local branch. An explicitly selected
         // ordinary branch may exist solely as refs/remotes/origin/<branch>.
         commit = (await _command(tools.executables['git']!, [
@@ -695,6 +723,7 @@ class EngineSourceBuilder {
       if (!RegExp(r'^[a-f0-9]{40}$').hasMatch(commit)) {
         throw const EngineSourceBuildException('Git 未返回完整40位 commit');
       }
+      paths.verifyDirectory(source, sourceIdentity);
       await _command(tools.executables['git']!, [
         '-C',
         source.path,
@@ -702,6 +731,7 @@ class EngineSourceBuilder {
         '--detach',
         commit,
       ], token);
+      paths.verifyDirectory(source, sourceIdentity);
       await _command(tools.executables['git']!, [
         '-C',
         source.path,
@@ -710,6 +740,8 @@ class EngineSourceBuilder {
         '--init',
         '--recursive',
       ], token);
+      final git = tools.executables['git']!;
+      final refs = await _checkoutRefs(git, source, token);
       final configure = [
         '-S',
         source.path,
@@ -719,12 +751,22 @@ class EngineSourceBuilder {
         '-DCMAKE_OSX_ARCHITECTURES=arm64',
         '-DLLAMA_BUILD_SERVER=ON',
         '-DGGML_METAL=ON',
+        '-DGGML_METAL_EMBED_LIBRARY=ON',
         '-DCMAKE_C_COMPILER=${tools.executables['clang']}',
         '-DCMAKE_CXX_COMPILER=${tools.executables['clang++']}',
       ];
       _emit(EngineSourceBuildPhase.configuring);
+      paths.verifyDirectory(source, sourceIdentity);
+      if (FileSystemEntity.typeSync(build.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw _buildError('任务的编译目录已存在');
+      }
+      build.createSync();
+      final buildIdentity = _directoryIdentity(build);
       await _command(tools.executables['cmake']!, configure, token);
       _emit(EngineSourceBuildPhase.building);
+      paths.verifyDirectory(source, sourceIdentity);
+      paths.verifyDirectory(build, buildIdentity);
       await _command(
         tools.executables['cmake']!,
         [
@@ -742,47 +784,63 @@ class EngineSourceBuilder {
       );
       _check(token);
       _emit(EngineSourceBuildPhase.inspecting);
-      final executable = File('${build.path}/bin/llama-server');
-      if (await FileSystemEntity.type(executable.path, followLinks: false) !=
-          FileSystemEntityType.file) {
-        throw const EngineSourceBuildException('构建未生成 build/bin/llama-server');
-      }
-      final installation = await inspectLinkedLlama(
-        executable,
-        _BuildInspectionIO(this, token),
-      );
-      final hash = (await sha256.bind(executable.openRead()).first).toString();
-      final provenance = <String, Object?>{
-        'source': request.source,
-        'requested_ref': request.ref,
-        'supports_systemone': request.supportsSystemone,
-        'object_cache': objectCache,
-        'commit': commit,
-        'platform': 'macOS arm64',
-        'name': request.name,
-        'checkout': source.path,
-        'build_directory': build.path,
-        'executable': executable.path,
-        'binary_sha256': hash,
-        'binary_version': installation.version,
-        'toolchain': tools.toJson(),
-        'configure_arguments': configure,
-        'commands': List<Map<String, Object?>>.of(_commands),
-        'log_path': _logFile!.path,
-      };
-      await File('${job.path}/build-receipt.json')
-          .writeAsString(jsonEncode(provenance), flush: true);
       _check(token);
-      _emit(EngineSourceBuildPhase.complete);
-      return EngineSourceBuildResult(
-        executablePath: executable.path,
-        buildDirectory: build,
-        checkoutDirectory: source,
-        commit: commit,
-        logPath: _logFile!.path,
-        installation: installation,
-        provenance: provenance,
-      );
+      paths.verifyDirectory(build, buildIdentity);
+      final staged = paths.stageSource(sourceIdentity);
+      var deletionStarted = false;
+      try {
+        final result = await _inspectAndRecord(
+          request,
+          token,
+          tools,
+          paths,
+          staged,
+          sourceIdentity,
+          build,
+          commit,
+          refs,
+          objectCache,
+          configure,
+          logIdentity,
+        );
+        _check(token);
+        paths.verifyStaged(staged, sourceIdentity);
+        deletionStarted = true;
+        try {
+          // dart:io recursive deletion unlinks directory entries that are
+          // symbolic links instead of descending through their targets.
+          await staged.delete(recursive: true);
+          paths.verifyJob();
+          if (FileSystemEntity.typeSync(staged.path, followLinks: false) !=
+                  FileSystemEntityType.notFound ||
+              FileSystemEntity.typeSync(source.path, followLinks: false) !=
+                  FileSystemEntityType.notFound) {
+            throw const EngineSourceBuildException('源码路径发生变化');
+          }
+        } catch (error) {
+          throw EngineSourceBuildException(
+            '构建完成，但源码清理失败：$error',
+            logPath: _logFile?.path,
+          );
+        }
+        if (token.isCancelled || _closed) {
+          throw const EngineSourceBuildCancelled('源码清理已完成，引擎登记已取消');
+        }
+        _emit(EngineSourceBuildPhase.complete);
+        return result;
+      } catch (error, stack) {
+        if (!deletionStarted) {
+          try {
+            paths.restoreSource(staged, sourceIdentity);
+          } catch (restoreError) {
+            Error.throwWithStackTrace(
+              _withDiagnostic(error, '源码目录恢复失败：$restoreError'),
+              stack,
+            );
+          }
+        }
+        rethrow;
+      }
     } catch (error, stack) {
       _emit(
         error is EngineSourceBuildCancelled
@@ -790,37 +848,319 @@ class EngineSourceBuilder {
             : EngineSourceBuildPhase.failed,
       );
       try {
-        if (job != null) {
-          await File('${job.path}/failure.json').writeAsString(
-            jsonEncode({
-              'error': error.toString(),
-              'commands': _commands,
-              'log_path': _logFile?.path,
-            }),
-            flush: true,
-          );
+        if (paths != null) {
+          paths.verifyJob();
+          await _closeLog();
+          paths.verifyJob();
+          File('${paths.job.path}/failure.json')
+            ..createSync(exclusive: true)
+            ..writeAsStringSync(
+              jsonEncode({
+                'error': error.toString(),
+                'commands': _commands,
+                'log_path': _logFile?.path,
+              }),
+              flush: true,
+            );
         }
       } catch (recordError) {
         Error.throwWithStackTrace(
-          EngineSourceBuildException(
-            '$error；失败记录写入失败：$recordError',
-            exitCode: error is EngineSourceBuildException
-                ? error.exitCode
-                : null,
-            logPath: _logFile?.path,
-          ),
+          _withDiagnostic(error, '失败记录写入失败：$recordError'),
           stack,
         );
       }
       rethrow;
     } finally {
-      _logFile = null;
-      _progress = null;
-      unlink();
-      _tokens.remove(token);
-      _operations.remove(done);
-      _building = null;
-      done.complete();
+      try {
+        await _closeLog();
+      } finally {
+        _logHandle = null;
+        _logFile = null;
+        _progress = null;
+        unlink();
+        _tokens.remove(token);
+        _operations.remove(done);
+        _building = null;
+        done.complete();
+      }
+    }
+  }
+
+  EngineSourceBuildException _buildError(String message) =>
+      EngineSourceBuildException(message, logPath: _logFile?.path);
+
+  Object _withDiagnostic(Object error, String diagnostic) =>
+      error is EngineSourceBuildCancelled
+      ? EngineSourceBuildCancelled(
+          [error.diagnostic, diagnostic].whereType<String>().join('；'),
+        )
+      : EngineSourceBuildException(
+          '$error；$diagnostic',
+          exitCode: error is EngineSourceBuildException ? error.exitCode : null,
+          logPath: _logFile?.path,
+        );
+
+  Future<EngineSourceBuildResult> _inspectAndRecord(
+    EngineSourceBuildRequest request,
+    DecisionCancellation token,
+    EngineSourceToolchain tools,
+    _SourceBuildPaths paths,
+    Directory staged,
+    String sourceIdentity,
+    Directory build,
+    String commit,
+    String refs,
+    String? objectCache,
+    List<String> configure,
+    String logIdentity,
+  ) async {
+    final bin = Directory('${build.path}/bin');
+    final binIdentity = _directoryIdentity(bin);
+    final executable = File('${build.path}/bin/llama-server');
+    if (await FileSystemEntity.type(executable.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw const EngineSourceBuildException('构建未生成 build/bin/llama-server');
+    }
+    final binaryIdentity = _pathIdentity(executable);
+    await _verifyArm64(executable.path, token);
+    final runtime = await _inspectRuntimeFiles(bin, token);
+    final cacheFile = File('${build.path}/CMakeCache.txt');
+    if (FileSystemEntity.typeSync(cacheFile.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw _buildError('无法读取构建任务的 CMakeCache.txt');
+    }
+    final cmakeCache = await cacheFile.readAsLines();
+    if (!cmakeCache.contains('GGML_METAL:BOOL=ON')) {
+      throw _buildError('无法确认构建已启用 Metal，已保留源码');
+    }
+    if (!runtime.hashes.containsKey('default.metallib') &&
+        (!cmakeCache.contains('GGML_METAL_EMBED_LIBRARY:BOOL=ON') ||
+            !await _hasEmbeddedMetal([
+              executable.path,
+              ...runtime.libraries,
+            ], token))) {
+      throw _buildError('无法确认构建产物内嵌非空 Metal 库或带有 default.metallib，已保留源码');
+    }
+    final inspection = _BuildInspectionIO(this, token);
+    final installation = await inspectLinkedLlama(executable, inspection);
+    if (inspection.probeFailure case final error?) throw error;
+    _check(token);
+    final hash = (await sha256.bind(executable.openRead()).first).toString();
+    paths.verifyStaged(staged, sourceIdentity);
+    await _verifyUnchangedCheckout(
+      tools.executables['git']!,
+      staged,
+      commit,
+      refs,
+      token,
+    );
+    final provenance = <String, Object?>{
+      'source': request.source,
+      'requested_ref': request.ref,
+      'supports_systemone': request.supportsSystemone,
+      'object_cache': objectCache,
+      'commit': commit,
+      'platform': 'macOS arm64',
+      'name': request.name,
+      'checkout': paths.source.path,
+      'build_directory': build.path,
+      'executable': executable.path,
+      'binary_sha256': hash,
+      'runtime_sha256': runtime.hashes,
+      'binary_version': installation.version,
+      'toolchain': tools.toJson(),
+      'configure_arguments': configure,
+      'commands': List<Map<String, Object?>>.of(_commands),
+      'log_path': _logFile!.path,
+    };
+    await _closeLog();
+    _check(token);
+    paths.verifyStaged(staged, sourceIdentity);
+    if (_directoryIdentity(bin) != binIdentity ||
+        _pathIdentity(executable) != binaryIdentity) {
+      throw _buildError('构建产物路径发生变化');
+    }
+    if (_pathIdentity(_logFile!) != logIdentity) {
+      throw _buildError('构建日志路径发生变化');
+    }
+    File('${paths.job.path}/build-receipt.json')
+      ..createSync(exclusive: true)
+      ..writeAsStringSync(jsonEncode(provenance), flush: true);
+    return EngineSourceBuildResult(
+      executablePath: executable.path,
+      buildDirectory: build,
+      checkoutDirectory: paths.source,
+      commit: commit,
+      logPath: _logFile!.path,
+      installation: installation,
+      provenance: provenance,
+    );
+  }
+
+  Future<String> _checkoutRefs(
+    String git,
+    Directory source,
+    DecisionCancellation token,
+  ) => _command(git, [
+    '-C',
+    source.path,
+    'for-each-ref',
+    '--format=%(refname) %(objectname)',
+  ], token);
+
+  Future<void> _verifyUnchangedCheckout(
+    String git,
+    Directory source,
+    String commit,
+    String refs,
+    DecisionCancellation token,
+  ) async {
+    final head = await _command(git, [
+      '-C',
+      source.path,
+      'rev-parse',
+      '--verify',
+      'HEAD^{commit}',
+    ], token);
+    if (head.trim() != commit ||
+        await _checkoutRefs(git, source, token) != refs) {
+      throw _buildError('源码克隆的 Git 引用发生变化，已保留源码');
+    }
+    const status = [
+      '--no-optional-locks',
+      'status',
+      '--porcelain=v1',
+      '--untracked-files=all',
+      '--ignored=matching',
+      '--ignore-submodules=untracked',
+      '-z',
+    ];
+    final worktree = await _command(
+      git,
+      ['-C', source.path, ...status],
+      token,
+      logOutput: false,
+    );
+    final submodules = await _command(
+      git,
+      [
+        '-C',
+        source.path,
+        'submodule',
+        'foreach',
+        '--quiet',
+        '--recursive',
+        'git ${status.join(' ')}',
+      ],
+      token,
+      logOutput: false,
+    );
+    if ('$worktree$submodules'.split('\u0000').any((entry) {
+      if (entry.isEmpty) return false;
+      final untracked = entry.startsWith('?? ') || entry.startsWith('!! ');
+      return !untracked || entry.substring(3).split('/').last != '.DS_Store';
+    })) {
+      throw _buildError('源码克隆含新增或修改的文件，已保留源码');
+    }
+  }
+
+  Future<({Map<String, String> hashes, Set<String> libraries})>
+  _inspectRuntimeFiles(Directory bin, DecisionCancellation token) async {
+    final hashes = <String, String>{};
+    final canonicalHashes = <String, String>{};
+    final inspectedLibraries = <String>{};
+    await for (final entry in bin.list(recursive: true, followLinks: false)) {
+      _check(token);
+      final isLibrary = entry.path.endsWith('.dylib');
+      final isMetal = entry.path.endsWith('.metallib');
+      if (entry is! Link && !isLibrary && !isMetal) continue;
+      final String canonical;
+      try {
+        canonical = await entry.resolveSymbolicLinks();
+      } on FileSystemException {
+        throw _buildError('构建运行依赖路径失效：${entry.path}');
+      }
+      if (!canonical.startsWith('${bin.path}/') ||
+          ((isLibrary || isMetal) && !await File(canonical).exists())) {
+        throw _buildError('构建运行依赖路径越界或失效：${entry.path}');
+      }
+      final cached = canonicalHashes[canonical];
+      if (isLibrary && inspectedLibraries.add(canonical)) {
+        await _verifyArm64(canonical, token);
+      }
+      if (isMetal) {
+        final prefix = await File(canonical)
+            .openRead(0, 4)
+            .fold<List<int>>([], (bytes, chunk) => bytes..addAll(chunk));
+        if (ascii.decode(prefix, allowInvalid: true) != 'MTLB') {
+          throw _buildError('构建产物不是有效的 Metal 库：${entry.path}');
+        }
+      }
+      if (isLibrary || isMetal) {
+        final hash =
+            cached ??
+            (await sha256.bind(File(canonical).openRead()).first).toString();
+        canonicalHashes[canonical] = hash;
+        hashes[entry.path.substring(bin.path.length + 1)] = hash;
+      }
+    }
+    return (hashes: hashes, libraries: inspectedLibraries);
+  }
+
+  Future<bool> _hasEmbeddedMetal(
+    Iterable<String> artifacts,
+    DecisionCancellation token,
+  ) async {
+    // Older llama.cpp builds use one blob, while newer builds suffix the
+    // symbol with a library or kernel name. Both must define a data range.
+    final symbol = RegExp(
+      r'^([0-9a-fA-F]+)\s+[DdRrSs]\s+(_ggml_metallib(?:_[A-Za-z0-9_]+)?)_(start|end)$',
+    );
+    for (final artifact in artifacts) {
+      final result = await _commandResult(
+        '/usr/bin/nm',
+        ['-n', '-U', artifact],
+        token,
+        timeout: const Duration(seconds: 30),
+        logOutput: false,
+      );
+      if (result.exitCode != 0) continue;
+      final starts = <String, int>{};
+      for (final line in const LineSplitter().convert(result.stdout)) {
+        final match = symbol.firstMatch(line.trim());
+        if (match == null) continue;
+        final address = int.tryParse(match[1]!, radix: 16);
+        if (address == null) continue;
+        final name = match[2]!;
+        if (match[3] == 'start') {
+          starts[name] = address;
+        } else if (starts[name] case final int start when address > start) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  Future<void> _verifyArm64(String path, DecisionCancellation token) async {
+    final architectures = await _command('/usr/bin/lipo', [
+      '-archs',
+      path,
+    ], token);
+    if (architectures.trim() != 'arm64') {
+      throw _buildError('构建产物需要仅包含 macOS arm64：$path');
+    }
+  }
+
+  Future<void> _closeLog() async {
+    final log = _logHandle;
+    if (log == null) return;
+    _logHandle = null;
+    try {
+      await _logWrites;
+      await log.flush();
+    } finally {
+      await log.close();
     }
   }
 
@@ -885,12 +1225,14 @@ class EngineSourceBuilder {
     List<String> args,
     DecisionCancellation token, {
     Duration timeout = const Duration(minutes: 15),
+    bool logOutput = true,
   }) async {
     final result = await _commandResult(
       executable,
       args,
       token,
       timeout: timeout,
+      logOutput: logOutput,
     );
     if (result.exitCode != 0) {
       throw EngineSourceBuildException(
@@ -933,7 +1275,12 @@ class EngineSourceBuilder {
         if (logOutput) {
           _log += text;
           _emit(_phase);
-          await _logFile?.writeAsString(text, mode: FileMode.append);
+          if (_logHandle case final log?) {
+            _logWrites = _logWrites.then((_) async {
+              await log.writeString(text);
+            });
+            await _logWrites;
+          }
         }
       }
     }
@@ -1068,10 +1415,81 @@ Future<void> _realRoot(Directory root) async {
   }
 }
 
+// macOS stat defaults to lstat and supplies the device/inode missing from
+// Dart FileStat. Capture the identity at creation, then recheck before each
+// destructive operation, including when an ordinary directory replaces it.
+String _pathIdentity(FileSystemEntity entity) {
+  final stat = Process.runSync('/usr/bin/stat', ['-f', '%d:%i', entity.path]);
+  if (stat.exitCode != 0) {
+    throw EngineSourceBuildException('无法确认路径身份：${entity.path}');
+  }
+  return (stat.stdout as String).trim();
+}
+
+String _directoryIdentity(Directory directory) {
+  if (FileSystemEntity.typeSync(directory.path, followLinks: false) !=
+          FileSystemEntityType.directory ||
+      directory.resolveSymbolicLinksSync() != directory.path) {
+    throw EngineSourceBuildException('受管构建目录路径发生变化：${directory.path}');
+  }
+  return _pathIdentity(directory);
+}
+
+class _SourceBuildPaths {
+  _SourceBuildPaths(this.root, this.rootIdentity, this.job)
+    : jobIdentity = _directoryIdentity(job),
+      source = Directory('${job.path}/source');
+
+  final Directory root;
+  final String rootIdentity;
+  final Directory job;
+  final String jobIdentity;
+  final Directory source;
+
+  void verifyJob() {
+    if (_directoryIdentity(root) != rootIdentity ||
+        _directoryIdentity(job) != jobIdentity) {
+      throw const EngineSourceBuildException('受管根或构建任务目录的身份发生变化');
+    }
+  }
+
+  void verifyDirectory(Directory directory, String identity) {
+    verifyJob();
+    if (_directoryIdentity(directory) != identity) {
+      throw EngineSourceBuildException('受管目录的身份发生变化：${directory.path}');
+    }
+  }
+
+  Directory stageSource(String identity) {
+    verifyDirectory(source, identity);
+    final staged = Directory('${job.path}/.source-cleanup');
+    _requireAbsent(staged);
+    return source.renameSync(staged.path);
+  }
+
+  void restoreSource(Directory staged, String identity) {
+    verifyStaged(staged, identity);
+    staged.renameSync(source.path);
+  }
+
+  void verifyStaged(Directory staged, String identity) {
+    verifyDirectory(staged, identity);
+    _requireAbsent(source);
+  }
+
+  void _requireAbsent(Directory directory) {
+    if (FileSystemEntity.typeSync(directory.path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw EngineSourceBuildException('源码路径已被占用：${directory.path}');
+    }
+  }
+}
+
 class _BuildInspectionIO implements EngineProcessIO {
-  const _BuildInspectionIO(this.builder, this.cancellation);
+  _BuildInspectionIO(this.builder, this.cancellation);
   final EngineSourceBuilder builder;
   final DecisionCancellation cancellation;
+  Object? probeFailure;
   @override
   Future<EngineChild> start(String executable, List<String> arguments) =>
       throw UnsupportedError('仅用于构建产物核验');
@@ -1080,10 +1498,27 @@ class _BuildInspectionIO implements EngineProcessIO {
     String executable,
     List<String> arguments, {
     required Duration timeout,
-  }) => builder._commandResult(
-    executable,
-    arguments,
-    cancellation,
-    timeout: timeout,
-  );
+  }) async {
+    try {
+      final result = await builder._commandResult(
+        executable,
+        arguments,
+        cancellation,
+        timeout: timeout,
+      );
+      if (executable.endsWith('/llama-server') && result.exitCode != 0) {
+        probeFailure ??= EngineSourceBuildException(
+          '构建产物探测失败 (${result.exitCode})：${result.stderr}${result.stdout}',
+          exitCode: result.exitCode,
+          logPath: builder._logFile?.path,
+        );
+      }
+      return result;
+    } catch (error) {
+      // The shared linked-engine inspector permits failed metadata probes.
+      // Removing a checkout requires successful execution of the new binary.
+      probeFailure ??= error;
+      rethrow;
+    }
+  }
 }

@@ -7,6 +7,7 @@ import 'package:ghost_model_deck/omlx_engine.dart';
 import 'package:ghost_model_deck/engine_catalog.dart';
 import 'package:ghost_model_deck/engine_runtime.dart';
 import 'package:ghost_model_deck/llama_engine.dart';
+import 'package:ghost_model_deck/managed_engine_release.dart';
 import 'package:ghost_model_deck/model_library.dart';
 import 'package:ghost_model_deck/model_use_registry.dart';
 
@@ -438,7 +439,475 @@ Future<Directory> _bundle(Directory root) async {
   return app;
 }
 
+class _SupersededRemovalIO extends _BuilderIO {
+  ProcessResult lsofResult = ProcessResult(1, 1, '', '');
+  final lsofCalls = <List<String>>[];
+
+  @override
+  Future<ProcessResult> run(
+    String executable,
+    List<String> arguments, {
+    required Duration timeout,
+    String? workingDirectory,
+    Map<String, String> environment = const {},
+    String? input,
+  }) async {
+    if (executable == '/usr/sbin/lsof') {
+      lsofCalls.add(List.of(arguments));
+      return lsofResult;
+    }
+    return super.run(
+      executable,
+      arguments,
+      timeout: timeout,
+      workingDirectory: workingDirectory,
+      environment: environment,
+      input: input,
+    );
+  }
+}
+
+Future<void> _writeManagedOmlxFixture(
+  Directory parent,
+  ManagedEngineRelease release,
+) async {
+  final version = Directory('${parent.path}/${release.version}');
+  final cli = File('${version.path}/oMLX.app/Contents/MacOS/omlx-cli');
+  await cli.parent.create(recursive: true);
+  await cli.writeAsString('${release.version} fixture');
+  await File('${version.path}/installation.json').writeAsString(
+    jsonEncode({
+      'schema': 1,
+      'receipt': OmlxReceipt(
+        releaseLabel: release.version,
+        build: 'fixture',
+        bundleManifestSha256: release.sha256,
+        entries: 1,
+        sizeBytes: await cli.length(),
+        dmgSha256: release.sha256,
+        runtimeIdentity: const OmlxRuntimeIdentity(
+          python: 'unknown',
+          architecture: 'arm64',
+        ),
+      ).toJson(),
+    }),
+  );
+}
+
+class _OmlxUpdateClient extends ManagedEngineReleaseClient {
+  _OmlxUpdateClient(this.candidate);
+  final ManagedEngineRelease candidate;
+
+  @override
+  Future<ManagedEngineRelease> latest(EngineFamily family) async => candidate;
+}
+
+class _SimulatedOmlxUpdate extends OmlxEngine {
+  _SimulatedOmlxUpdate({
+    required super.installationDirectory,
+    required super.io,
+    required this.registry,
+  });
+
+  final File registry;
+  bool failInstall = false;
+  bool failRegistryWrite = false;
+  bool failCleanup = false;
+  bool cleanupAfterCommit = false;
+
+  @override
+  Future<void> install({File? verifiedArtifact}) async {
+    if (failInstall) throw const OmlxException('模拟新版安装失败');
+    await _writeManagedOmlxFixture(installationDirectory, release);
+    await refreshInstallation();
+    if (failRegistryWrite) {
+      await Directory('${registry.path}.tmp').create();
+    }
+  }
+
+  @override
+  Future<void> removeSupersededInstallation(
+    OmlxRemovalPlan plan, {
+    Set<String> protectedPaths = const {},
+  }) async {
+    final saved = jsonDecode(await registry.readAsString()) as Map;
+    cleanupAfterCommit =
+        saved['managedReleases'][EngineCatalog.omlxId]['tag'] == release.tag;
+    if (!cleanupAfterCommit || failCleanup) {
+      throw const OmlxException('模拟清理失败');
+    }
+    await super.removeSupersededInstallation(
+      plan,
+      protectedPaths: protectedPaths,
+    );
+  }
+}
+
+void _testManagedUpdateCleanup() {
+  group('oMLX managed update cleanup transaction', () {
+    late Directory root;
+    late Directory installation;
+    late File registry;
+    late ModelLibrary library;
+    late LlamaEngine cpp;
+    late _SimulatedOmlxUpdate omlx;
+    late EngineCatalog catalog;
+    late ManagedEngineRelease next;
+
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('gmd-omlx-update-clean-');
+      addTearDown(() => root.delete(recursive: true));
+      installation = Directory('${root.path}/omlx');
+      registry = File('${root.path}/engines.json');
+      await registry.writeAsString('{"schema":1,"linked":[]}');
+      library = ModelLibrary();
+      addTearDown(library.close);
+      cpp = LlamaEngine(
+        library: library,
+        installationDirectory: Directory('${root.path}/cpp'),
+      );
+      addTearDown(cpp.close);
+      omlx = _SimulatedOmlxUpdate(
+        installationDirectory: installation,
+        io: _SupersededRemovalIO(),
+        registry: registry,
+      );
+      addTearDown(omlx.close);
+      await _writeManagedOmlxFixture(installation, omlx.release);
+      // Deliberately do not refresh: API updates can run before the UI opens.
+      next = ManagedEngineRelease(
+        family: EngineFamily.omlx,
+        tag: 'v0.8.0',
+        url: Uri.parse(
+          'https://github.com/jundot/omlx/releases/download/v0.8.0/oMLX.dmg',
+        ),
+        sha256: 'b' * 64,
+        sizeBytes: 1,
+      );
+      catalog = EngineCatalog(
+        library: library,
+        officialEngine: cpp,
+        omlxEngine: omlx,
+        useRegistry: ModelUseRegistry(library),
+        registryFile: registry,
+        releaseClient: _OmlxUpdateClient(next),
+      );
+      addTearDown(() async {
+        await catalog.shutdown();
+        catalog.close();
+      });
+    });
+
+    test(
+      'deletes the old installation only after saving the new release',
+      () async {
+        await File('${installation.path}/0.7.0/.DS_Store')
+            .writeAsString('Finder');
+        final result = await catalog.updateManaged(EngineCatalog.omlxId);
+        expect(result?.updated, isTrue);
+        expect(omlx.cleanupAfterCommit, isTrue);
+        expect(await Directory('${installation.path}/0.7.0').exists(), isFalse);
+        expect(await Directory('${installation.path}/0.8.0').exists(), isTrue);
+      },
+    );
+
+    test(
+      'keeps the old installation after a failed new installation',
+      () async {
+        omlx.failInstall = true;
+        await expectLater(
+          catalog.updateManaged(EngineCatalog.omlxId),
+          throwsA(isA<OmlxException>()),
+        );
+        expect(await Directory('${installation.path}/0.7.0').exists(), isTrue);
+        expect(omlx.release.version, '0.7.0');
+        expect(omlx.cleanupAfterCommit, isFalse);
+      },
+    );
+
+    test('keeps the old installation if registry publication fails', () async {
+      omlx.failRegistryWrite = true;
+      await expectLater(
+        catalog.updateManaged(EngineCatalog.omlxId),
+        throwsA(isA<Exception>()),
+      );
+      expect(await Directory('${installation.path}/0.7.0').exists(), isTrue);
+      expect(omlx.release.version, '0.7.0');
+      expect(omlx.cleanupAfterCommit, isFalse);
+    });
+
+    test(
+      'reports cleanup failure without rolling back the installed release',
+      () async {
+        omlx.failCleanup = true;
+        await expectLater(
+          catalog.updateManaged(EngineCatalog.omlxId),
+          throwsA(
+            isA<OmlxException>().having(
+              (e) => e.message,
+              'message',
+              contains('新版本已安装'),
+            ),
+          ),
+        );
+        expect(await Directory('${installation.path}/0.7.0').exists(), isTrue);
+        expect(omlx.release.version, '0.8.0');
+        expect(omlx.state.status, OmlxInstallationStatus.installed);
+        expect(omlx.cleanupAfterCommit, isTrue);
+        final saved = jsonDecode(await registry.readAsString()) as Map;
+        expect(saved['managedReleases'][EngineCatalog.omlxId]['tag'], 'v0.8.0');
+      },
+    );
+  });
+}
+
+void _testSupersededRemoval() {
+  group('oMLX superseded installation cleanup', () {
+    late Directory installation;
+    late Directory oldVersion;
+    late Directory newVersion;
+    late File oldCli;
+    late File oldMarker;
+    late File newCli;
+    late File newMarker;
+    late String newReceiptBytes;
+    late File siblingFile;
+    late File externalFile;
+    late _SupersededRemovalIO io;
+    late OmlxEngine engine;
+    late OmlxRemovalPlan plan;
+
+    Future<void> confirmReplacement() async {
+      await engine.refreshInstallation();
+      expect(engine.state.status, OmlxInstallationStatus.installed);
+      expect(engine.state.receipt?.releaseLabel, '0.8.0');
+    }
+
+    Future<void> expectOtherFilesPreserved() async {
+      expect(await newCli.readAsString(), '0.8.0 fixture');
+      expect(await newMarker.readAsString(), newReceiptBytes);
+      expect(await siblingFile.readAsString(), 'other managed directory');
+      expect(await externalFile.readAsString(), 'external directory');
+    }
+
+    Future<void> expectOldFilesPreserved({
+      String cliContent = '0.7.0 fixture',
+    }) async {
+      expect(await oldCli.readAsString(), cliContent);
+      expect(await oldMarker.exists(), isTrue);
+      await expectOtherFilesPreserved();
+    }
+
+    Future<void> expectCleanupRejected({
+      Set<String> protectedPaths = const {},
+    }) => expectLater(
+      engine.removeSupersededInstallation(plan, protectedPaths: protectedPaths),
+      throwsA(isA<OmlxException>()),
+    );
+
+    Future<String> changeReceipt(File marker) async {
+      final envelope =
+          jsonDecode(await marker.readAsString()) as Map<String, Object?>;
+      final receipt = envelope['receipt'] as Map<String, Object?>;
+      receipt['build'] = 'changed after preparing removal';
+      final changed = jsonEncode(envelope);
+      await marker.writeAsString(changed);
+      return changed;
+    }
+
+    setUp(() async {
+      final temp = await Directory.systemTemp.createTemp(
+        'gmd-omlx-superseded-',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+      final root = await temp.resolveSymbolicLinks();
+      installation = Directory('$root/owned');
+      oldVersion = Directory('${installation.path}/0.7.0');
+      newVersion = Directory('${installation.path}/0.8.0');
+      final sibling = await Directory('${installation.path}/0.7.0-copy')
+          .create(recursive: true);
+      final external = await Directory('$root/external').create();
+      siblingFile = await File('${sibling.path}/keep.txt')
+          .writeAsString('other managed directory');
+      externalFile = await File('${external.path}/keep.txt')
+          .writeAsString('external directory');
+
+      io = _SupersededRemovalIO();
+      engine = OmlxEngine(installationDirectory: installation, io: io);
+      addTearDown(engine.close);
+      final oldRelease = engine.release;
+      final newRelease = ManagedEngineRelease(
+        family: EngineFamily.omlx,
+        tag: 'v0.8.0',
+        url: Uri.parse(
+          'https://github.com/jundot/omlx/releases/download/v0.8.0/oMLX.dmg',
+        ),
+        sha256: List.filled(64, 'b').join(),
+        sizeBytes: 1,
+      );
+
+      Future<(File, File)> writeInstallation(
+        Directory directory,
+        ManagedEngineRelease release,
+      ) async {
+        final cli = File('${directory.path}/oMLX.app/Contents/MacOS/omlx-cli');
+        await cli.parent.create(recursive: true);
+        await cli.writeAsString('${release.version} fixture');
+        final marker = await File('${directory.path}/installation.json')
+            .writeAsString(
+              jsonEncode({
+                'schema': 1,
+                'receipt': OmlxReceipt(
+                  releaseLabel: release.version,
+                  build: 'fixture-${release.version}',
+                  bundleManifestSha256: release.sha256,
+                  entries: 1,
+                  sizeBytes: await cli.length(),
+                  dmgSha256: release.sha256,
+                  runtimeIdentity: const OmlxRuntimeIdentity(
+                    python: '3.11.10',
+                    architecture: 'arm64',
+                  ),
+                ).toJson(),
+              }),
+            );
+        return (cli, marker);
+      }
+
+      (oldCli, oldMarker) = await writeInstallation(oldVersion, oldRelease);
+      await engine.refreshInstallation();
+      plan = await engine.prepareRemoval();
+      engine.selectRelease(newRelease);
+      (newCli, newMarker) = await writeInstallation(newVersion, newRelease);
+      newReceiptBytes = await newMarker.readAsString();
+    });
+
+    test(
+      'removes only the old installation once replacement is confirmed',
+      () async {
+        await confirmReplacement();
+        await engine.removeSupersededInstallation(
+          plan,
+          protectedPaths: {siblingFile.path, externalFile.path},
+        );
+
+        expect(await oldVersion.exists(), isFalse);
+        expect(engine.state.status, OmlxInstallationStatus.installed);
+        expect(engine.state.receipt?.releaseLabel, '0.8.0');
+        expect(io.lsofCalls, [
+          ['-n', '-P', '-F', 'p', '+D', oldVersion.path],
+        ]);
+        await expectOtherFilesPreserved();
+      },
+    );
+
+    test(
+      'keeps the old installation when the replacement is unconfirmed',
+      () async {
+        await expectCleanupRejected();
+        await expectOldFilesPreserved();
+      },
+    );
+
+    test('keeps the old installation when the confirmed replacement receipt changes', () async {
+      await confirmReplacement();
+      newReceiptBytes = await changeReceipt(newMarker);
+
+      await expectCleanupRejected();
+      await expectOldFilesPreserved();
+    });
+
+    test(
+      'keeps the old installation when the directory becomes a link',
+      () async {
+        final relocated = await oldVersion.rename('${oldVersion.path}-moved');
+        await Link(oldVersion.path).create(relocated.path);
+        await confirmReplacement();
+
+        await expectCleanupRejected();
+        expect(await Link(oldVersion.path).exists(), isTrue);
+        await expectOldFilesPreserved();
+      },
+    );
+
+    test('keeps the old installation when its executable changes', () async {
+      const changed = 'old executable changed after preparing removal';
+      await oldCli.writeAsString(changed);
+      await confirmReplacement();
+
+      await expectCleanupRejected();
+      await expectOldFilesPreserved(cliContent: changed);
+    });
+
+    test('keeps the old installation when its receipt changes', () async {
+      final changed = await changeReceipt(oldMarker);
+      await confirmReplacement();
+
+      await expectCleanupRejected();
+      expect(await oldMarker.readAsString(), changed);
+      await expectOldFilesPreserved();
+    });
+
+    test('keeps extra files added beside the old app and receipt', () async {
+      final extra = await File('${oldVersion.path}/keep.txt')
+          .writeAsString('added after preparing removal');
+      await confirmReplacement();
+
+      await expectCleanupRejected();
+      expect(await extra.readAsString(), 'added after preparing removal');
+      await expectOldFilesPreserved();
+    });
+
+    test('removes the old installation with Finder metadata', () async {
+      await File('${oldVersion.path}/.DS_Store').writeAsString('Finder');
+      await confirmReplacement();
+
+      await engine.removeSupersededInstallation(plan);
+
+      expect(await oldVersion.exists(), isFalse);
+      await expectOtherFilesPreserved();
+    });
+
+    for (final relation in ['ancestor', 'descendant']) {
+      test(
+        'keeps the old installation with a protected $relation path',
+        () async {
+          await confirmReplacement();
+          final protected = relation == 'ancestor'
+              ? installation.path
+              : oldCli.path;
+
+          await expectCleanupRejected(protectedPaths: {protected});
+          await expectOldFilesPreserved();
+        },
+      );
+    }
+
+    for (final (description, result) in [
+      ('reports an open file', ProcessResult(1, 0, 'p421\n', '')),
+      (
+        'cannot inspect the directory',
+        ProcessResult(1, 1, '', 'Permission denied'),
+      ),
+      ('returns success without a PID', ProcessResult(1, 0, '', '')),
+    ]) {
+      test('keeps the old installation when lsof $description', () async {
+        await confirmReplacement();
+        io.lsofResult = result;
+
+        await expectCleanupRejected();
+        expect(io.lsofCalls, [
+          ['-n', '-P', '-F', 'p', '+D', oldVersion.path],
+        ]);
+        await expectOldFilesPreserved();
+      });
+    }
+  });
+}
+
 void main() {
+  _testManagedUpdateCleanup();
+  _testSupersededRemoval();
   test('refresh discovers an installed oMLX without hashing or executing its package', () async {
     final root = await Directory.systemTemp.createTemp(
       'gmd-omlx-fast-refresh-',

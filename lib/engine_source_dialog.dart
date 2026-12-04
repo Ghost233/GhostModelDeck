@@ -8,8 +8,9 @@ import 'engine_source_build.dart';
 import 'jev_debug.dart';
 
 class EngineSourceDialog extends StatefulWidget {
-  const EngineSourceDialog({super.key, required this.catalog});
+  const EngineSourceDialog({super.key, required this.catalog, this.preset});
   final EngineCatalog catalog;
+  final EngineSourceBuildRequest? preset;
   @override
   State<EngineSourceDialog> createState() => _EngineSourceDialogState();
 }
@@ -28,6 +29,18 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
   bool _supportsSystemone = true;
 
   bool get _busy => _checking;
+
+  @override
+  void initState() {
+    super.initState();
+    final preset = widget.preset;
+    if (preset == null) return;
+    _name.text = preset.name;
+    _source.text = preset.source;
+    _ref.text = preset.ref ?? '';
+    _cmake.text = preset.cmakePath ?? '';
+    _supportsSystemone = preset.supportsSystemone;
+  }
 
   @override
   void dispose() {

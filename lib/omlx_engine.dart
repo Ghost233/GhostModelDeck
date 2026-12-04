@@ -1295,21 +1295,41 @@ class OmlxEngine
       );
     }
   });
-  Future<void> _ownedRemovalRange(OmlxReceipt expected) async {
+  Future<void> _ownedRemovalRange(
+    OmlxReceipt expected, {
+    Directory? versionDirectory,
+  }) async {
+    final directory = versionDirectory ?? _versionDirectory;
+    final ownedBundle = Directory('${directory.path}/oMLX.app');
+    final marker = File('${directory.path}/installation.json');
+    final finderMetadata = File('${directory.path}/.DS_Store');
     try {
-      if (await _versionDirectory.resolveSymbolicLinks() !=
-          _versionDirectory.path) {
+      if (await directory.parent.resolveSymbolicLinks() !=
+              await installationDirectory.resolveSymbolicLinks() ||
+          await directory.resolveSymbolicLinks() != directory.path) {
         throw const OmlxException('oMLX 受管目录身份发生变化');
       }
-      final entries = await _versionDirectory.list(followLinks: false).toList();
-      if (entries.length != 2 ||
-          entries.any((e) => e.path != bundle.path && e.path != _marker.path) ||
-          await FileSystemEntity.type(_marker.path, followLinks: false) !=
+      final entries = await directory.list(followLinks: false).toList();
+      if ((entries.length != 2 && entries.length != 3) ||
+          entries.any(
+            (e) =>
+                e.path != ownedBundle.path &&
+                e.path != marker.path &&
+                e.path != finderMetadata.path,
+          ) ||
+          (entries.length == 3 &&
+              (await FileSystemEntity.type(
+                        finderMetadata.path,
+                        followLinks: false,
+                      ) !=
+                      FileSystemEntityType.file ||
+                  await finderMetadata.length() > 65536)) ||
+          await FileSystemEntity.type(marker.path, followLinks: false) !=
               FileSystemEntityType.file ||
-          await _marker.length() > 65536) {
+          await marker.length() > 65536) {
         throw const OmlxException('oMLX 删除范围含未拥有文件或收据链接');
       }
-      final value = jsonDecode(await _marker.readAsString());
+      final value = jsonDecode(await marker.readAsString());
       if (value is! Map ||
           value.length != 2 ||
           value['schema'] != 1 ||
@@ -1384,6 +1404,70 @@ class OmlxEngine
     }
     await _versionDirectory.delete(recursive: true);
     _set(const OmlxState(status: OmlxInstallationStatus.notInstalled));
+  });
+
+  /// Removes a previously planned managed version only after a different
+  /// version has been installed and its release selection has been committed.
+  Future<void> removeSupersededInstallation(
+    OmlxRemovalPlan plan, {
+    Set<String> protectedPaths = const {},
+  }) => _serial((epoch) async {
+    assertRemovable();
+    final oldBundle = Directory(plan.bundlePath);
+    final oldDirectory = oldBundle.parent;
+    if (!identical(plan._owner, this) ||
+        oldBundle.path != '${oldDirectory.path}/oMLX.app' ||
+        oldDirectory.path == _versionDirectory.path ||
+        _state.status != OmlxInstallationStatus.installed ||
+        _state.receipt == null ||
+        _state.residualDirectory != null ||
+        _state.ownedDevice != null) {
+      throw const OmlxException('oMLX 新旧安装状态无法确认，保留旧版本');
+    }
+    await _ownedRemovalRange(_state.receipt!);
+    await _ownedRemovalRange(plan.receipt, versionDirectory: oldDirectory);
+    if ((await _inventory(oldBundle)).digest != plan._snapshot) {
+      throw const OmlxException('oMLX 旧安装已变化，保留旧版本');
+    }
+    for (final path in protectedPaths) {
+      var canonical = path;
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        try {
+          canonical = await Directory(path).resolveSymbolicLinks();
+        } catch (_) {
+          throw const OmlxException('oMLX 关联目录无法核验，保留旧版本');
+        }
+      }
+      if (canonical == oldDirectory.path ||
+          canonical.startsWith('${oldDirectory.path}/') ||
+          canonical == '/' ||
+          oldDirectory.path.startsWith(
+            '${canonical.replaceFirst(RegExp(r'/$'), '')}/',
+          )) {
+        throw const OmlxException('oMLX 旧版本仍被关联，保留旧版本');
+      }
+    }
+    final openFiles = await io.run('/usr/sbin/lsof', [
+      '-n',
+      '-P',
+      '-F',
+      'p',
+      '+D',
+      oldDirectory.path,
+    ], timeout: const Duration(seconds: 60));
+    if (openFiles.exitCode != 1 ||
+        openFiles.stdout.toString().trim().isNotEmpty ||
+        openFiles.stderr.toString().trim().isNotEmpty) {
+      throw const OmlxException('oMLX 旧版本仍被使用或无法确认，保留旧版本');
+    }
+    _check(epoch);
+    assertRemovable();
+    await _ownedRemovalRange(plan.receipt, versionDirectory: oldDirectory);
+    if ((await _inventory(oldBundle)).digest != plan._snapshot) {
+      throw const OmlxException('oMLX 旧安装已变化，保留旧版本');
+    }
+    await oldDirectory.delete(recursive: true);
   });
   Future<void> _retryResidualCleanup() async {
     final originallyInspected = Set<String>.of(_inspectionResiduals);

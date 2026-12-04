@@ -2,6 +2,13 @@ import 'engine_catalog.dart';
 import 'engine_runtime.dart';
 
 String engineDisplayName(EngineRegistration entry) {
+  if (entry.sourcePreset != null) return entry.name;
+  if (entry.isOfficialLlamaMainline) {
+    final officialName = EngineCatalog.officialSourceRequest.name;
+    return [officialName, 'llama.cpp 官方主线'].contains(entry.name.trim())
+        ? officialName
+        : '$officialName · ${entry.name}';
+  }
   final family = switch (entry.family) {
     EngineFamily.llamaCpp => 'llama.cpp',
     EngineFamily.omlx => 'oMLX',
@@ -12,7 +19,8 @@ String engineDisplayName(EngineRegistration entry) {
 }
 
 String engineSourceLabel(EngineRegistration entry) {
-  final source = entry.sourceBuild?['source'] as String?;
+  final source =
+      entry.sourcePreset?.source ?? entry.sourceBuild?['source'] as String?;
   if (source != null) return repositoryDisplayLabel(source);
   if (entry.source == EngineSource.linked) return entry.path ?? '来源未知';
   if (entry.release != null) {
