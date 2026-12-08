@@ -58,9 +58,9 @@ class EngineParameterRecognition {
   bool get supportsSplashActivations =>
       family == EngineFamily.splash && _observedNames.contains('--activations');
 
-  bool get supportsSplashQ4hActivations =>
+  bool supportsSplashActivationChoice(String choice) =>
       supportsSplashActivations &&
-      parameters['--activations']!.explicitChoices.contains('q4h');
+      parameters['--activations']!.explicitChoices.contains(choice);
 
   bool get supportsSplashQ4hState =>
       family == EngineFamily.splash &&

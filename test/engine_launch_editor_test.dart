@@ -10,6 +10,128 @@ import 'package:ghost_model_deck/engine_runtime.dart';
 
 void main() {
   testWidgets(
+    'Splash activation choices follow each engine and retain unsupported INT8',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      for (final supported in [true, false]) {
+        final rules = EngineParameterRecognition.fromHelp(
+          '$splashCurrentHelp\n  --activations '
+          '${supported ? "{auto,bf16,int8,q4h}" : "{auto,bf16,q4h}"}'
+          '  Activation precision\n',
+          family: EngineFamily.splash,
+          version: supported ? 'new engine' : 'older engine',
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => EngineLaunchEditor(
+                    title: 'Splash 启动参数',
+                    initialConfiguration: EngineLaunchConfiguration(
+                      family: EngineFamily.splash,
+                      formValues: {'--activations': 'int8'},
+                    ),
+                    recognition: rules,
+                    onSave: (_) async {},
+                  ),
+                ),
+                child: const Text('编辑激活精度'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('编辑激活精度'));
+        await tester.pumpAndSettle();
+        await selectParameterGroup(tester, '计算与 ANE');
+        final choice = tester.widget<DropdownButton<String>>(
+          find.byKey(const Key('parameter-choice:--activations')),
+        );
+        expect(choice.value, 'int8');
+        final entry = choice.items!.singleWhere((item) => item.value == 'int8');
+        expect(entry.enabled, supported);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.widgetWithText(TextButton, '取消'));
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
+  testWidgets(
+    'Splash strict thinking renders its CLI label and preserves a disabled saved value',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var config = EngineLaunchConfiguration(family: EngineFamily.splash);
+      var rules = EngineParameterRecognition.fromHelp(
+        '$splashCurrentHelp\n  --strict-thinking     keep thinking open\n',
+        family: EngineFamily.splash,
+        version: 'Splash 1.7.8',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => EngineLaunchEditor(
+                  title: 'Splash 启动参数',
+                  initialConfiguration: config,
+                  recognition: rules,
+                  onSave: (value) async => config = value,
+                ),
+              ),
+              child: const Text('编辑启动参数'),
+            ),
+          ),
+        ),
+      );
+      Future<void> openThinking() async {
+        await tester.tap(find.text('编辑启动参数'));
+        await tester.pumpAndSettle();
+        await selectParameterGroup(tester, '服务思考默认值');
+      }
+
+      final choice = find.byKey(
+        const Key('parameter-choice:--strict-thinking'),
+      );
+      await openThinking();
+      expect(find.text('严格思考'), findsOneWidget);
+      expect(find.text('--strict-thinking'), findsOneWidget);
+      expect(tester.widget<DropdownButton<String>>(choice).value, 'inherit');
+      await tester.ensureVisible(choice);
+      await tester.tap(choice);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开启').last);
+      await tester.pumpAndSettle();
+      final save = find.widgetWithText(FilledButton, '保存');
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(config.formValues['--strict-thinking'], 'true');
+
+      rules = EngineParameterRecognition.fromHelp(
+        splashCurrentHelp,
+        family: EngineFamily.splash,
+        version: 'older Splash',
+      );
+      await openThinking();
+      final disabled = tester.widget<DropdownButton<String>>(choice);
+      expect(disabled.value, 'true');
+      expect(disabled.onChanged, isNull);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(config.formValues['--strict-thinking'], 'true');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'A editor path middle edits and consecutive paste preserve cursor, cancel and save',
     (tester) async {
       tester.view.physicalSize = const Size(1200, 900);

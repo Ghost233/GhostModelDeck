@@ -15,8 +15,118 @@ const _help =
     '$splash16Help\n  --activations {auto,bf16}  Activation precision\n';
 const _q4hHelp =
     '$splash16Help\n  --activations {auto,bf16,q4h}  Activation precision\n';
+const _currentHelp =
+    '$_help\n'
+    '  --strict-thinking     continue while thinking is open\n'
+    '  --cache-history-spacing TOKENS\n'
+    '                        SSD history spacing\n'
+    '  --loop-adapter FOLDER  loop adapter\n'
+    '  --sampling-default NAME=VALUE\n'
+    '                        default sampling value (repeatable)\n'
+    '  --max-concurrent-requests REQUESTS\n'
+    '                        simultaneous requests\n'
+    '  --shutdown-timeout DURATION\n'
+    '                        seconds before stopping\n'
+    '  --recalibrate-ane      calibrate again\n'
+    '  --activations {auto,bf16,int8,q4h}\n';
 
 void main() {
+  test('Splash start refreshes help for new service controls and retains saved values on older engines', () async {
+    final fixture = await SplashRuntimeFixture.create(helpOutput: _currentHelp);
+    addTearDown(fixture.close);
+    final engine = fixture.engine();
+    addTearDown(engine.close);
+    addTearDown(engine.shutdown);
+    final configuration = EngineLaunchConfiguration(
+      family: EngineFamily.splash,
+      formValues: {
+        '--strict-thinking': 'true',
+        '--cache-history-spacing': '16K',
+        '--loop-adapter': '/model library/loop adapter',
+        '--sampling-default': '["temperature=0.6","top_k=20"]',
+        '--max-concurrent-requests': '2',
+        '--shutdown-timeout': 'off',
+        '--recalibrate-ane': 'true',
+        '--activations': 'int8',
+      },
+      argumentText: '--cache-history-spacing=8K --max-context 1024K',
+      drafter: const DrafterConfiguration(enabled: false),
+    );
+    final restored = EngineLaunchConfiguration.fromJson(configuration.toJson());
+    for (final (help, supported) in [(_currentHelp, true), (_help, false)]) {
+      fixture.io.helpOutput = help;
+      final run = await engine.startWithConfiguration(
+        fixture.asset.id,
+        restored,
+      );
+      final argv = fixture.io.launchArguments.last;
+      expect(argv, containsAllInOrder(['--max-context', '1024K']));
+      for (final name in restored.formValues.keys) {
+        expect(
+          argv.any((argument) => argument.split('=').first == name),
+          supported,
+          reason: name,
+        );
+      }
+      if (supported) {
+        expect(argv, contains('--cache-history-spacing=8K'));
+        expect(argv, isNot(contains('16K')));
+        for (final pair in [
+          ['--loop-adapter', '/model library/loop adapter'],
+          [
+            '--sampling-default',
+            'temperature=0.6',
+            '--sampling-default',
+            'top_k=20',
+          ],
+          ['--max-concurrent-requests', '2'],
+          ['--shutdown-timeout', 'off'],
+          ['--activations', 'int8'],
+        ]) {
+          final first = argv.indexOf(pair.first);
+          expect(first, isNonNegative);
+          expect(argv.skip(first).take(pair.length), pair);
+        }
+      } else {
+        expect(
+          engine.actualCommandFor(run.id)!.notices,
+          contains(contains('--strict-thinking')),
+        );
+      }
+      expect(restored.toJson(), configuration.toJson());
+      await engine.stop(run.id);
+    }
+  });
+
+  test('strict thinking is opt-in and a legacy sampling value stays a single argument', () {
+    final rules = EngineParameterRecognition.fromHelp(
+      _currentHelp,
+      version: 'current Splash',
+      family: EngineFamily.splash,
+    );
+    for (final value in [null, 'false', 'true']) {
+      final config = EngineLaunchConfiguration(
+        family: EngineFamily.splash,
+        formValues: {
+          '--sampling-default': 'temperature=0.7',
+          '--strict-thinking': ?value,
+        },
+      );
+      final argv = config
+          .command(
+            executable: '/python',
+            modelPath: '/model',
+            recognition: rules,
+          )
+          .arguments;
+      expect(argv.contains('--strict-thinking'), value == 'true');
+      expect(
+        argv,
+        containsAllInOrder(['--sampling-default', 'temperature=0.7']),
+      );
+    }
+  });
+
   test(
     'a restored Splash launch reads help before applying saved 1.7 options',
     () async {

@@ -195,12 +195,10 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
               DropdownMenuItem(
                 value: row.$1,
                 enabled:
-                    !const {
-                      '--activations',
-                      '--state-format',
-                    }.contains(d.name) ||
-                    row.$1 != 'q4h' ||
-                    d.choices.contains('q4h'),
+                    !(d.name == '--activations' &&
+                            const {'int8', 'q4h'}.contains(row.$1) ||
+                        d.name == '--state-format' && row.$1 == 'q4h') ||
+                    d.choices.contains(row.$1),
                 child: Text(
                   row.$2,
                   softWrap: true,
@@ -400,10 +398,16 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
 
   Widget _quantity() {
     final duration = d.kind == ParameterKind.duration;
-    final context = d.name == '--max-context';
-    final units = duration
+    final tokens = const {
+      '--max-context',
+      '--cache-history-spacing',
+    }.contains(d.name);
+    final secondsOnly = d.name == '--shutdown-timeout';
+    final units = secondsOnly
+        ? ['', 's']
+        : duration
         ? ['s', 'm', 'h']
-        : context
+        : tokens
         ? ['', 'K', 'M']
         : ['', 'K', 'KB', 'KiB', 'M', 'MB', 'MiB', 'G', 'GB', 'GiB'];
     final unit = units.firstWhere(
@@ -418,6 +422,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
         ('auto', '自动'),
       if ([
         '--idle-release',
+        '--shutdown-timeout',
         '--max-cache-disk',
         '--max-cache-disk-writes',
         '--expert-memory',
@@ -453,7 +458,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                     focusNode: _focus,
                     enabled: !widget.disabled,
                     keyboardType: TextInputType.numberWithOptions(
-                      decimal: !context,
+                      decimal: !tokens,
                     ),
                     decoration: const InputDecoration(hintText: '数值'),
                     onChanged: (_) => _quantityChanged(),
@@ -465,7 +470,16 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                   child: _choice(
                     [
                       for (final u in units)
-                        (u, u.isEmpty ? (context ? 'token' : '字节') : u),
+                        (
+                          u,
+                          u.isEmpty
+                              ? (tokens
+                                    ? 'token'
+                                    : secondsOnly
+                                    ? '秒'
+                                    : '字节')
+                              : u,
+                        ),
                     ],
                     unit,
                     (v) {
@@ -517,7 +531,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                   'off' => '关闭',
                   'auto' => '自动',
                   'none' => '关闭 / 无',
-                  'q4h' when d.name == '--activations' => 'Q4H（4 位注意力 Q，实验性）',
+                  'q4h' when d.name == '--activations' => 'Q4H（实验性）',
                   'q4h' when d.name == '--state-format' => 'Q4H（4 位循环状态）',
                   _ => choice,
                 },

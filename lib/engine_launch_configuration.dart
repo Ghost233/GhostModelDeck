@@ -352,8 +352,10 @@ class EngineLaunchConfiguration {
             : null;
       }
       if (name != '--activations') return null;
-      if (value == 'q4h' && !rules.supportsSplashQ4hActivations) {
-        return '当前 Splash 引擎帮助未确认支持 --activations q4h。已保留原设置，本次启动省略该值。';
+      if (value != null &&
+          const {'int8', 'q4h'}.contains(value) &&
+          !rules.supportsSplashActivationChoice(value)) {
+        return '当前 Splash 引擎帮助未确认支持 --activations $value。已保留原设置，本次启动省略该值。';
       }
       return rules.supportsSplashActivations
           ? null
@@ -696,8 +698,8 @@ class EngineLaunchConfiguration {
                     'M' => 1000000,
                     _ => 1,
                   };
-        if (tokens <= 0 || tokens > 1010000) {
-          return '$name 通常需要 auto 或不超过 1010000 的正整数 token 数，可用 K（1024）或 M（1000000）；仍保留并交由引擎判断。';
+        if (tokens <= 0) {
+          return '$name 通常需要 auto 或正整数 token 数，可用 K（1024）或 M（1000000）；仍保留并交由引擎判断。';
         }
       } else if (const {
         '--max-memory',
@@ -731,7 +733,7 @@ class EngineLaunchConfiguration {
           !['int8', 'bf16', 'q4h', 'q4_0', 'q4_0_unrotated'].contains(value)) {
         return '$name 不属于当前内置格式，仍保留并交由引擎判断。';
       } else if (name == '--activations' &&
-          !const ['auto', 'bf16', 'q4h'].contains(value)) {
+          !const ['auto', 'bf16', 'int8', 'q4h'].contains(value)) {
         return '$name 的可选值以引擎帮助为准，仍保留并交由引擎判断。';
       } else if (name == '--queue-size' &&
           (!RegExp(r'^[+]?\d+$').hasMatch(value.trim()) ||

@@ -67,6 +67,10 @@ class EngineParameterDefinition {
       return [name, ...entries];
     }
     if (kind == ParameterKind.list) {
+      // Older GMD versions exposed this Splash option as a single text value.
+      if (name == '--sampling-default' && !value.startsWith('[')) {
+        return [name, value];
+      }
       final entries = jsonDecode(value);
       if (entries is! List || entries.any((v) => v is! String)) {
         throw FormatException('$label 需要是字符串列表');
@@ -110,8 +114,15 @@ class EngineParameterDefinitions {
 
   static const splashModernOptions = {
     '--cached-states',
+    '--cache-history-spacing',
+    '--sampling-default',
     '--reasoning-effort',
+    '--strict-thinking',
     '--chat-template-file',
+    '--shutdown-timeout',
+    '--max-concurrent-requests',
+    '--recalibrate-ane',
+    '--loop-adapter',
   };
 
   static const splash = <EngineParameterDefinition>[
@@ -121,7 +132,7 @@ class EngineParameterDefinitions {
       'resources',
       ParameterKind.quantity,
       initial: 'auto',
-      help: 'auto 或正整数，可选 K（1024 token）或 M（1000000 token），最多 1010000，实际受模型限制。支持 YaRN 的模型超过原生窗口会启用静态缩放，影响所有长度的回答；仅在需要时增大。',
+      help: 'auto 或正整数，可选 K（1024 token）或 M（1000000 token）。上限由引擎版本和模型决定。支持 YaRN 的模型超过原生窗口会启用静态缩放，影响所有长度的回答；仅在需要时增大。',
     ),
     EngineParameterDefinition(
       '--max-memory',
@@ -248,6 +259,14 @@ class EngineParameterDefinitions {
       initial: 'false',
     ),
     EngineParameterDefinition(
+      '--cache-history-spacing',
+      'SSD 历史缓存间隔',
+      'cache',
+      ParameterKind.quantity,
+      initial: '8K',
+      help: '默认 8K，最小 4K。间隔越小，编辑或重新生成较早的轮次时重算越少，SSD 写入越多。需要启用 SSD 缓存。',
+    ),
+    EngineParameterDefinition(
       '--cache-dir',
       '持久缓存目录',
       'managed',
@@ -286,6 +305,23 @@ class EngineParameterDefinitions {
       help: '留空不设服务时限；指定正时长后，从排队开始计时，超时返回 504。支持秒或 s、m、h。',
     ),
     EngineParameterDefinition(
+      '--shutdown-timeout',
+      '停止服务等待时长',
+      'limits',
+      ParameterKind.duration,
+      initial: '5s',
+      advanced: true,
+      help: '停止服务时等待运行中的请求结束，默认 5 秒、最多 15 秒。关闭时立即结束；新请求和排队请求返回 503。',
+    ),
+    EngineParameterDefinition(
+      '--max-concurrent-requests',
+      '推理并发槽位',
+      'limits',
+      ParameterKind.integer,
+      initial: '4',
+      help: '同时执行推理的请求数，可设 1–8，默认 4。增加槽位会占用更多内存，单个请求可能变慢。',
+    ),
+    EngineParameterDefinition(
       '--decode-share',
       '解码调度份额',
       'limits',
@@ -299,6 +335,14 @@ class EngineParameterDefinitions {
       'compute',
       ParameterKind.flag,
       initial: 'false',
+    ),
+    EngineParameterDefinition(
+      '--recalibrate-ane',
+      '重新校准 Neural Engine',
+      'compute',
+      ParameterKind.flag,
+      advanced: true,
+      help: '启动时重新测量长提示词的 Neural Engine 分担比例。需要启用 Neural Engine。',
     ),
     EngineParameterDefinition(
       '--ane-ffn-share',
@@ -407,6 +451,14 @@ class EngineParameterDefinitions {
       help: 'Splash 1.7 起，auto 根据启动时实测的成本选择每轮验证行数。all 验证所有候选；相同条件下需复现 greedy 或固定 seed 输出时使用。',
     ),
     EngineParameterDefinition(
+      '--loop-adapter',
+      'Qwen4 循环适配器',
+      'compute',
+      ParameterKind.directory,
+      advanced: true,
+      help: '用于 Qwen4-35B-A3B。选择包含 loop_adapter_mlx.json 和 loop_adapter_mlx.safetensors 的目录，或输入 OWNER/REPO:FOLDER 由 Splash 在启动时下载。',
+    ),
+    EngineParameterDefinition(
       '--compact-draft-head',
       'compact draft head',
       'draft',
@@ -510,6 +562,20 @@ class EngineParameterDefinitions {
       'thinking',
       ParameterKind.text,
       help: '原生要求分词后为 1–64 token。',
+    ),
+    EngineParameterDefinition(
+      '--strict-thinking',
+      '严格思考',
+      'thinking',
+      ParameterKind.flag,
+      help: '阻止停止 token 在思考尚未闭合时提前结束输出。建议配合输出上限或思考预算。开启时传入参数；继承或关闭时沿用 Splash 的环境配置，未配置则默认关闭。',
+    ),
+    EngineParameterDefinition(
+      '--sampling-default',
+      '服务启动采样默认值',
+      'samplingDefaults',
+      ParameterKind.list,
+      help: '按名称=数值逐项添加，如 temperature=0.6。仅供未指定该项的请求使用。支持 temperature、top_p、top_k、presence_penalty、frequency_penalty、repetition_penalty、min_p。',
     ),
     EngineParameterDefinition(
       '--encoder-submit-batch-size',
@@ -1025,16 +1091,20 @@ class EngineParameterDefinitions {
       );
     }
     final activations = result['--activations'];
-    if (activations != null &&
-        recognition?.supportsSplashQ4hActivations == true) {
+    if (activations != null) {
       result[activations.name] = EngineParameterDefinition(
         activations.name,
         activations.label,
         activations.group,
         activations.kind,
-        choices: [...activations.choices, 'q4h'],
+        choices: [
+          ...activations.choices,
+          for (final choice in ['int8', 'q4h'])
+            if (recognition?.supportsSplashActivationChoice(choice) == true)
+              choice,
+        ],
         initial: activations.initial,
-        help: '${activations.help} Q4H 仅量化注意力查询向量（Q）。',
+        help: '${activations.help} 其他精度的适用范围以当前引擎帮助为准。',
       );
     }
     final state = result['--state-format'];

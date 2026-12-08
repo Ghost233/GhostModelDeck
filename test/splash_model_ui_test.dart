@@ -378,7 +378,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(activation);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Q4H（4 位注意力 Q，实验性）').last);
+      await tester.tap(find.text('Q4H（实验性）').last);
       await tester.pumpAndSettle();
       await tester.runAsync(
         () => tester.tap(find.widgetWithText(FilledButton, '保存')),
