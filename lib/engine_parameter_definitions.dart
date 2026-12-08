@@ -97,6 +97,8 @@ class EngineParameterDefinition {
 /// Labels and types for managed desktop engines. Extra observed help is included
 /// as parameter items, so a known option never requires typing its CLI spelling.
 class EngineParameterDefinitions {
+  static const retiredSplashQuantizedFfn = '--experimental-quantized-ffn';
+
   static const groupLabels = {
     'resources': '上下文与内存',
     'compute': '计算与设备',
@@ -360,15 +362,6 @@ class EngineParameterDefinitions {
       ParameterKind.integer,
       initial: '512',
       help: '512–8192；需要固定 FFN 分担比例，实际最大值仍取决于原生编译的预填充预算。',
-    ),
-    EngineParameterDefinition(
-      '--experimental-quantized-ffn',
-      '实验性量化 FFN（不保留全量 FP16 缓存）',
-      'compute',
-      ParameterKind.toggle,
-      choices: ['on', 'off'],
-      initial: 'off',
-      help: '默认关闭，重启后生效。仅普通生成的 Qwen3.5-4B 支持，可使用 Standard DFlash 或不使用草稿。27B、MoE、Kev、D3、ModernBERT 不支持，具体兼容性由 Splash 报错。',
     ),
     EngineParameterDefinition(
       '--ane-power-recovery',
@@ -1125,6 +1118,8 @@ class EngineParameterDefinitions {
         if (!name.startsWith('--') ||
             result.containsKey(name) ||
             _actions.contains(name) ||
+            family == EngineFamily.splash &&
+                name == retiredSplashQuantizedFfn ||
             name == '--ple-memory' && splashModel?.hasSplashPleTable == false ||
             _modelSources.contains(name) ||
             entry.value.description.contains('argument has been removed') ||

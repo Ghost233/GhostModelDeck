@@ -461,7 +461,7 @@ def select_vision(files):
           );
           expect(
             fixture.io.launchArguments.last,
-            containsAllInOrder(['--experimental-quantized-ffn', 'on']),
+            isNot(contains('--experimental-quantized-ffn')),
           );
         } finally {
           await engine.shutdown();
@@ -510,10 +510,6 @@ def select_vision(files):
     );
     expect((await _call(fixture))['language_only'], isTrue);
     expect((await _call(fixture))['draft'], isNull);
-    fixture.io.startupFeatures = {
-      'experimental_quantized_ffn': true,
-      'ffn_cache_bytes': 0,
-    };
     for (var index = 0; index < 2; index++) {
       final run = await engine.startWithConfiguration(
         fixture.asset.id,
@@ -524,14 +520,7 @@ def select_vision(files):
       final arguments = fixture.io.launchArguments.last;
       expect(arguments, isNot(contains('--tokenizer')));
       expect(arguments, containsAllInOrder(['--model', binding.nativeModel]));
-      expect(
-        arguments,
-        containsAllInOrder(['--experimental-quantized-ffn', 'on']),
-      );
-      expect(engine.actualQuantizedFfnFor('public'), (
-        enabled: true,
-        cacheBytes: 0,
-      ));
+      expect(arguments, isNot(contains('--experimental-quantized-ffn')));
       await engine.stop(run.id);
     }
     expect(await manifest.readAsBytes(), originalManifest);

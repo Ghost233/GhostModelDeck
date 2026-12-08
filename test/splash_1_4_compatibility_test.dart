@@ -46,12 +46,11 @@ void main() {
       expect(command.arguments, isNot(contains('/wrong/form')));
       expect(
         command.arguments,
-        containsAllInOrder([
-          '--experimental-quantized-ffn',
-          'on',
-          '--chat-template',
-          '/selected/tiel.jinja',
-        ]),
+        isNot(contains('--experimental-quantized-ffn')),
+      );
+      expect(
+        command.arguments,
+        containsAllInOrder(['--chat-template', '/selected/tiel.jinja']),
       );
       expect(command.arguments, containsAllInOrder(['--max-context', '8192']));
       expect(command.notices.join(), contains('模型目录'));

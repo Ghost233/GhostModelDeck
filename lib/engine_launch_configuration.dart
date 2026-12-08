@@ -312,10 +312,15 @@ class EngineLaunchConfiguration {
           !name.startsWith('--')) {
         return canonical;
       }
-      final matches = {...rules.parameters.keys, ...managed.keys}
-          .where((option) => option.startsWith(name))
-          .map(rules.canonicalName)
-          .toSet();
+      final matches =
+          {
+                ...rules.parameters.keys,
+                ...managed.keys,
+                EngineParameterDefinitions.retiredSplashQuantizedFfn,
+              }
+              .where((option) => option.startsWith(name))
+              .map(rules.canonicalName)
+              .toSet();
       return matches.length == 1 ? matches.single : canonical;
     }
 
@@ -336,10 +341,6 @@ class EngineLaunchConfiguration {
     if (heldModelTokenizer) {
       notices.add('分词器来自 Splash 锁定的模型目录；不传递独立 --tokenizer。');
     }
-    final unsupportedQuantizedFfn =
-        validateSupport &&
-        family == EngineFamily.splash &&
-        !rules.recognizes('--experimental-quantized-ffn');
     String? formatOmission(String name, String? value) {
       if (!validateSupport || family != EngineFamily.splash) return null;
       if (EngineParameterDefinitions.splashModernOptions.contains(name) &&
@@ -360,16 +361,6 @@ class EngineLaunchConfiguration {
       return rules.supportsSplashActivations
           ? null
           : '当前 Splash 引擎帮助未确认支持 --activations。已保留原设置，本次启动使用引擎默认激活精度。';
-    }
-
-    String? unsupportedQuantizedFfnTextValue;
-    void checkQuantizedFfn(String? value) {
-      if (value != 'off') {
-        throw const FormatException(
-          '当前 Splash 引擎帮助未确认支持 --experimental-quantized-ffn；请更新引擎或关闭实验性量化 FFN。',
-        );
-      }
-      notices.add('当前 Splash 引擎不支持实验性量化 FFN；关闭值已保留，不传递此参数。');
     }
 
     if (drafter?.enabled == true && ngram.isNotEmpty) {
@@ -413,15 +404,15 @@ class EngineLaunchConfiguration {
         }
         continue;
       }
-      if (unsupportedQuantizedFfn &&
-          controlled == '--experimental-quantized-ffn') {
-        final separator = argument.indexOf('=');
-        unsupportedQuantizedFfnTextValue = separator >= 0
-            ? argument.substring(separator + 1)
-            : index + 1 < tokens.length && _isValue(tokens[index + 1])
-            ? tokens[++index].value
-            : null;
-        overridden.add('--experimental-quantized-ffn');
+      if (family == EngineFamily.splash &&
+          controlled == EngineParameterDefinitions.retiredSplashQuantizedFfn) {
+        notices.add('$name 已移除；原配置保留，本次启动不传递此参数。');
+        overridden.add(controlled);
+        if (!argument.contains('=') &&
+            index + 1 < tokens.length &&
+            _isValue(tokens[index + 1])) {
+          index++;
+        }
         continue;
       }
       if (family == EngineFamily.llamaCpp &&
@@ -541,16 +532,17 @@ class EngineLaunchConfiguration {
       final notice = _valueNotice(canonical, value, family);
       if (notice != null) notices.add(notice);
     }
-    if (unsupportedQuantizedFfn &&
-        overridden.contains('--experimental-quantized-ffn')) {
-      checkQuantizedFfn(unsupportedQuantizedFfnTextValue);
-    }
     for (final entry in formValues.entries) {
       if (rules.isRetiredSplashMemoryOption(entry.key)) {
         notices.add('${entry.key} 已由 Splash 统一内存规划替代；原配置保留，不传递此参数。');
         continue;
       }
       if (overridden.contains(entry.key) || entry.value.isEmpty) continue;
+      if (family == EngineFamily.splash &&
+          entry.key == EngineParameterDefinitions.retiredSplashQuantizedFfn) {
+        notices.add('${entry.key} 已移除；原配置保留，本次启动不传递此参数。');
+        continue;
+      }
       if (family == EngineFamily.splash &&
           entry.key == '--activations' &&
           entry.value == 'auto') {
@@ -559,11 +551,6 @@ class EngineLaunchConfiguration {
       final notice = formatOmission(entry.key, entry.value);
       if (notice != null) {
         notices.add(notice);
-        continue;
-      }
-      if (unsupportedQuantizedFfn &&
-          entry.key == '--experimental-quantized-ffn') {
-        checkQuantizedFfn(entry.value);
         continue;
       }
       if (rules.hasObservedHelp && !rules.recognizes(entry.key)) {
@@ -622,8 +609,9 @@ class EngineLaunchConfiguration {
         for (final name in labels.keys)
           if (!overridden.contains(name) &&
               !rules.isRetiredSplashMemoryOption(name) &&
-              !(unsupportedQuantizedFfn &&
-                  name == '--experimental-quantized-ffn') &&
+              !(family == EngineFamily.splash &&
+                  name ==
+                      EngineParameterDefinitions.retiredSplashQuantizedFfn) &&
               !(family == EngineFamily.splash &&
                   name == '--activations' &&
                   formValues[name] == 'auto') &&
