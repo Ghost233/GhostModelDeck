@@ -37,6 +37,18 @@ FLUTTER_MACOS_ARM64_ONLY=true /Users/ghost233/flutter/bin/flutter build macos --
 
 发布包入口强制同一开关，并拒绝包含其他架构的应用和 Flutter 运行时。Git 源码引擎构建使用 `CMAKE_OSX_ARCHITECTURES=arm64`。这条平台规则是长期交付要求，不只是当前阶段的验收裁剪。
 
+在 DSH 沙箱中，如果 Xcode 的 SwiftPM 清单子沙箱因权限被拒绝，可从 GhostModelDeck 根目录通过 Home Repo 的共用入口执行原命令。将下方 `/path/to/HomeRepo` 替换为本机 Home Repo 路径，Flutter 路径沿用原构建所选的 SDK。兼容入口仅在检测到子沙箱被拒绝时，为当前命令提供临时的 `xcrun` 和 `xcodebuild`。
+
+```sh
+FLUTTER_MACOS_ARM64_ONLY=true bash /path/to/HomeRepo/scripts/with-flutter-xcode.sh \
+  /Users/ghost233/flutter/bin/flutter build macos --release --no-pub
+
+FLUTTER_BIN=/Users/ghost233/flutter/bin/flutter bash /path/to/HomeRepo/scripts/with-flutter-xcode.sh \
+  scripts/build-release.sh --output-dir .tooling/release-precheck
+```
+
+本地 DMG 打包入口使用 `FLUTTER_BIN` 指定 Flutter，省略时从 `PATH` 查找 `flutter`，并将调用方的 `PATH` 传给 Flutter。常规环境可以直接执行原命令。
+
 1. 确认本次行为、适用规则及可观察的成功标准；涉及领域行为时按 `docs/agents/domain.md` 读取术语与相关 ADR。
 2. 在现有业务入口实现修改。缺陷先复现，行为变更补充相应测试；文档或纯视觉调整使用链接、截图和交互检查验证。
 3. 本次产品与检查平台统一为 **macOS arm64 宿主机**。使用固定 Flutter 3.47.6（`5fc346839b5d0eef006ed8404392afb4dfae428d`）、Dart 3.13.5、现有 lockfile 和联网依赖解析；格式、静态分析、完整业务/widget 测试及真实 Mac 构建均在该宿主机执行。Linux、Windows、macOS Intel/x64 不属于本次适配或验收范围，运行时只准备 macOS arm64 版本。
