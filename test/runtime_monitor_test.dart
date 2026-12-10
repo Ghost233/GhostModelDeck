@@ -130,6 +130,7 @@ void main() {
   test('Splash 1.7 reports disk writes, idle states and sampled TTFT wait', () {
     final status = splashStatus();
     final old = RuntimeTelemetry.splash(status);
+    expect(old.kvFormat, isNull);
     expect(old.diskWrittenHourBytes, isNull);
     expect(old.idleCachedCells, isNull);
     expect(old.ttftUnitWaitP50Ms, isNull);
@@ -143,12 +144,16 @@ void main() {
         },
       },
       'reasoning_effort': 'none',
+      'identity': {
+        'kv': {'format': 'nvfp4'},
+      },
     });
     expect(data.diskWrittenHourBytes, 0);
     expect(data.diskWrittenDayBytes, 4096);
     expect(data.idleCachedCells, 3);
     expect(data.ttftUnitWaitP50Ms, 2.5);
     expect(data.reasoningEffort, 'none');
+    expect(data.kvFormat, 'nvfp4');
   });
 
   test('encoder scoring batch width is separate from inference slots and HTTP admission', () {

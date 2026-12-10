@@ -563,6 +563,7 @@ class _SplashStatusDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final details = [
+      if (data.kvFormat case final format?) '实际 KV 缓存格式 $format',
       if (data.diskWrittenHourBytes case final bytes?)
         '磁盘缓存写入 1 小时 ${_bytes(bytes)}',
       if (data.diskWrittenDayBytes case final bytes?)

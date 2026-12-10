@@ -115,6 +115,7 @@ class EngineParameterDefinitions {
   };
 
   static const splashModernOptions = {
+    '--ple-file-cache',
     '--cached-states',
     '--cache-history-spacing',
     '--sampling-default',
@@ -151,6 +152,15 @@ class EngineParameterDefinitions {
       ParameterKind.quantity,
       initial: 'auto',
       help: '适用于带 PLE 表的模型。Splash 1.6.1 起，auto 使用 SSD 行缓存，上限约 237 MiB，内存紧张时降低。指定容量使用固定预算；off 将整张表加载进内存，可能占用数十 GB。',
+    ),
+    EngineParameterDefinition(
+      '--ple-file-cache',
+      'PLE 系统文件缓存',
+      'resources',
+      ParameterKind.toggle,
+      choices: ['on', 'off'],
+      initial: 'off',
+      help: '适用于流式读取 PLE 表的 MLX 模型。开启后，macOS 可缓存表的量化缩放和偏置，减少行缓存未命中时的 SSD 读取。系统文件缓存独立于 --max-memory，并可在内存紧张时回收。默认关闭，GGUF 的 PLE 读取方式不受影响。',
     ),
     EngineParameterDefinition(
       '--expert-memory',
@@ -190,8 +200,8 @@ class EngineParameterDefinitions {
       'KV 缓存格式',
       'resources',
       ParameterKind.choice,
-      choices: ['int8', 'bf16', 'q4h', 'q4_0', 'q4_0_unrotated'],
-      help: '留空时由当前启动入口决定。Splash 通用入口默认 int8；Q4H 将注意力缓存的 K/V 量化为 4 位。',
+      choices: ['int8', 'bf16', 'nvfp4', 'q4h', 'q4_0', 'q4_0_unrotated'],
+      help: '留空时由当前启动入口决定，Splash 通用入口默认 int8。NVFP4 仅适用于 Qwen4-35B-A3B，其目标 KV 约占 INT8 的 58%。Q4H 将注意力缓存的 K/V 量化为 4 位。',
     ),
     EngineParameterDefinition(
       '--activations',
@@ -547,14 +557,14 @@ class EngineParameterDefinitions {
       '服务默认思考预算',
       'thinking',
       ParameterKind.integer,
-      help: '下次启动生效；只接受非负整数，留空使用原生默认来源。请求字段另支持 -1 明确不限。',
+      help: '非负整数，供没有指定预算的请求使用。Splash 1.8.0 也支持自行开启思考的模型，如 Inkling 2 和 Flint。留空继承引擎设置。',
     ),
     EngineParameterDefinition(
       '--thinking-end-text',
       '思考结束文字',
       'thinking',
       ParameterKind.text,
-      help: '原生要求分词后为 1–64 token。',
+      help: '预算耗尽时插入。分词后须为 1–64 token，最后一个 token 须是所用模型的思考结束标记，例如 Qwen 的 </think>。',
     ),
     EngineParameterDefinition(
       '--strict-thinking',
@@ -1075,9 +1085,13 @@ class EngineParameterDefinitions {
         kv.kind,
         choices: [
           for (final choice in kv.choices)
-            if (!choice.startsWith('q4_0') ||
+            if (switch (choice) {
+              'nvfp4' => recognition?.supportsSplashNvfp4Kv == true,
+              'q4_0' || 'q4_0_unrotated' =>
                 supportsQ4Zero &&
-                    kvHint.split(RegExp(r'[^a-z0-9_]+')).contains(choice))
+                    kvHint.split(RegExp(r'[^a-z0-9_]+')).contains(choice),
+              _ => true,
+            })
               choice,
         ],
         help: kv.help,

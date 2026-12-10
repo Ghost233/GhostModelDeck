@@ -53,6 +53,7 @@ class RuntimeTelemetry {
     this.idleCachedCells,
     this.ttftUnitWaitP50Ms,
     this.reasoningEffort,
+    this.kvFormat,
     this.memory,
     List<RequestProgress> requests = const [],
     this.notice,
@@ -80,6 +81,7 @@ class RuntimeTelemetry {
   final int? idleCachedCells;
   final double? ttftUnitWaitP50Ms;
   final String? reasoningEffort;
+  final String? kvFormat;
   final RuntimeMemory? memory;
   final List<RequestProgress> requests;
   final String? notice;
@@ -108,6 +110,7 @@ class RuntimeTelemetry {
     final state = _map(row['state']);
     final unitWait = _map(_map(metrics['ttft_parts_ms'])['unit_wait']);
     final reasoningEffort = row['reasoning_effort'];
+    final kvFormat = _map(_map(row['identity'])['kv'])['format'];
     final encoder = _map(row['telemetry']);
     final isEncoder =
         row['generation'] == false ||
@@ -201,6 +204,7 @@ class RuntimeTelemetry {
       reasoningEffort: reasoningEffort is String && reasoningEffort.isNotEmpty
           ? reasoningEffort
           : null,
+      kvFormat: kvFormat is String && kvFormat.isNotEmpty ? kvFormat : null,
       requests: progress,
       notice: isEncoder && nativeRequests is! List
           ? '当前引擎未提供评分任务阶段和队列；更新 Splash 后可读取。'

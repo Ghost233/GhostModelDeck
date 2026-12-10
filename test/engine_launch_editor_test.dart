@@ -9,6 +9,67 @@ import 'package:ghost_model_deck/engine_parameter_recognition.dart';
 import 'package:ghost_model_deck/engine_runtime.dart';
 
 void main() {
+  testWidgets('NVFP4 and PLE controls follow the installed Splash help', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final supported in [true, false]) {
+      final rules = EngineParameterRecognition.fromHelp(
+        '$splashCurrentHelp\n  --kv-format '
+        '${supported ? "{int8,bf16,nvfp4,q4h}" : "{int8,bf16,q4h}"}  cache\n'
+        '${supported ? "  --ple-file-cache {on,off}  cache\n" : ""}',
+        family: EngineFamily.splash,
+        version: 'KV option fixture',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => EngineLaunchEditor(
+                  title: 'Splash 启动参数',
+                  initialConfiguration: EngineLaunchConfiguration(
+                    family: EngineFamily.splash,
+                    formValues: {
+                      '--kv-format': 'nvfp4',
+                      '--ple-file-cache': 'on',
+                    },
+                  ),
+                  recognition: rules,
+                  onSave: (_) async {},
+                ),
+              ),
+              child: const Text('编辑 KV 参数'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('编辑 KV 参数'));
+      await tester.pumpAndSettle();
+      await selectParameterGroup(tester, '上下文与内存');
+      final choice = tester.widget<DropdownButton<String>>(
+        find.byKey(const Key('parameter-choice:--kv-format')),
+      );
+      expect(choice.value, 'nvfp4');
+      expect(
+        choice.items!.singleWhere((item) => item.value == 'nvfp4').enabled,
+        supported,
+      );
+      final ple = tester.widget<DropdownButton<String>>(
+        find.byKey(const Key('parameter-choice:--ple-file-cache')),
+      );
+      expect(ple.value, 'on');
+      expect(ple.onChanged != null, supported);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets(
     'Splash activation choices follow each engine and retain unsupported INT8',
     (tester) async {

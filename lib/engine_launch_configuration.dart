@@ -343,6 +343,11 @@ class EngineLaunchConfiguration {
     }
     String? formatOmission(String name, String? value) {
       if (!validateSupport || family != EngineFamily.splash) return null;
+      if (name == '--kv-format' &&
+          value == 'nvfp4' &&
+          !rules.supportsSplashNvfp4Kv) {
+        return '当前 Splash 引擎帮助未确认支持 --kv-format nvfp4。已保留原设置，本次启动省略该值。';
+      }
       if (EngineParameterDefinitions.splashModernOptions.contains(name) &&
           !rules.supportsSplashOption(name)) {
         return '当前 Splash 引擎帮助未确认支持 $name。已保留原设置，本次启动省略该参数。';
@@ -375,6 +380,7 @@ class EngineLaunchConfiguration {
       }
       var controlled = controlledName(name);
       if (controlled == '--activations' ||
+          controlled == '--kv-format' ||
           controlled == '--state-format' ||
           EngineParameterDefinitions.splashModernOptions.contains(controlled)) {
         final separator = argument.indexOf('=');
@@ -718,7 +724,14 @@ class EngineLaunchConfiguration {
           return '$name 通常需要正整数字节或带单位的容量（如 2.5G），仍保留并交由引擎判断。';
         }
       } else if (name == '--kv-format' &&
-          !['int8', 'bf16', 'q4h', 'q4_0', 'q4_0_unrotated'].contains(value)) {
+          !const [
+            'int8',
+            'bf16',
+            'nvfp4',
+            'q4h',
+            'q4_0',
+            'q4_0_unrotated',
+          ].contains(value)) {
         return '$name 不属于当前内置格式，仍保留并交由引擎判断。';
       } else if (name == '--activations' &&
           !const ['auto', 'bf16', 'int8', 'q4h'].contains(value)) {

@@ -67,6 +67,10 @@ class EngineParameterRecognition {
       _observedNames.contains('--state-format') &&
       parameters['--state-format']!.explicitChoices.contains('q4h');
 
+  bool get supportsSplashNvfp4Kv =>
+      supportsSplashOption('--kv-format') &&
+      parameters['--kv-format']!.explicitChoices.contains('nvfp4');
+
   /// A positive CLI anchor distinguishes the held-model interface from partial
   /// older help; built-in tokenizer rules remain for managed-input stripping.
   bool get usesSplashModelRootTokenizer =>
@@ -159,7 +163,7 @@ class EngineParameterRecognition {
     '--served-model-name': '软件管理的服务模型标识',
     '--max-context': '最大上下文；auto 或正整数，可用 K（1024）或 M（1000000）',
     '--max-memory': '最大内存；auto 或容量，带 K/M/G 单位时支持小数',
-    '--kv-format': 'KV 缓存格式：int8、bf16、q4h、q4_0 或 q4_0_unrotated',
+    '--kv-format': 'KV 缓存格式；可选值以当前引擎帮助为准',
     '--state-format': '循环状态格式，支持的取值以引擎帮助为准',
     '--activations': '激活精度，支持的取值以引擎帮助为准',
     '--queue-size': '同时接纳请求数，包含运行和等待的请求',
@@ -420,7 +424,13 @@ class EngineParameterRecognition {
       final known = parameters.keys
           .where((option) => option.startsWith(name))
           .singleOrNull;
-      if (known == '--activations' || known == '--state-format') return known!;
+      if (const {
+        '--activations',
+        '--state-format',
+        '--kv-format',
+      }.contains(known)) {
+        return known!;
+      }
     }
     return name;
   }

@@ -929,6 +929,7 @@ class SplashEngine
         '--chat-template',
       };
       if (activation != null && activation.isNotEmpty && activation != 'auto' ||
+          configuration.formValues['--kv-format'] == 'nvfp4' ||
           configuration.formValues['--state-format'] == 'q4h' ||
           versionedOptions.any(
             (name) => configuration.formValues[name]?.isNotEmpty == true,
@@ -938,6 +939,7 @@ class SplashEngine
               token.value.split('=').first,
             );
             return versionedOptions.contains(name) ||
+                name == '--kv-format' ||
                 name == '--activations' ||
                 name == '--state-format';
           })) {

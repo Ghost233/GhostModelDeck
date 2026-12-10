@@ -31,6 +31,92 @@ const _currentHelp =
     '  --activations {auto,bf16,int8,q4h}\n';
 
 void main() {
+  test('Splash 1.8 settings use observed help and preserve old values', () async {
+    const modernHelp =
+        '$_currentHelp\n'
+        '  --ple-file-cache {on,off}  PLE file cache\n'
+        '  --kv-format {int8,bf16,nvfp4,q4h,q4_0,q4_0_unrotated}  KV format\n';
+    final fixture = await SplashRuntimeFixture.create(helpOutput: modernHelp);
+    addTearDown(fixture.close);
+    final unread = await SplashEngine.inspectInstallation(
+      fixture.source,
+      io: fixture.io,
+    );
+    final engine = fixture.engine(installation: unread);
+    addTearDown(engine.close);
+    addTearDown(engine.shutdown);
+    final configuration = EngineLaunchConfiguration(
+      family: EngineFamily.splash,
+      formValues: {'--ple-file-cache': 'on', '--kv-format': 'nvfp4'},
+      drafter: const DrafterConfiguration(enabled: false),
+    );
+    final modern = EngineParameterRecognition.fromHelp(
+      modernHelp,
+      family: EngineFamily.splash,
+      version: '1.8.0',
+    );
+    final old = EngineParameterRecognition.fromHelp(
+      _currentHelp,
+      family: EngineFamily.splash,
+      version: '1.7.8',
+    );
+    final modernFields = EngineParameterDefinitions.forEngine(
+      EngineFamily.splash,
+      recognition: modern,
+    );
+    final oldFields = EngineParameterDefinitions.forEngine(
+      EngineFamily.splash,
+      recognition: old,
+    );
+    expect(
+      modernFields.singleWhere((f) => f.name == '--ple-file-cache').label,
+      'PLE 系统文件缓存',
+    );
+    expect(
+      modernFields.singleWhere((f) => f.name == '--kv-format').choices,
+      contains('nvfp4'),
+    );
+    expect(
+      oldFields.singleWhere((f) => f.name == '--kv-format').choices,
+      isNot(contains('nvfp4')),
+    );
+    for (final (help, supported) in [
+      (modernHelp, true),
+      (_currentHelp, false),
+    ]) {
+      fixture.io.helpOutput = help;
+      final run = await engine.startWithConfiguration(
+        fixture.asset.id,
+        configuration,
+      );
+      final argv = fixture.io.launchArguments.last;
+      expect(argv.contains('--ple-file-cache'), supported);
+      expect(argv.contains('nvfp4'), supported);
+      expect(configuration.formValues['--kv-format'], 'nvfp4');
+      expect(configuration.formValues['--ple-file-cache'], 'on');
+      await engine.stop(run.id);
+    }
+    for (final text in [
+      '--kv-format=nvfp4',
+      '--kv-format nvfp4',
+      '--kv-for=nvfp4',
+      '--kv-for nvfp4',
+    ]) {
+      final config = EngineLaunchConfiguration(
+        family: EngineFamily.splash,
+        argumentText: text,
+      );
+      final cmd = config.command(
+        executable: 'splash',
+        modelPath: '/model',
+        recognition: old,
+      );
+      expect(cmd.arguments.where((v) => v.contains('nvfp4')), isEmpty);
+      expect(cmd.notices.join(), contains('--kv-format nvfp4'));
+      expect(config.argumentText, text);
+    }
+  });
+
   test('Splash start refreshes help for new service controls and retains saved values on older engines', () async {
     final fixture = await SplashRuntimeFixture.create(helpOutput: _currentHelp);
     addTearDown(fixture.close);
