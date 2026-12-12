@@ -8,9 +8,9 @@
 ## GitHub 账户（强制）
 
 - 本仓库的 GitHub 业务操作仅允许使用 **Ghost233** 账户，包括 `gh`、GitHub 连接器和 Git 远端操作。
-- 每次执行需要认证的 `gh` 业务命令前，先执行 `gh auth switch --hostname github.com --user Ghost233`，再执行 `gh api --hostname github.com user --jq .login`；只有有效身份为 Ghost233 才继续，设置了 GH_TOKEN 或 GITHUB_TOKEN 时同样核验。
+- 发版时按[发布技能](.agents/skills/deploy-release/SKILL.md)核验身份。其他 `gh` 业务操作前执行 `gh api --hostname github.com user --jq .login`，确认有效身份为 Ghost233。
 - 使用连接器前，核验该连接器的实际账户。Git remote 中的用户名、commit author 和保存的活动账户名称不能代替有效身份核验。
-- 身份不是 Ghost233 时，停止 GitHub 业务操作。已有登录可执行 `gh auth switch --hostname github.com --user Ghost233`；没有登录则由用户完成 Ghost233 登录，再重新核验。身份检查、登录和账户切换仅用于满足此护栏。
+- 身份不符或无法确认时暂停业务操作。发版时仅按发布技能处理账号冲突。缺少登录时由用户登录后重新核验。
 - Git 远端写操作还必须确认实际使用的认证凭据属于 Ghost233；不以 `gh` 身份推断独立 Git credential helper 的身份。
 - 保留其他账户的既有凭据，不用其他账户作为回退，不把密码或 token 写入文件、命令输出或聊天。
 
