@@ -553,7 +553,7 @@ class PublicGatewayServer {
 
   static const defaultPort = 54841;
   static const ownedRequestHeader = 'x-gmd-owned-jev-request';
-  static const _bodyLimit = 1024 * 1024;
+  static const _bodyLimit = 100 * 1024 * 1024;
 
   final PublicModelRoutes _routes;
   final JevModels? jevModels;
@@ -1051,7 +1051,7 @@ class PublicGatewayServer {
             generation,
             413,
             'invalid_prefill_request',
-            '请求体超过 1MiB 上限',
+            '请求体超过 100MiB 上限',
           );
           await request.response.done;
           return;
@@ -1410,7 +1410,7 @@ class PublicGatewayServer {
             throw const PublicRequestException(
               413,
               'invalid_request_error',
-              '续接请求超过 1MiB 上限',
+              '续接请求超过 100MiB 上限',
             );
           }
         }
@@ -1704,7 +1704,7 @@ class PublicGatewayServer {
             request.response,
             413,
             'invalid_request_error',
-            '请求体超过 1MiB 上限',
+            '请求体超过 100MiB 上限',
           );
           await request.response.done;
           return;
@@ -1774,7 +1774,7 @@ class PublicGatewayServer {
           request.response.persistentConnection = false;
           // Cancelling an unread dart:io request destroys its socket. Finish
           // the bounded rejection first so clients receive the actual 413.
-          const message = '请求体超过 1MiB 上限';
+          const message = '请求体超过 100MiB 上限';
           _sendJson(
             request.response,
             413,

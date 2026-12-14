@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/engine_runtime.dart';
@@ -221,13 +222,16 @@ void main() {
       host: 'untrusted.example',
     );
     expect(forbidden.status, 403);
-    final oversized = await exchange(
-      fixture,
-      'POST',
-      '/v1/embeddings',
-      body: {'model': fixture.publicId, 'input': 'a' * (1024 * 1024)},
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final request = await client.postUrl(
+      fixture.gateway.baseUrl!.resolve('/v1/embeddings'),
     );
-    expect(oversized.status, 413);
+    request.headers.contentType = ContentType.json;
+    request.add(Uint8List(100 * 1024 * 1024 + 8));
+    final oversized = await request.close();
+    expect(oversized.statusCode, 413);
+    await oversized.drain<void>();
     expect(fixture.io.bodies, isEmpty);
   });
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1911,22 +1912,83 @@ void main() {
       expect(fixture.runtime.io.killedChildren, 0);
     });
 
+    test('text requests larger than 1 MiB reach the selected engine', () async {
+      final fixture = await _GatewayFixture.create();
+      addTearDown(fixture.close);
+      await fixture.enableReady();
+      final content = 'a' * (1024 * 1024);
+      int? messagesLength;
+      fixture.io.nativeText = (request, alias) async {
+        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        messagesLength = (body['messages'][0]['content'] as String).length;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'id': 'msg-large',
+            'type': 'message',
+            'role': 'assistant',
+            'model': alias,
+            'content': [
+              {'type': 'text', 'text': 'ok'},
+            ],
+            'stop_reason': 'end_turn',
+            'usage': {'input_tokens': 1, 'output_tokens': 1},
+          }),
+        );
+        await request.response.close();
+      };
+      final body = {
+        'model': fixture.routes.publicIdFor(fixture.asset.id),
+        'messages': [
+          {'role': 'user', 'content': content},
+        ],
+        'max_tokens': 1,
+      };
+      final chat = await _post(
+        '${fixture.gateway.baseUrl}/v1/chat/completions',
+        body,
+      );
+      expect(chat.status, 200);
+      expect(fixture.io.textBodies.single['messages'][0]['content'], content);
+      final messages = await _post(
+        '${fixture.gateway.baseUrl}/v1/messages',
+        body,
+      );
+      expect(messages.status, 200);
+      expect(messagesLength, content.length);
+    });
+
     test(
       'oversized bodies and foreign hosts are bounded before any parsing',
       () async {
         final fixture = await _GatewayFixture.create();
         addTearDown(fixture.close);
         await fixture.gateway.start();
+        final unknownModel = 'gmd-${'f' * 64}';
+        for (final path in ['/v1/chat/completions', '/v1/messages']) {
+          final abovePreviousLimit = await _post(
+            '${fixture.gateway.baseUrl}$path',
+            {
+              'model': unknownModel,
+              'messages': [
+                {'role': 'user', 'content': 'a' * (1024 * 1024)},
+              ],
+            },
+          );
+          // The body passes the size check; the model is intentionally absent.
+          expect(abovePreviousLimit.status, 404);
+        }
+        final oversized = Uint8List(100 * 1024 * 1024 + 8);
         final big = await _postRaw(
           '${fixture.gateway.baseUrl}/v1/chat/completions',
-          List.filled(1024 * 1024 + 8, 65),
+          oversized,
         );
         expect(big, 413);
         final client = HttpClient();
         addTearDown(() => client.close(force: true));
         final pooledBig = await _postRaw(
           '${fixture.gateway.baseUrl}/v1/chat/completions',
-          List.filled(1024 * 1024 + 8, 65),
+          oversized,
           client: client,
         );
         expect(pooledBig, 413);
