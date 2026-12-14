@@ -150,7 +150,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           );
           expect(
             find.descendant(of: slots, matching: find.text('prefill')),
-            findsOneWidget,
+            findsNWidgets(2),
           );
           expect(
             find.descendant(of: slots, matching: find.text('32 / 100 token')),
@@ -158,7 +158,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           );
           expect(
             find.descendant(of: slots, matching: find.text('decode')),
-            findsOneWidget,
+            findsNWidgets(2),
           );
           expect(
             find.descendant(of: slots, matching: find.text('6')),
@@ -232,11 +232,11 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           );
           expect(
             find.descendant(of: slots, matching: find.text('prefill')),
-            findsNWidgets(2),
+            findsNWidgets(4),
           );
           expect(
             find.descendant(of: slots, matching: find.text('decode')),
-            findsNWidgets(2),
+            findsNWidgets(4),
           );
           source.response = RuntimeTelemetry(
             capacity: 4,
@@ -296,6 +296,10 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           await tester.pump();
           expect(
             find.descendant(of: slots, matching: find.text('9')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: slots, matching: find.text('prefill')),
             findsOneWidget,
           );
           expect(

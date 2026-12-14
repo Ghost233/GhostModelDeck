@@ -142,6 +142,8 @@ void main() {
       );
       expect(find.text('prefill'), findsOneWidget);
       expect(find.text('40 / 100 token'), findsOneWidget);
+      expect(find.text('decode'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
       expect(find.text('预计 ~10s'), findsOneWidget);
       expect(find.text('已用 2s'), findsOneWidget);
       expect(
@@ -190,10 +192,16 @@ void main() {
       );
       expect(find.text('decode'), findsOneWidget);
       expect(find.text('0'), findsOneWidget);
+      expect(find.text('prefill'), findsOneWidget);
+      expect(find.text('567 / 567 token'), findsOneWidget);
       final decodeLabel = tester.widget<Text>(find.text('decode'));
       expect(decodeLabel.style?.fontWeight, FontWeight.w600);
       final decodeAmount = tester.widget<Text>(find.text('0'));
       expect(decodeAmount.style?.fontWeight, isNot(FontWeight.w600));
+      final decodePrefillAmount = tester.widget<Text>(
+        find.text('567 / 567 token'),
+      );
+      expect(decodePrefillAmount.style?.fontWeight, FontWeight.w600);
 
       await tester.pumpWidget(
         MaterialApp(

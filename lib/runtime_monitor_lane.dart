@@ -39,22 +39,24 @@ class LaneRow extends StatelessWidget {
     final theme = Theme.of(context);
     final request = this.request;
     final phase = request?.phase;
+    final dualPhase =
+        request != null &&
+        !encoder &&
+        (phase == RequestPhase.prefill || phase == RequestPhase.decode);
     final label = request == null
         ? (idle ? '空闲' : unknownLabel)
         : switch (phase!) {
             RequestPhase.queued => '排队',
             RequestPhase.prefill => encoder ? '评分中' : 'prefill',
-            RequestPhase.decode => 'decode',
+            RequestPhase.decode => encoder ? 'decode' : 'prefill',
             RequestPhase.running => encoder ? '处理中' : '运行',
           };
     final amount = request == null
         ? null
         : encoder
         ? '输入 ${request.promptTokens ?? '—'} token'
-        : phase == RequestPhase.prefill
-        ? '${request.processedTokens ?? '—'} / ${request.promptTokens ?? '—'} token'
-        : phase == RequestPhase.decode
-        ? '${request.generatedTokens ?? '—'}'
+        : dualPhase
+        ? '${request.processedTokens ?? (phase == RequestPhase.decode ? request.promptTokens : null) ?? '—'} / ${request.promptTokens ?? '—'} token'
         : null;
     final eta = request != null && phase == RequestPhase.prefill
         ? _eta(request, progress)
@@ -62,12 +64,10 @@ class LaneRow extends StatelessWidget {
     final elapsed = request == null ? null : _elapsed(request);
     final style = theme.textTheme.bodySmall?.copyWith(height: 1.2);
     final boldStyle = style?.copyWith(fontWeight: FontWeight.w600);
-    final labelStyle = phase == RequestPhase.decode && !encoder
-        ? boldStyle
-        : style;
-    final amountStyle = phase == RequestPhase.prefill && !encoder
-        ? boldStyle
-        : style;
+    final labelStyle = style;
+    final amountStyle = dualPhase ? boldStyle : style;
+    final generated =
+        request?.generatedTokens ?? (phase == RequestPhase.prefill ? 0 : null);
     return Padding(
       padding: EdgeInsets.symmetric(vertical: 2 * scale),
       child: Column(
@@ -79,6 +79,11 @@ class LaneRow extends StatelessWidget {
             children: [
               Text(label, style: labelStyle),
               if (amount != null) Text(amount, style: amountStyle),
+              if (dualPhase) ...[
+                const SizedBox(width: 4),
+                Text('decode', style: boldStyle),
+                Text('${generated ?? '—'}', style: style),
+              ],
               if (eta != null) ...[Text(eta, style: style)],
               if (elapsed != null) ...[
                 Text(
