@@ -54,13 +54,20 @@ class LaneRow extends StatelessWidget {
         : phase == RequestPhase.prefill
         ? '${request.processedTokens ?? '—'} / ${request.promptTokens ?? '—'} token'
         : phase == RequestPhase.decode
-        ? '${request.generatedTokens ?? '—'} token'
+        ? '${request.generatedTokens ?? '—'}'
         : null;
     final eta = request != null && phase == RequestPhase.prefill
         ? _eta(request, progress)
         : null;
     final elapsed = request == null ? null : _elapsed(request);
     final style = theme.textTheme.bodySmall?.copyWith(height: 1.2);
+    final boldStyle = style?.copyWith(fontWeight: FontWeight.w600);
+    final labelStyle = phase == RequestPhase.decode && !encoder
+        ? boldStyle
+        : style;
+    final amountStyle = phase == RequestPhase.prefill && !encoder
+        ? boldStyle
+        : style;
     return Padding(
       padding: EdgeInsets.symmetric(vertical: 2 * scale),
       child: Column(
@@ -70,8 +77,8 @@ class LaneRow extends StatelessWidget {
             spacing: 6,
             runSpacing: 2,
             children: [
-              Text(label, style: style),
-              if (amount != null) Text(amount, style: style),
+              Text(label, style: labelStyle),
+              if (amount != null) Text(amount, style: amountStyle),
               if (eta != null) ...[Text(eta, style: style)],
               if (elapsed != null) ...[
                 Text(

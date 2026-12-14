@@ -209,7 +209,7 @@ void main() {
 
           expect(find.text('prefill'), findsWidgets);
           expect(find.text('512 / 1024 token'), findsOneWidget);
-          expect(find.text('64 token'), findsOneWidget);
+          expect(find.text('64'), findsOneWidget);
           expect(find.text('排队 1'), findsOneWidget);
           expect(find.text('排队 2'), findsOneWidget);
           expect(find.text('评分批量 2'), findsOneWidget);

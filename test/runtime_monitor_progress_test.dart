@@ -167,6 +167,58 @@ void main() {
       expect(find.text('空闲'), findsOneWidget);
       expect(find.bySemanticsLabel('KV 空闲'), findsOneWidget);
       expect(tester.getSize(find.byType(LaneRow)).height, busyHeight);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 400,
+              child: LaneRow(
+                request: const RequestProgress(
+                  id: 'd',
+                  phase: RequestPhase.decode,
+                  promptTokens: 567,
+                  generatedTokens: 0,
+                ),
+                progress: null,
+                kvCapacityTokens: 1000,
+                scale: 1,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('decode'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
+      final decodeLabel = tester.widget<Text>(find.text('decode'));
+      expect(decodeLabel.style?.fontWeight, FontWeight.w600);
+      final decodeAmount = tester.widget<Text>(find.text('0'));
+      expect(decodeAmount.style?.fontWeight, isNot(FontWeight.w600));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 400,
+              child: LaneRow(
+                request: const RequestProgress(
+                  id: 'p2',
+                  phase: RequestPhase.prefill,
+                  promptTokens: 100,
+                  processedTokens: 32,
+                ),
+                progress: null,
+                kvCapacityTokens: 1000,
+                scale: 1,
+              ),
+            ),
+          ),
+        ),
+      );
+      final prefillLabel = tester.widget<Text>(find.text('prefill'));
+      expect(prefillLabel.style?.fontWeight, isNot(FontWeight.w600));
+      final prefillAmount = tester.widget<Text>(find.text('32 / 100 token'));
+      expect(prefillAmount.style?.fontWeight, FontWeight.w600);
     },
   );
 }

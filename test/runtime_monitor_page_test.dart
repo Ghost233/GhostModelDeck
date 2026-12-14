@@ -161,7 +161,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             findsOneWidget,
           );
           expect(
-            find.descendant(of: slots, matching: find.text('6 token')),
+            find.descendant(of: slots, matching: find.text('6')),
             findsOneWidget,
           );
           expect(find.byKey(const Key('monitor-summary:0')), findsOneWidget);
@@ -295,7 +295,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           await controller.refresh();
           await tester.pump();
           expect(
-            find.descendant(of: slots, matching: find.text('9 token')),
+            find.descendant(of: slots, matching: find.text('9')),
             findsOneWidget,
           );
           expect(
