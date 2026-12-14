@@ -18,6 +18,7 @@ class RequestProgress {
     this.maxTokens,
     this.tokensPerSecond,
     this.slotIndex,
+    this.elapsedMs,
   });
   final String id;
   final RequestPhase phase;
@@ -27,6 +28,10 @@ class RequestProgress {
   final int? maxTokens;
   final double? tokensPerSecond;
   final int? slotIndex;
+
+  /// Milliseconds since the request was submitted; the engine counts queue
+  /// time into it, so it is not time since prefill began.
+  final double? elapsedMs;
 }
 
 /// A read-only engine observation. Null means the engine did not supply it.
@@ -54,6 +59,15 @@ class RuntimeTelemetry {
     this.ttftUnitWaitP50Ms,
     this.reasoningEffort,
     this.kvFormat,
+    this.kvCapacityTokens,
+    this.systemPressure,
+    this.enginePressure,
+    this.growthAllowed,
+    this.waitingMemory,
+    this.waitingConcurrency,
+    this.memoryClaimBytes,
+    this.memoryClaimOldestMs,
+    this.stalledWaitMs,
     this.memory,
     List<RequestProgress> requests = const [],
     this.notice,
@@ -82,9 +96,34 @@ class RuntimeTelemetry {
   final double? ttftUnitWaitP50Ms;
   final String? reasoningEffort;
   final String? kvFormat;
+
+  /// Total KV tokens the engine allocated for this instance (page count ×
+  /// tokens per page); the denominator of the per-request KV share.
+  final int? kvCapacityTokens;
+  final String? systemPressure;
+  final String? enginePressure;
+  final bool? growthAllowed;
+  final int? waitingMemory;
+  final int? waitingConcurrency;
+  final int? memoryClaimBytes;
+  final double? memoryClaimOldestMs;
+  final double? stalledWaitMs;
   final RuntimeMemory? memory;
   final List<RequestProgress> requests;
   final String? notice;
+
+  static int? splashKvCapacityTokens(Map<String, Object?> status) {
+    final kv = _map(status['kv']);
+    final pages = _int(kv['pages_allocated']);
+    final tokensPerPage = _int(kv['block_tokens']);
+    if (pages == null ||
+        pages <= 0 ||
+        tokensPerPage == null ||
+        tokensPerPage <= 0) {
+      return null;
+    }
+    return pages * tokensPerPage;
+  }
 
   static int? splashInferenceCapacity(Map<String, Object?> status) {
     final budget = _map(_map(status['memory_plan'])['budget']);
@@ -108,6 +147,9 @@ class RuntimeTelemetry {
     final totals = _map(row['requests']);
     final disk = _map(row['disk']);
     final state = _map(row['state']);
+    final governor = _map(row['memory_governor']);
+    final admission = _map(row['admission']);
+    final claims = _map(governor['claims']);
     final unitWait = _map(_map(metrics['ttft_parts_ms'])['unit_wait']);
     final reasoningEffort = row['reasoning_effort'];
     final kvFormat = _map(_map(row['identity'])['kv'])['format'];
@@ -140,6 +182,7 @@ class RuntimeTelemetry {
           processedTokens: _int(request['prompt_processed']),
           generatedTokens: _int(request['generated_tokens']),
           maxTokens: _int(request['max_new_tokens']),
+          elapsedMs: _number(request['age_ms']),
         ),
     ];
     final prefill = _int(scheduler['prefilling']);
@@ -205,6 +248,25 @@ class RuntimeTelemetry {
           ? reasoningEffort
           : null,
       kvFormat: kvFormat is String && kvFormat.isNotEmpty ? kvFormat : null,
+      kvCapacityTokens: splashKvCapacityTokens(row),
+      systemPressure:
+          governor['system_pressure'] is String &&
+              (governor['system_pressure'] as String).isNotEmpty
+          ? governor['system_pressure'] as String
+          : null,
+      enginePressure:
+          row['memory_pressure'] is String &&
+              (row['memory_pressure'] as String).isNotEmpty
+          ? row['memory_pressure'] as String
+          : null,
+      growthAllowed: governor['growth_allowed'] is bool
+          ? governor['growth_allowed'] as bool
+          : null,
+      waitingMemory: _int(admission['waiting_memory']),
+      waitingConcurrency: _int(admission['waiting_concurrency']),
+      memoryClaimBytes: _int(claims['bytes']),
+      memoryClaimOldestMs: _number(claims['oldest_ms']),
+      stalledWaitMs: _number(admission['stalled_wait_ms']),
       requests: progress,
       notice: isEncoder && nativeRequests is! List
           ? '当前引擎未提供评分任务阶段和队列；更新 Splash 后可读取。'

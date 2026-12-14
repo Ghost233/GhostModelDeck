@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import 'launch_instances.dart';
 import 'engine_logs.dart';
 import 'engine_logs_panel.dart';
 import 'runtime_memory.dart';
 import 'runtime_monitor.dart';
+import 'runtime_monitor_lane.dart';
+import 'runtime_monitor_progress.dart';
 import 'runtime_monitor_controller.dart';
 
 class RuntimeMonitorPage extends StatefulWidget {
@@ -125,12 +126,42 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
   }
 }
 
-class _InstanceMonitor extends StatelessWidget {
+class _InstanceMonitor extends StatefulWidget {
   const _InstanceMonitor({super.key, required this.reading});
   final MonitorReading reading;
 
   @override
+  State<_InstanceMonitor> createState() => _InstanceMonitorState();
+}
+
+class _InstanceMonitorState extends State<_InstanceMonitor> {
+  final LaneProgressSampler _sampler = LaneProgressSampler();
+  Map<String, LaneProgress> _laneProgress = const {};
+
+  // Sample once per published reading. Sampling inside build would advance
+  // the rate on every rebuild and reset each lane's blue baseline.
+  void _sample() {
+    _laneProgress = _sampler.sample(
+      widget.reading.telemetry?.requests ?? const [],
+      at: widget.reading.updatedAt,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sample();
+  }
+
+  @override
+  void didUpdateWidget(covariant _InstanceMonitor old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.reading, widget.reading)) _sample();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final reading = widget.reading;
     final data = reading.telemetry;
     final target = reading.target;
     final encoder = data?.isEncoder == true;
@@ -143,44 +174,38 @@ class _InstanceMonitor extends StatelessWidget {
       1.0,
       MediaQuery.textScalerOf(context).scale(12) / 12,
     );
-    final active = [
-      ...?data?.requests.where(
-        (request) => request.phase != RequestPhase.queued,
-      ),
+    final lanes = <RequestProgress>[
+      ...?data?.requests.where((r) => r.phase != RequestPhase.queued),
       if (encoder)
-        ...?data?.requests.where(
-          (request) => request.phase == RequestPhase.queued,
-        ),
+        ...?data?.requests.where((r) => r.phase == RequestPhase.queued),
     ];
-    final cardCount = capacity == null
-        ? null
+    final running = data?.running;
+    final laneCount = capacity == null
+        ? lanes.length
         : encoder
-        ? math.max(capacity, active.length)
+        ? math.max(capacity, lanes.length)
         : capacity;
     final assigned = <int, RequestProgress>{};
     final unassigned = <RequestProgress>[];
-    if (cardCount != null) {
-      for (final request in active) {
-        final slot = request.slotIndex;
-        if (slot != null &&
-            slot >= 0 &&
-            slot < cardCount &&
-            !assigned.containsKey(slot)) {
-          assigned[slot] = request;
-        } else {
-          unassigned.add(request);
-        }
-      }
-      var slot = 0;
-      for (final request in unassigned) {
-        while (slot < cardCount && assigned.containsKey(slot)) {
-          slot++;
-        }
-        if (slot >= cardCount) break;
-        assigned[slot++] = request;
+    for (final request in lanes) {
+      final slot = request.slotIndex;
+      if (slot != null &&
+          slot >= 0 &&
+          slot < laneCount &&
+          !assigned.containsKey(slot)) {
+        assigned[slot] = request;
+      } else {
+        unassigned.add(request);
       }
     }
-    final running = data?.running;
+    var nextSlot = 0;
+    for (final request in unassigned) {
+      while (nextSlot < laneCount && assigned.containsKey(nextSlot)) {
+        nextSlot++;
+      }
+      if (nextSlot >= laneCount) break;
+      assigned[nextSlot++] = request;
+    }
     final unreported = capacity == null || running == null
         ? 0
         : math.max(0, math.min(capacity, running) - assigned.length);
@@ -188,9 +213,31 @@ class _InstanceMonitor extends StatelessWidget {
         ? data?.notice == null && running != null && data?.queued != null
         : capacity != null &&
               running != null &&
-              running >= active.length &&
+              running >= lanes.length &&
               running <= capacity;
+    final laneProgress = _laneProgress;
     final theme = Theme.of(context);
+    Widget laneAt(int index) {
+      var request = assigned[index];
+      final gap = index - assigned.keys.where((slot) => slot < index).length;
+      if (request == null && gap < unreported) {
+        request = RequestProgress(
+          id: 'unreported-$index',
+          phase: RequestPhase.running,
+        );
+      }
+      return LaneRow(
+        key: ValueKey('monitor-lane:${target.id}:$index'),
+        request: request,
+        progress: request == null ? null : laneProgress[request.id],
+        kvCapacityTokens: data?.kvCapacityTokens,
+        scale: scale,
+        encoder: encoder,
+        idle: request == null && idleKnown,
+        unknownLabel: reading.error != null ? '读取失败' : '状态 —',
+      );
+    }
+
     return Container(
       key: Key('monitor-instance:${target.id}'),
       margin: const EdgeInsets.only(bottom: 8),
@@ -203,117 +250,62 @@ class _InstanceMonitor extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Column(
             key: Key('monitor-slots:${target.id}'),
             children: [
-              Tooltip(
-                message: encoder && capacity != null
-                    ? '单个评分批次最多处理 $capacity 个任务；较长输入可能单独处理。'
-                    : '原生推理并发',
-                child: Text(
-                  encoder
-                      ? capacity == null
-                            ? '活动任务 ${data?.running ?? '—'}'
-                            : '评分批量 $capacity'
-                      : '并发 ${capacity ?? '—'}',
-                  style: theme.textTheme.bodySmall,
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    Tooltip(
+                      message: encoder && capacity != null
+                          ? '单个评分批次最多处理 $capacity 个任务；较长输入可能单独处理。'
+                          : '原生推理并发',
+                      child: Text(
+                        encoder
+                            ? capacity == null
+                                  ? '活动任务 ${data?.running ?? '—'}'
+                                  : '评分批量 $capacity'
+                            : '并发 ${capacity ?? '—'}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      encoder
+                          ? '排队 ${data?.queued ?? '—'} · 评分任务 ${data?.completedScoringTasks ?? '—'}'
+                          : '排队 ${data?.queued ?? '—'}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: SizedBox(
-                  height: 56 * scale,
-                  child:
-                      encoder && capacity == null && data!.requests.isNotEmpty
-                      ? ListView.builder(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: data.requests.length,
-                          itemBuilder: (context, index) => Padding(
-                            padding: const EdgeInsets.only(right: 4),
-                            child: SizedBox(
-                              width: 140 * scale,
-                              child: _Slot(
-                                key: Key(
-                                  'monitor-task:${target.id}:${data.requests[index].id}',
-                                ),
-                                request: data.requests[index],
-                                encoder: true,
-                                idle: false,
-                                unknownLabel: '处理中',
-                              ),
-                            ),
-                          ),
-                        )
-                      : capacity == null
-                      ? Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            reading.error != null
-                                ? '读取失败'
-                                : encoder
-                                ? data?.notice != null
-                                      ? '评分进度未提供'
-                                      : '空闲'
-                                : '槽位 —',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        )
-                      : ListView.builder(
-                          scrollDirection: Axis.horizontal,
-                          scrollCacheExtent: const ScrollCacheExtent.pixels(0),
-                          itemCount: cardCount,
-                          itemBuilder: (context, index) {
-                            var request = assigned[index];
-                            final gap =
-                                index -
-                                assigned.keys
-                                    .where((slot) => slot < index)
-                                    .length;
-                            if (request == null && gap < unreported) {
-                              request = RequestProgress(
-                                id: 'unreported-$index',
-                                phase: RequestPhase.running,
-                              );
-                            }
-                            return Padding(
-                              key: encoder
-                                  ? Key(
-                                      'monitor-score-card:${target.id}:$index',
-                                    )
-                                  : null,
-                              padding: const EdgeInsets.only(right: 4),
-                              child: SizedBox(
-                                width: (encoder ? 140 : 100) * scale,
-                                child: _Slot(
-                                  key: Key(
-                                    encoder
-                                        ? request == null
-                                              ? 'monitor-score-idle:${target.id}:$index'
-                                              : 'monitor-task:${target.id}:${request.id}'
-                                        : 'monitor-slot:${target.id}:$index',
-                                  ),
-                                  request: request,
-                                  idle: request == null && idleKnown,
-                                  encoder: encoder,
-                                  unknownLabel: encoder
-                                      ? request == null
-                                            ? '阶段 —'
-                                            : '处理中'
-                                      : target.status,
-                                ),
-                              ),
-                            );
-                          },
-                        ),
+              if (data == null || laneCount == 0)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    reading.error != null
+                        ? '读取失败'
+                        : encoder && data?.notice != null
+                        ? '评分进度未提供'
+                        : encoder
+                        ? '空闲'
+                        : '槽位 —',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                )
+              else if (laneCount <= 4)
+                ...List.generate(laneCount, laneAt)
+              else
+                SizedBox(
+                  height: 128 * scale,
+                  child: ListView.builder(
+                    primary: false,
+                    itemCount: laneCount,
+                    itemBuilder: (context, index) => laneAt(index),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                encoder
-                    ? '排队 ${data?.queued ?? '—'} · 评分任务 ${data?.completedScoringTasks ?? '—'}'
-                    : '排队 ${data?.queued ?? '—'}',
-                style: theme.textTheme.bodySmall,
-              ),
+              if (data != null) _AdmissionPressureBanner(data: data),
             ],
           ),
           const SizedBox(height: 6),
@@ -415,6 +407,83 @@ String _bytes(int bytes) {
     unit++;
   }
   return '${amount.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
+}
+
+/// Explains why requests are queued: host memory pressure / paused KV growth
+/// versus waiting for a free inference slot. Hidden when everything is normal.
+class _AdmissionPressureBanner extends StatelessWidget {
+  const _AdmissionPressureBanner({required this.data});
+  final RuntimeTelemetry data;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final system = data.systemPressure;
+    final engine = data.enginePressure;
+    final pressure = system == 'critical' || engine == 'critical'
+        ? 'critical'
+        : system == 'warning' || engine == 'warning'
+        ? 'warning'
+        : null;
+    final paused = data.growthAllowed == false;
+    final waitingMemory = data.waitingMemory ?? 0;
+    final waitingSlots = data.waitingConcurrency ?? 0;
+    if (pressure == null &&
+        !paused &&
+        waitingMemory == 0 &&
+        waitingSlots == 0) {
+      return const SizedBox.shrink();
+    }
+
+    final critical = pressure == 'critical';
+    final accent = critical ? theme.colorScheme.error : const Color(0xFFB26A00);
+    final background = critical
+        ? theme.colorScheme.errorContainer.withValues(alpha: 0.35)
+        : const Color(0xFFFFF4E0);
+    final darkBackground = critical
+        ? theme.colorScheme.errorContainer.withValues(alpha: 0.35)
+        : const Color(0xFF3A2E14);
+    final isDark = theme.brightness == Brightness.dark;
+
+    final pressureLabel = pressure == null
+        ? (paused ? '内存池暂停扩张' : null)
+        : '系统内存压力 $pressure${paused ? ' · 内存池暂停扩张' : ''}';
+    final deficit = data.memoryClaimBytes;
+    final waitLabel = waitingMemory > 0
+        ? '$waitingMemory 个请求等内存${deficit != null && deficit > 0 ? '（尚缺 ${_bytes(deficit)}）' : ''} · 建议先释放内存，而非直接调高 --max-memory'
+        : waitingSlots > 0
+        ? '$waitingSlots 个请求等并发槽位'
+        : null;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: isDark ? darkBackground : background,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (pressureLabel != null)
+            Text(
+              pressureLabel,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: accent,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          if (waitLabel != null)
+            Padding(
+              padding: EdgeInsets.only(top: pressureLabel == null ? 0 : 2),
+              child: Text(waitLabel, style: theme.textTheme.bodySmall),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _MemoryDetails extends StatelessWidget {
@@ -590,88 +659,6 @@ class _SplashStatusDetails extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _Slot extends StatelessWidget {
-  const _Slot({
-    super.key,
-    required this.request,
-    required this.idle,
-    required this.unknownLabel,
-    this.encoder = false,
-  });
-  final RequestProgress? request;
-  final bool idle;
-  final String unknownLabel;
-  final bool encoder;
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final phase = request?.phase;
-    final label = idle
-        ? '空闲'
-        : phase == RequestPhase.queued
-        ? '排队'
-        : phase == RequestPhase.prefill
-        ? encoder
-              ? '评分中'
-              : 'prefill'
-        : phase == RequestPhase.decode
-        ? 'decode'
-        : unknownLabel;
-    final amount = request == null
-        ? null
-        : encoder
-        ? '输入 ${request!.promptTokens ?? '—'} token'
-        : phase == RequestPhase.prefill
-        ? request!.promptTokens == null
-              ? '${request!.processedTokens ?? '—'} token'
-              : '${request!.processedTokens ?? '—'} / ${request!.promptTokens}'
-        : phase == RequestPhase.decode
-        ? '${request!.generatedTokens ?? '—'} token'
-        : '—';
-    final active =
-        phase == RequestPhase.prefill ||
-        phase == RequestPhase.decode ||
-        encoder && phase == RequestPhase.running;
-    final textStyle = theme.textTheme.bodySmall?.copyWith(
-      color: active ? theme.colorScheme.onPrimaryContainer : null,
-    );
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: active
-            ? theme.colorScheme.primaryContainer
-            : theme.colorScheme.surfaceContainerLow,
-        border: Border.all(
-          color: active
-              ? theme.colorScheme.primary
-              : theme.colorScheme.outlineVariant,
-        ),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(4),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: textStyle,
-            ),
-            if (amount != null)
-              Text(
-                amount,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textStyle,
-              ),
-          ],
-        ),
       ),
     );
   }

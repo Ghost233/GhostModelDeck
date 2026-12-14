@@ -1,0 +1,145 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ghost_model_deck/runtime_monitor.dart';
+import 'package:ghost_model_deck/runtime_monitor_lane.dart';
+import 'package:ghost_model_deck/runtime_monitor_progress.dart';
+
+import 'runtime_monitor_test.dart' show splashStatus;
+
+void main() {
+  test('Splash reports fractional request age and allocated KV capacity', () {
+    final telemetry = RuntimeTelemetry.splash({
+      'scheduler': {'prefilling': 1},
+      'kv': {'pages_allocated': 10, 'block_tokens': 32},
+      'active_requests': [
+        {
+          'id': 1,
+          'phase': 'prefill',
+          'prompt_tokens': 100,
+          'prompt_processed': 32,
+          'generated_tokens': 0,
+          'age_ms': 1500.5,
+        },
+      ],
+    });
+    expect(telemetry.kvCapacityTokens, 320);
+    expect(telemetry.requests.single.elapsedMs, 1500.5);
+  });
+
+  test('prefill KV estimate uses processed tokens, not the whole prompt', () {
+    final sampler = LaneProgressSampler();
+    final progress = sampler.sample([
+      const RequestProgress(
+        id: 'a',
+        phase: RequestPhase.prefill,
+        promptTokens: 100,
+        processedTokens: 32,
+        generatedTokens: 0,
+      ),
+    ])['a']!;
+    expect(progress.kvTokens, 32);
+  });
+
+  test(
+    'Splash parses system pressure, growth gate and memory wait deficit',
+    () {
+      final data = RuntimeTelemetry.splash({
+        'scheduler': {'queued': 0, 'waiting_resources': 2},
+        'memory_pressure': 'warning',
+        'admission': {
+          'waiting': 2,
+          'waiting_memory': 2,
+          'waiting_concurrency': 0,
+          'stalled_wait_ms': 1200,
+        },
+        'memory_governor': {
+          'system_pressure': 'warning',
+          'growth_allowed': false,
+          'claims': {'waiting': 2, 'bytes': 3400000000, 'oldest_ms': 4500},
+        },
+        'active_requests': <Object?>[],
+      });
+      expect(data.systemPressure, 'warning');
+      expect(data.enginePressure, 'warning');
+      expect(data.growthAllowed, isFalse);
+      expect(data.waitingMemory, 2);
+      expect(data.waitingConcurrency, 0);
+      expect(data.memoryClaimBytes, 3400000000);
+      expect(data.memoryClaimOldestMs, 4500);
+
+      final normal = RuntimeTelemetry.splash(splashStatus());
+      expect(normal.systemPressure, isNull);
+      expect(normal.growthAllowed, isNull);
+      expect(normal.waitingMemory, isNull);
+    },
+  );
+  test('sampler derives own rate and drops vanished requests', () {
+    final sampler = LaneProgressSampler();
+    final start = DateTime.utc(2026, 12, 14);
+    sampler.sample([
+      const RequestProgress(
+        id: 'a',
+        phase: RequestPhase.prefill,
+        promptTokens: 100,
+        processedTokens: 20,
+      ),
+      const RequestProgress(
+        id: 'b',
+        phase: RequestPhase.decode,
+        promptTokens: 40,
+        generatedTokens: 5,
+      ),
+    ], at: start);
+    final next = sampler.sample([
+      const RequestProgress(
+        id: 'b',
+        phase: RequestPhase.decode,
+        promptTokens: 40,
+        generatedTokens: 9,
+      ),
+    ], at: start.add(const Duration(seconds: 2)));
+    expect(next['a'], isNull);
+    expect(next['b']!.tokensPerSecond, 2);
+    expect(next['b']!.priorKvTokens, 45);
+    expect(next['b']!.kvTokens, 49);
+  });
+
+  testWidgets(
+    'lane row renders prefill ETA, elapsed time and segmented KV bar',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 400,
+              child: LaneRow(
+                request: const RequestProgress(
+                  id: 'p',
+                  phase: RequestPhase.prefill,
+                  promptTokens: 100,
+                  processedTokens: 40,
+                  elapsedMs: 1500.5,
+                ),
+                progress: const LaneProgress(
+                  tokensPerSecond: 6,
+                  kvTokens: 40,
+                  priorKvTokens: 10,
+                ),
+                kvCapacityTokens: 100,
+                scale: 1,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('prefill'), findsOneWidget);
+      expect(find.text('40 / 100 token'), findsOneWidget);
+      expect(find.text('预计 ~10s'), findsOneWidget);
+      expect(find.text('已用 2s'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel('KV 估算 40 / 100 token；蓝色为上次采样，绿色或青色为新增'),
+        findsOneWidget,
+      );
+    },
+  );
+}

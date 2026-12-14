@@ -18,20 +18,18 @@ import 'fixtures/test_environment.dart';
 import 'runtime_monitor_test.dart'
     show target, TestMonitorSource, encoderStatus, splashStatus;
 
-void main() {
+void main({File? testLayoutFont, File? testMaterialIcons}) {
   setUpAll(() async {
-    expect(await layoutFontFile.exists(), isTrue);
+    final font = testLayoutFont ?? layoutFontFile;
+    final icons = testMaterialIcons ?? materialIconsFontFile;
+    expect(await font.exists(), isTrue);
     await (FontLoader('Layout Noto CJK')..addFont(
-          Future.value(
-            ByteData.sublistView(await layoutFontFile.readAsBytes()),
-          ),
+          Future.value(ByteData.sublistView(await font.readAsBytes())),
         ))
         .load();
-    expect(await materialIconsFontFile.exists(), isTrue);
+    expect(await icons.exists(), isTrue);
     await (FontLoader('MaterialIcons')..addFont(
-          Future.value(
-            ByteData.sublistView(await materialIconsFontFile.readAsBytes()),
-          ),
+          Future.value(ByteData.sublistView(await icons.readAsBytes())),
         ))
         .load();
   });
@@ -140,16 +138,22 @@ void main() {
           expect(find.byType(ExpansionTile), findsNothing);
           expect(find.textContaining('平均速度变化'), findsNothing);
           final slots = find.byKey(const Key('monitor-slots:0'));
+          // One row per request: the engine reports two active requests.
           expect(slots, findsOneWidget);
-          for (var slot = 0; slot < 4; slot++) {
-            expect(find.byKey(Key('monitor-slot:0:$slot')), findsOneWidget);
-          }
+          expect(
+            find.byKey(const ValueKey('monitor-lane:0:1')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('monitor-lane:0:2')),
+            findsOneWidget,
+          );
           expect(
             find.descendant(of: slots, matching: find.text('prefill')),
             findsOneWidget,
           );
           expect(
-            find.descendant(of: slots, matching: find.text('32 / 100')),
+            find.descendant(of: slots, matching: find.text('32 / 100 token')),
             findsOneWidget,
           );
           expect(
@@ -159,10 +163,6 @@ void main() {
           expect(
             find.descendant(of: slots, matching: find.text('6 token')),
             findsOneWidget,
-          );
-          expect(
-            find.descendant(of: slots, matching: find.text('空闲')),
-            findsNWidgets(2),
           );
           expect(find.byKey(const Key('monitor-summary:0')), findsOneWidget);
           expect(find.text('decode 50.0'), findsNothing);
@@ -250,13 +250,14 @@ void main() {
             find.descendant(of: slots, matching: find.text('排队 —')),
             findsOneWidget,
           );
+          // Without an activity count the remaining lane states are unknown.
           expect(
-            find.descendant(of: slots, matching: find.text('空闲')),
-            findsNothing,
+            find.descendant(of: slots, matching: find.text('运行')),
+            findsOneWidget,
           );
           expect(
-            find.descendant(of: slots, matching: find.text('运行中')),
-            findsNWidgets(4),
+            find.descendant(of: slots, matching: find.text('状态 —')),
+            findsNWidgets(3),
           );
           source.response = RuntimeTelemetry(
             capacity: 4,
@@ -294,10 +295,7 @@ void main() {
           await controller.refresh();
           await tester.pump();
           expect(
-            find.descendant(
-              of: find.byKey(const Key('monitor-slot:0:0')),
-              matching: find.text('9 token'),
-            ),
+            find.descendant(of: slots, matching: find.text('9 token')),
             findsOneWidget,
           );
           expect(
@@ -338,13 +336,13 @@ void main() {
           });
           await controller.refresh();
           await tester.pump();
+          // The waiting request is queued and does not occupy a slot.
           for (final label in ['并发 2', 'prefill', '空闲', '排队 1']) {
             expect(
               find.descendant(of: slots, matching: find.text(label)),
               findsOneWidget,
             );
           }
-          expect(find.byKey(const Key('monitor-slot:0:2')), findsNothing);
           final instance = find.byKey(const Key('monitor-instance:0'));
           Finder reading(String label) =>
               find.descendant(of: instance, matching: find.text(label));
@@ -372,6 +370,15 @@ void main() {
               findsOneWidget,
             );
           }
+          // Collapsing the expanded memory details shrinks the first item;
+          // return to the top so subsequent assertions target that item.
+          await tester.tap(reading('内存明细'));
+          await tester.pumpAndSettle();
+          tester
+              .state<ScrollableState>(find.byType(Scrollable).first)
+              .position
+              .jumpTo(0);
+          await tester.pump();
           source.response = RuntimeTelemetry.splash(
             encoderStatus(
               inputTokens: 285,
@@ -382,33 +389,46 @@ void main() {
           );
           await controller.refresh();
           await tester.pump();
+          await tester.pump();
+          // An encoder with no batch limit labels its activity count; the row
+          // list stays empty because no scoring task is reported yet.
+          expect(reading('活动任务 0'), findsOneWidget);
           expect(
-            find.descendant(of: slots, matching: find.text('活动任务 0')),
+            find.descendant(
+              of: find.byKey(const Key('monitor-slots:0')),
+              matching: find.text('排队 — · 评分任务 7'),
+            ),
+            findsOneWidget,
+          );
+          expect(reading('评分进度未提供'), findsOneWidget);
+          // The legacy slot-grid key is gone; the encoder row list is empty.
+          expect(find.byKey(const ValueKey('monitor-lane:0:0')), findsNothing);
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('monitor-summary:0')),
+              matching: find.text('输入 285'),
+            ),
             findsOneWidget,
           );
           expect(
-            find.descendant(of: slots, matching: find.text('排队 — · 评分任务 7')),
+            find.descendant(
+              of: find.byKey(const Key('monitor-summary:0')),
+              matching: find.text('输出 0（无文本生成）'),
+            ),
             findsOneWidget,
           );
           expect(
-            find.descendant(of: slots, matching: find.text('评分进度未提供')),
-            findsOneWidget,
-          );
-          expect(find.byKey(const Key('monitor-slot:0:0')), findsNothing);
-          expect(
-            find.descendant(of: summary, matching: find.text('输入 285')),
-            findsOneWidget,
-          );
-          expect(
-            find.descendant(of: summary, matching: find.text('输出 0（无文本生成）')),
+            find.descendant(
+              of: find.byKey(const Key('monitor-summary:0')),
+              matching: find.text('decode 不适用'),
+            ),
             findsOneWidget,
           );
           expect(
-            find.descendant(of: summary, matching: find.text('decode 不适用')),
-            findsOneWidget,
-          );
-          expect(
-            find.descendant(of: summary, matching: find.text('GPU 前向 0.579 s')),
+            find.descendant(
+              of: find.byKey(const Key('monitor-summary:0')),
+              matching: find.text('GPU 前向 0.579 s'),
+            ),
             findsOneWidget,
           );
           now = now.add(const Duration(seconds: 1));
@@ -422,8 +442,12 @@ void main() {
           );
           await controller.refresh();
           await tester.pump();
+          await tester.pump();
           expect(
-            find.descendant(of: summary, matching: find.text('prefill 475.0')),
+            find.descendant(
+              of: find.byKey(const Key('monitor-summary:0')),
+              matching: find.text('prefill 475.0'),
+            ),
             findsOneWidget,
           );
           source.response = RuntimeTelemetry.splash({
@@ -438,10 +462,13 @@ void main() {
           await controller.refresh();
           await tester.pump();
           expect(
-            find.descendant(of: slots, matching: find.text('排队 1 · 评分任务 10')),
+            find.descendant(
+              of: find.byKey(const Key('monitor-slots:0')),
+              matching: find.text('排队 1 · 评分任务 10'),
+            ),
             findsOneWidget,
           );
-          final task = find.byKey(const Key('monitor-task:0:41'));
+          final task = find.byKey(const ValueKey('monitor-lane:0:0'));
           expect(
             find.descendant(of: task, matching: find.text('评分中')),
             findsOneWidget,
@@ -450,24 +477,36 @@ void main() {
             find.descendant(of: task, matching: find.text('输入 8192 token')),
             findsOneWidget,
           );
-          expect(find.byKey(const Key('monitor-slot:0:0')), findsNothing);
           expect(
-            find.descendant(of: slots, matching: find.text('评分批量 4')),
+            find.byKey(const ValueKey('monitor-lane:0:1')),
             findsOneWidget,
           );
           expect(
-            find.descendant(of: slots, matching: find.text('排队')),
+            find.descendant(
+              of: find.byKey(const Key('monitor-slots:0')),
+              matching: find.text('评分批量 4'),
+            ),
             findsOneWidget,
           );
           expect(
-            find.descendant(of: slots, matching: find.text('空闲')),
+            find.descendant(
+              of: find.byKey(const Key('monitor-slots:0')),
+              matching: find.text('排队'),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('monitor-slots:0')),
+              matching: find.text('空闲'),
+            ),
             findsAtLeastNWidgets(1),
           );
-          final scoreCards = find.descendant(
-            of: slots,
-            matching: find.byType(ListView),
+          final taskRows = find.descendant(
+            of: find.byKey(const Key('monitor-slots:0')),
+            matching: find.byKey(const ValueKey('monitor-lane:0:0')),
           );
-          expect(tester.widget<ListView>(scoreCards).semanticChildCount, 4);
+          expect(taskRows, findsOneWidget);
           source.response = RuntimeTelemetry.splash({
             ...encoderStatus(completed: 10),
             'features': {'encoder_submit_batch_limit': 1},
@@ -479,8 +518,11 @@ void main() {
           });
           await controller.refresh();
           await tester.pump();
-          expect(tester.widget<ListView>(scoreCards).semanticChildCount, 2);
-          expect(find.byKey(const Key('monitor-task:0:42')), findsOneWidget);
+          expect(taskRows, findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('monitor-lane:0:1')),
+            findsOneWidget,
+          );
           source.response = RuntimeTelemetry.splash({
             ...encoderStatus(completed: 12),
             'features': {'encoder_submit_batch_limit': 4},
@@ -488,12 +530,18 @@ void main() {
           });
           await controller.refresh();
           await tester.pump();
-          expect(find.byKey(const Key('monitor-task:0:41')), findsNothing);
           expect(
-            find.descendant(of: slots, matching: find.text('空闲')),
+            find.byKey(const ValueKey('monitor-lane:0:0')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('monitor-slots:0')),
+              matching: find.text('空闲'),
+            ),
             findsAtLeastNWidgets(1),
           );
-          expect(tester.widget<ListView>(scoreCards).semanticChildCount, 4);
+          expect(taskRows, findsOneWidget);
           source.response = RuntimeTelemetry(
             capacity: 10000,
             running: 0,
@@ -501,25 +549,38 @@ void main() {
           );
           await controller.refresh();
           await tester.pump();
+          tester
+              .state<ScrollableState>(find.byType(Scrollable).first)
+              .position
+              .jumpTo(0);
+          await tester.pump();
           expect(
             find.descendant(of: slots, matching: find.text('并发 10000')),
             findsOneWidget,
           );
-          final visibleSlots = find.descendant(
-            of: slots,
+          final visibleLanes = find.descendant(
+            of: find.byKey(const Key('monitor-slots:0')),
             matching: find.byWidgetPredicate(
               (widget) =>
                   widget.key is ValueKey<String> &&
                   (widget.key! as ValueKey<String>).value.startsWith(
-                    'monitor-slot:0:',
+                    'monitor-lane:0:',
                   ),
             ),
           );
-          expect(visibleSlots.evaluate().length, lessThanOrEqualTo(10));
-          expect(find.byKey(const Key('monitor-slot:0:9999')), findsNothing);
+          expect(visibleLanes.evaluate().length, lessThanOrEqualTo(10));
+          expect(
+            find.byKey(const ValueKey('monitor-lane:0:0')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('monitor-lane:0:9999')),
+            findsNothing,
+          );
           source.fail = true;
           await controller.refresh();
           await tester.pump();
+          expect(controller.readings.first.telemetry, isNull);
           expect(
             find.descendant(of: slots, matching: find.text('空闲')),
             findsNothing,
@@ -532,11 +593,17 @@ void main() {
           await tester.tap(find.byTooltip('下一页'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 30));
-          await tester.scrollUntilVisible(
-            find.text('instance-24'),
-            250,
-            scrollable: find.byType(Scrollable).first,
-          );
+          // Start outside the nested lane list, so the outer list receives the drag.
+          final outer = find.byType(ListView).first;
+          for (
+            var attempt = 0;
+            attempt < 10 && find.text('instance-24').evaluate().isEmpty;
+            attempt++
+          ) {
+            final start = tester.getTopLeft(outer) + const Offset(4, 40);
+            await tester.dragFrom(start, const Offset(0, -250));
+            await tester.pumpAndSettle();
+          }
           expect(find.text('instance-24'), findsOneWidget);
           expect(find.text('instance-0'), findsNothing);
           expect(tester.takeException(), isNull);
