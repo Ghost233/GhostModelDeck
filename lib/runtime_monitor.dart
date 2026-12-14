@@ -113,6 +113,8 @@ class RuntimeTelemetry {
   final String? notice;
 
   static int? splashKvCapacityTokens(Map<String, Object?> status) {
+    final maxContext = _int(status['maximum_context_tokens']);
+    if (maxContext != null && maxContext > 0) return maxContext;
     final kv = _map(status['kv']);
     final pages = _int(kv['pages_allocated']);
     final tokensPerPage = _int(kv['block_tokens']);

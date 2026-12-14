@@ -10,6 +10,7 @@ void main() {
   test('Splash reports fractional request age and allocated KV capacity', () {
     final telemetry = RuntimeTelemetry.splash({
       'scheduler': {'prefilling': 1},
+      'maximum_context_tokens': 524288,
       'kv': {'pages_allocated': 10, 'block_tokens': 32},
       'active_requests': [
         {
@@ -22,7 +23,14 @@ void main() {
         },
       ],
     });
-    expect(telemetry.kvCapacityTokens, 320);
+    expect(telemetry.kvCapacityTokens, 524288);
+    expect(
+      RuntimeTelemetry.splash({
+        'scheduler': {'prefilling': 1},
+        'kv': {'pages_allocated': 10, 'block_tokens': 32},
+      }).kvCapacityTokens,
+      320,
+    );
     expect(telemetry.requests.single.elapsedMs, 1500.5);
   });
 
@@ -137,9 +145,28 @@ void main() {
       expect(find.text('预计 ~10s'), findsOneWidget);
       expect(find.text('已用 2s'), findsOneWidget);
       expect(
-        find.bySemanticsLabel('KV 估算 40 / 100 token；蓝色为上次采样，绿色或青色为新增'),
+        find.bySemanticsLabel('KV 估算 40 / 100 token（上下文上限）；蓝色为上次采样，绿色或青色为新增'),
         findsOneWidget,
       );
+      final busyHeight = tester.getSize(find.byType(LaneRow)).height;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 400,
+              child: LaneRow(
+                idle: true,
+                progress: null,
+                kvCapacityTokens: 100,
+                scale: 1,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('空闲'), findsOneWidget);
+      expect(find.bySemanticsLabel('KV 空闲'), findsOneWidget);
+      expect(tester.getSize(find.byType(LaneRow)).height, busyHeight);
     },
   );
 }

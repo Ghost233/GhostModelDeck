@@ -83,7 +83,7 @@ class LaneRow extends StatelessWidget {
               ],
             ],
           ),
-          if (request != null && !encoder)
+          if (!encoder)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: SizedBox(
@@ -126,13 +126,9 @@ class LaneRow extends StatelessWidget {
 /// KV share bar: prior sample blue, new this sample green (prefill) or cyan
 /// (decode), with amber at 50% and red at 80% of instance KV capacity.
 class _KvBar extends StatelessWidget {
-  const _KvBar({
-    required this.request,
-    required this.progress,
-    required this.capacity,
-  });
+  const _KvBar({this.request, required this.progress, required this.capacity});
 
-  final RequestProgress request;
+  final RequestProgress? request;
   final LaneProgress? progress;
   final int? capacity;
 
@@ -141,9 +137,11 @@ class _KvBar extends StatelessWidget {
     final kv = progress?.kvTokens;
     final prior = progress?.priorKvTokens;
     final usable = capacity != null && capacity! > 0;
-    final description = usable && kv != null
-        ? 'KV 估算 $kv / $capacity token；蓝色为上次采样，绿色或青色为新增'
-        : 'KV 占用或容量未提供';
+    final description = request == null
+        ? 'KV 空闲'
+        : usable && kv != null
+        ? 'KV 估算 $kv / $capacity token（上下文上限）；蓝色为上次采样，绿色或青色为新增'
+        : 'KV 占用或上下文上限未提供';
     return Tooltip(
       message: description,
       child: Semantics(
@@ -154,7 +152,7 @@ class _KvBar extends StatelessWidget {
             painter: _KvBarPainter(
               ratio: usable && kv != null ? kv / capacity! : null,
               priorRatio: usable && prior != null ? prior / capacity! : null,
-              decoding: request.phase == RequestPhase.decode,
+              decoding: request?.phase == RequestPhase.decode,
               trackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
             ),
           ),
