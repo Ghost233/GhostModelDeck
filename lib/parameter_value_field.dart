@@ -72,6 +72,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
   final _focus = FocusNode();
   String? _error;
   bool _customChoice = false;
+  bool _pendingCustomQuantity = false;
   bool get _integer =>
       d.kind == ParameterKind.integer ||
       ['--n-gpu-layers', '--spec-draft-ngl'].contains(d.name);
@@ -115,7 +116,15 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
         (!_focus.hasFocus || widget.disabled || path)) {
       final text = _display(widget.value);
       if (_text.text != text) _text.text = text;
-      _readQuantity();
+      if (_pendingCustomQuantity && widget.value == null && !widget.disabled) {
+        _pendingCustomQuantity = false;
+      } else {
+        _pendingCustomQuantity = false;
+        _readQuantity();
+      }
+      if (widget.value != null && d.choices.contains('${widget.value}')) {
+        _customChoice = false;
+      }
     }
   }
 
@@ -129,11 +138,19 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
   }
 
   void _number(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty &&
+        widget.valueMode == null &&
+        d.name.startsWith('--')) {
+      setState(() => _error = null);
+      widget.onChanged(null);
+      return;
+    }
     final parsed = d.name == 'seed'
-        ? parseGenerationSeed(text)
+        ? parseGenerationSeed(trimmed)
         : _integer
-        ? int.tryParse(text)
-        : double.tryParse(text);
+        ? int.tryParse(trimmed)
+        : double.tryParse(trimmed);
     final value =
         parsed is ExactGenerationSeed || parsed is num && parsed.isFinite
         ? parsed
@@ -141,7 +158,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
     setState(
       () => _error = value == null ? '请输入${_integer ? '整数' : '数值'}' : null,
     );
-    widget.onChanged(value ?? text);
+    widget.onChanged(value ?? trimmed);
   }
 
   Future<void> _pick() async {
@@ -385,6 +402,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
     ],
   );
   void _quantityChanged() {
+    final trimmed = _amount.text.trim();
     widget.onChanged(switch (_quantityMode) {
       'inherit' => null,
       'auto' => 'auto',
@@ -393,24 +411,33 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                 ['--expert-memory', '--ple-memory'].contains(d.name)
             ? 'off'
             : '0',
-      _ => _amount.text.isEmpty ? null : '${_amount.text}$_unit',
+      _ => trimmed.isEmpty ? null : '$trimmed$_unit',
     });
   }
 
-  Widget _quantity() {
+  List<String> _units() {
     final duration = d.kind == ParameterKind.duration;
     final tokens = const {
       '--max-context',
       '--cache-history-spacing',
     }.contains(d.name);
     final secondsOnly = d.name == '--shutdown-timeout';
-    final units = secondsOnly
+    return secondsOnly
         ? ['', 's']
         : duration
         ? ['s', 'm', 'h']
         : tokens
         ? ['', 'K', 'M']
         : ['', 'K', 'KB', 'KiB', 'M', 'MB', 'MiB', 'G', 'GB', 'GiB'];
+  }
+
+  Widget _quantity() {
+    final tokens = const {
+      '--max-context',
+      '--cache-history-spacing',
+    }.contains(d.name);
+    final secondsOnly = d.name == '--shutdown-timeout';
+    final units = _units();
     final unit = units.firstWhere(
       (value) => value.toLowerCase() == _unit.toLowerCase(),
       orElse: () => _unit,
@@ -444,7 +471,19 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
     return Column(
       children: [
         _choice(modes, _quantityMode, (v) {
-          setState(() => _quantityMode = v);
+          setState(() {
+            _quantityMode = v;
+            if (v == 'custom') {
+              if (!units.any((u) => u.toLowerCase() == _unit.toLowerCase())) {
+                _unit = units.first;
+              }
+              _pendingCustomQuantity =
+                  _amount.text.trim().isEmpty && widget.value != null;
+            } else {
+              _pendingCustomQuantity = false;
+              _amount.clear();
+            }
+          });
           _quantityChanged();
         }),
         if (_quantityMode == 'custom')
@@ -462,7 +501,10 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                       decimal: !tokens,
                     ),
                     decoration: const InputDecoration(hintText: '数值'),
-                    onChanged: (_) => _quantityChanged(),
+                    onChanged: (_) {
+                      _pendingCustomQuantity = false;
+                      _quantityChanged();
+                    },
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -699,7 +741,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                     ? '文本优先'
                     : widget.valueMode != null &&
                           widget.valueModeChoices != null
-                    ? _modeLabel!
+                    ? (_modeLabel ?? widget.inheritLabel)
                     : widget.valueMode == ParameterValueMode.off
                     ? '已关闭'
                     : widget.valueMode == ParameterValueMode.inherit ||
@@ -717,13 +759,20 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                 onPressed:
                     widget.disabled ||
                         (widget.valueMode == null
-                            ? value == null
+                            ? (value == null &&
+                                  _quantityMode == 'inherit' &&
+                                  !_customChoice &&
+                                  _error == null)
                             : widget.valueMode == ParameterValueMode.inherit)
                     ? null
                     : () {
                         setState(() {
                           _customChoice = false;
                           _quantityMode = 'inherit';
+                          _unit = '';
+                          _pendingCustomQuantity = false;
+                          _amount.clear();
+                          _tag.clear();
                           _text.clear();
                           _error = null;
                         });
@@ -829,6 +878,7 @@ class _ParameterObjectFieldState extends State<ParameterObjectField> {
   void didUpdateWidget(ParameterObjectField old) {
     super.didUpdateWidget(old);
     if (old.value != widget.value && !_focus.hasFocus) {
+      _error = null;
       _controller.text = widget.value == null
           ? ''
           : widget.value is String

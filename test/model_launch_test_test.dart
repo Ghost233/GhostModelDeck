@@ -330,15 +330,17 @@ void main() {
       await routes.enable(fixture.asset.id);
       addTearDown(routes.close);
       var observedTemporary = false;
+      List<String>? temporaryArguments;
       final observation = catalog.changes.listen((_) {
-        if (runtime.runtimeInstances.any(
-          (v) => v.temporaryTest && v.status == RuntimeInstanceStatus.ready,
-        )) {
-          observedTemporary = true;
-          expect(
-            routes.resolve(routes.publicIdFor(fixture.asset.id)).instance.id,
-            peer.id,
-          );
+        for (final v in runtime.runtimeInstances) {
+          if (v.temporaryTest && v.status == RuntimeInstanceStatus.ready) {
+            observedTemporary = true;
+            temporaryArguments = runtime.actualCommandFor(v.id)?.arguments;
+            expect(
+              routes.resolve(routes.publicIdFor(fixture.asset.id)).instance.id,
+              peer.id,
+            );
+          }
         }
       });
       addTearDown(observation.cancel);
@@ -366,10 +368,7 @@ void main() {
             .every((v) => !v.hasLiveProcess),
         isTrue,
       );
-      expect(
-        runtime.actualCommandFor(runtime.runtimeInstances.last.id)!.arguments,
-        containsAllInOrder(['--max-context', '2048']),
-      );
+      expect(temporaryArguments, containsAllInOrder(['--max-context', '2048']));
       expect(
         fixture.io.httpPaths.where((p) => p == '/v1/chat/completions').length,
         1,
@@ -426,4 +425,76 @@ void main() {
       );
     },
   );
+
+  test('Splash decision model routes testModelLaunch to /v1/systemone and stops temporary instance', () async {
+    final fixture = await SplashRuntimeFixture.create(
+      ordinaryChat: false,
+      supportsSystemone: true,
+    );
+    addTearDown(fixture.close);
+    final cpp = LlamaEngine(
+      library: fixture.library,
+      installationDirectory: Directory('${fixture.root.path}/cpp'),
+    );
+    final catalog = EngineCatalog(
+      library: fixture.library,
+      officialEngine: cpp,
+      useRegistry: ModelUseRegistry(fixture.library),
+      registryFile: File('${fixture.root.path}/engines.json'),
+      splashIO: fixture.io,
+    );
+    addTearDown(() async {
+      await catalog.shutdown();
+      catalog.close();
+      cpp.close();
+    });
+    final registration = await catalog.link(fixture.source.path);
+    await catalog.bindSplashModel(
+      registration.id,
+      fixture.asset.id,
+      fixture.assembly,
+    );
+    final runtime = catalog.runtimeFor(registration.id) as SplashEngine;
+    final result = await testModelLaunch(
+      catalog: catalog,
+      engineId: registration.id,
+      artifact: fixture.asset,
+      configuration: EngineLaunchConfiguration(family: EngineFamily.splash),
+      cancellation: DecisionCancellation(),
+    );
+    expect(result, contains('HTTP 200'));
+    expect(fixture.io.httpPaths, contains('/v1/systemone'));
+    expect(
+      runtime.runtimeInstances.every((instance) => !instance.hasLiveProcess),
+      isTrue,
+    );
+  });
+
+  test('text probe strips conflicting generation keys and disables thinking on llama.cpp', () async {
+    final llama = await LlmTestRuntime.create();
+    addTearDown(llama.close);
+    final llamaResult = await testModelLaunch(
+      catalog: llama.catalog,
+      engineId: EngineCatalog.officialId,
+      artifact: llama.asset,
+      configuration: EngineLaunchConfiguration(
+        generation: GenerationConfiguration({
+          'response_format': {'type': 'json_object'},
+          'stop': ['END'],
+          'reasoning_effort': 'high',
+          'reasoning_budget_tokens': 256,
+          'repeat_penalty': 1.2,
+        }),
+      ),
+      cancellation: DecisionCancellation(),
+    );
+    expect(llamaResult, contains('HTTP 200'));
+    final llamaBody = llama.io.bodies.last;
+    expect(llamaBody['reasoning_effort'], 'none');
+    expect(llamaBody.containsKey('reasoning_budget_tokens'), isFalse);
+    expect(llamaBody.containsKey('response_format'), isFalse);
+    expect(llamaBody.containsKey('chat_template_kwargs'), isFalse);
+    expect(llamaBody.containsKey('stop'), isFalse);
+    expect(llamaBody['repeat_penalty'], 1.2);
+  });
 }

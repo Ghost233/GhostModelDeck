@@ -72,6 +72,20 @@ Future<String> testModelLaunch({
         assembly: splashAssembly,
       );
       instanceId = instance.id;
+      if (artifact.kind == AssetKind.decision) {
+        await runtime.decide(
+          instanceId,
+          DecisionRequest(
+            state: 'A short connection test.',
+            instructions: 'Choose one option.',
+            options: {'keep': 'Keep', 'change': 'Change'},
+          ),
+          timeout: const Duration(seconds: 30),
+          cancellation: cancellation,
+        );
+        if (cancellation.isCancelled) throw StateError('测试已取消');
+        return '测试通过 · HTTP 200 · 测试实例已停止';
+      }
       model = '';
       endpoint = Uri();
       body = {};
@@ -126,18 +140,37 @@ Future<String> testModelLaunch({
             };
     }
     if (decision == null && artifact.kind != AssetKind.embedding) {
+      final Map<String, Object> translated;
+      try {
+        translated = configuration.generation.nativeValues(
+          splash: runtime is SplashEngine,
+        );
+      } on FormatException catch (error) {
+        // Preserve the public HTTP 400 rejection contract without sending upstream.
+        throw StateError('测试失败（HTTP 400）：${error.message}');
+      }
+      translated
+        ..remove('response_format')
+        ..remove('stop')
+        ..remove('reasoning_effort');
+      if (runtime is LlamaEngine) {
+        translated.remove('reasoning_budget_tokens');
+      } else if (runtime is SplashEngine) {
+        translated.remove('thinking_token_budget');
+      }
       body = {
-        ...configuration.generation.values,
+        ...translated,
         // A thinking model spends the probe's whole output budget on
         // reasoning and returns an empty message, which the text protocol
         // rejects as an invalid response. The probe only has to prove the
-        // instance answers with text, so Splash runs it with thinking off.
+        // instance answers with text, so Splash/llama.cpp run it with thinking off.
         // Other engines do not take this field and keep their own behaviour.
         if (runtime is SplashEngine)
           'chat_template_kwargs': {
             ...inheritedTemplateSwitches(configuration),
             'enable_thinking': false,
           },
+        if (runtime is LlamaEngine) 'reasoning_effort': 'none',
         ...body,
       };
     }
@@ -210,8 +243,16 @@ Future<String> testModelLaunch({
     } catch (error) {
       cleanupErrors.add(error);
     }
-    gateway?.close();
-    routes?.close();
+    try {
+      gateway?.close();
+    } catch (error) {
+      cleanupErrors.add(error);
+    }
+    try {
+      routes?.close();
+    } catch (error) {
+      cleanupErrors.add(error);
+    }
     if (instanceId != null) {
       try {
         await runtime.stop(instanceId);

@@ -723,7 +723,7 @@ class EngineParameterDefinitions {
       'resources',
       ParameterKind.text,
       choices: ['auto', 'all', '0'],
-      initial: 'auto',
+      initial: '99',
       help: '自动、全部或指定整数层数。',
     ),
     EngineParameterDefinition(
@@ -732,6 +732,7 @@ class EngineParameterDefinitions {
       'compute',
       ParameterKind.choice,
       choices: ['MTL0', 'none'],
+      initial: 'MTL0',
       help: 'Metal MTL0 或 CPU；其他实际设备可从当前帮助中识别。',
     ),
     EngineParameterDefinition(

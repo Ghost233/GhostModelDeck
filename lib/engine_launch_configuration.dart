@@ -29,13 +29,9 @@ class EngineLaunchConfiguration {
                  : const <String, String>{}),
        );
 
-  static const formLabels = {
-    '--ctx-size': '上下文大小',
-    '--batch-size': '批量大小',
-    '--ubatch-size': '微批量大小',
-    '--parallel': '并行数量',
-    '--n-gpu-layers': 'GPU 层数',
-    '--device': '设备',
+  static Map<String, String> get formLabels => {
+    for (final key in initialValues.keys)
+      key: labelsFor(EngineFamily.llamaCpp)[key] ?? key,
   };
   static const initialValues = {
     '--ctx-size': '4096',
@@ -46,17 +42,20 @@ class EngineLaunchConfiguration {
     '--device': 'MTL0',
   };
 
-  static const omlxFormLabels = {
-    '--max-concurrent-requests': '最大并发请求数',
-    '--memory-guard': '内存保护级别',
-    '--hot-cache-max-size': '内存缓存上限',
-  };
-  static const splashFormLabels = {
-    '--max-context': '最大上下文',
-    '--max-memory': '最大内存',
-    '--kv-format': 'KV 缓存格式',
-    '--queue-size': '同时接纳请求数',
-  };
+  static Map<String, String> get omlxFormLabels => labelsFor(EngineFamily.omlx);
+  static Map<String, String> get splashFormLabels {
+    final all = labelsFor(EngineFamily.splash);
+    return {
+      for (final key in const [
+        '--max-context',
+        '--max-memory',
+        '--kv-format',
+        '--queue-size',
+      ])
+        if (all.containsKey(key)) key: all[key]!,
+    };
+  }
+
   static Map<String, String> labelsFor(EngineFamily family) => {
     for (final field in EngineParameterDefinitions.known(family))
       if (!field.managed) field.name: field.label,
@@ -196,16 +195,58 @@ class EngineLaunchConfiguration {
       ).arguments;
     } on LaunchArgumentTextException {
       return null;
+    } on FormatException {
+      return null;
     }
+    final definitions = {
+      for (final field in EngineParameterDefinitions.forEngine(
+        family,
+        recognition: rules,
+      ))
+        field.name: field,
+    };
+    final negativeFlags = {
+      for (final field in definitions.values)
+        if (field.negativeFlag != null)
+          rules.canonicalName(field.negativeFlag!),
+    };
+    final target = rules.canonicalName(name);
     String? value;
     for (var i = 0; i < arguments.length; i++) {
-      final pieces = arguments[i].split('=');
-      if (rules.canonicalName(pieces.first) != name) continue;
-      value = pieces.length > 1
-          ? pieces.skip(1).join('=')
-          : i + 1 < arguments.length
-          ? arguments[++i]
-          : null;
+      final token = arguments[i];
+      if (token == '--') break;
+      final sep = token.indexOf('=');
+      final rawOpt = sep < 0 ? token : token.substring(0, sep);
+      final canonical = rules.canonicalName(rawOpt);
+      if (sep >= 0) {
+        if (canonical == target) value = token.substring(sep + 1);
+        continue;
+      }
+      final def = definitions[canonical];
+      final desc = rules.descriptionFor(rawOpt);
+      final int arity;
+      if (def?.kind == ParameterKind.flag ||
+          negativeFlags.contains(canonical)) {
+        arity = 0;
+      } else if (def?.kind == ParameterKind.tuple) {
+        arity = def!.valueHints.length;
+      } else if (desc != null && desc.valueHint.isNotEmpty) {
+        arity = desc.valueHint.split(RegExp(r'\s+')).length;
+      } else if (def != null) {
+        arity = 1;
+      } else if (_looksLikeOption(rawOpt) &&
+          i + 1 < arguments.length &&
+          !_looksLikeOption(arguments[i + 1])) {
+        arity = 1;
+      } else {
+        arity = 0;
+      }
+      if (canonical == target) {
+        value = arity > 0 && i + 1 < arguments.length ? arguments[i + 1] : null;
+      }
+      for (var k = 0; k < arity && i + 1 < arguments.length; k++) {
+        i++;
+      }
     }
     return value;
   }
@@ -251,13 +292,19 @@ class EngineLaunchConfiguration {
     if (family == EngineFamily.llamaCpp) {
       for (var index = 0; index < tokens.length; index++) {
         final parts = tokens[index].value.split('=');
-        if (parts.first == '--spec-default') ngram.add('ngram-mod');
-        if (rules.canonicalName(parts.first) != '--spec-type') continue;
+        final canonical = rules.canonicalName(parts.first);
+        if (canonical == '--spec-default') {
+          textSpecType = true;
+          ngram.add('ngram-mod');
+          continue;
+        }
+        if (canonical != '--spec-type') continue;
         textSpecType = true;
+        ngram.clear();
         final value = parts.length > 1
             ? parts.skip(1).join('=')
-            : index + 1 < tokens.length
-            ? tokens[index + 1].value
+            : index + 1 < tokens.length && _isValue(tokens[index + 1])
+            ? tokens[++index].value
             : '';
         ngram.addAll(value.split(',').where((s) => s.startsWith('ngram-')));
       }
@@ -309,10 +356,11 @@ class EngineLaunchConfiguration {
       final canonical = rules.canonicalName(name);
       if (family != EngineFamily.splash ||
           rules.recognizes(name) ||
-          !name.startsWith('--')) {
+          !name.startsWith('--') ||
+          name.length <= 2) {
         return canonical;
       }
-      final matches =
+      var matches =
           {
                 ...rules.parameters.keys,
                 ...managed.keys,
@@ -321,6 +369,12 @@ class EngineLaunchConfiguration {
               .where((option) => option.startsWith(name))
               .map(rules.canonicalName)
               .toSet();
+      if (matches.isEmpty) {
+        matches = definitions.keys
+            .where((option) => option.startsWith(name))
+            .map(rules.canonicalName)
+            .toSet();
+      }
       return matches.length == 1 ? matches.single : canonical;
     }
 
@@ -414,7 +468,9 @@ class EngineLaunchConfiguration {
           controlled == EngineParameterDefinitions.retiredSplashQuantizedFfn) {
         notices.add('$name 已移除；原配置保留，本次启动不传递此参数。');
         overridden.add(controlled);
-        if (!argument.contains('=') &&
+        if (definitions[controlled]?.kind != ParameterKind.flag &&
+            rules.descriptionFor(controlled)?.valueHint.isEmpty != true &&
+            !argument.contains('=') &&
             index + 1 < tokens.length &&
             _isValue(tokens[index + 1])) {
           index++;
@@ -429,6 +485,7 @@ class EngineLaunchConfiguration {
                   controlled.startsWith('--spec-draft-')))) {
         final flagOnly =
             _llamaModelPresets.contains(controlled) ||
+            definitions[controlled]?.kind == ParameterKind.flag ||
             [
               '--spec-default',
               '--spec-draft-backend-sampling',
@@ -446,31 +503,23 @@ class EngineLaunchConfiguration {
       }
       if (family == EngineFamily.splash &&
           drafter?.enabled == false &&
-          name.startsWith('--compact-draft-')) {
+          controlled.startsWith('--compact-draft-')) {
         notices.add('$name 已保留；草稿关闭时不应用。');
-        if (!argument.contains('=') &&
+        if (definitions[controlled]?.kind != ParameterKind.flag &&
+            !argument.contains('=') &&
             index + 1 < tokens.length &&
             _isValue(tokens[index + 1])) {
           index++;
         }
         continue;
       }
-      if (family == EngineFamily.splash &&
-          name.startsWith('--') &&
-          name.length > 2 &&
-          !rules.recognizes(name)) {
-        final matches = rules.parameters.keys
-            .where((option) => option.startsWith(name))
-            .map(rules.canonicalName)
-            .toSet();
-        if (matches.length == 1 && managed.containsKey(matches.single)) {
-          controlled = matches.single;
-        }
-      }
-      if (managed.containsKey(controlled)) {
+      if (managed.containsKey(controlled) ||
+          definitions[controlled]?.managed == true) {
         managedNames.add(controlled);
         if (controlled == '--spec-type') overridden.add(controlled);
-        if (!argument.contains('=') &&
+        final isFlag = definitions[controlled]?.kind == ParameterKind.flag;
+        if (!isFlag &&
+            !argument.contains('=') &&
             index + 1 < tokens.length &&
             _isValue(tokens[index + 1])) {
           index++;
@@ -605,7 +654,9 @@ class EngineLaunchConfiguration {
               ? '$name 由软件管理；在实例运行时分配实际值。'
               : heldModelTokenizer && name == '--tokenizer'
               ? '--tokenizer 由锁定的模型目录提供，文本设置不应用。'
-              : '$name 由软件管理，实际采用 ${managed[name]}',
+              : managed.containsKey(name)
+              ? '$name 由软件管理，实际采用 ${managed[name]}'
+              : '$name 由软件管理；文本设置保留，不直接应用。',
         ...notices,
       ],
       arguments: [
@@ -655,10 +706,10 @@ class EngineLaunchConfiguration {
     if (value == null || value.isEmpty) {
       return '$name 缺少值，仍保留并交由引擎判断。';
     }
+    final definition = EngineParameterDefinitions.known(family)
+        .where((d) => d.name == name)
+        .firstOrNull;
     if (family == EngineFamily.llamaCpp && !formLabels.containsKey(name)) {
-      final definition = EngineParameterDefinitions.known(family)
-          .where((d) => d.name == name)
-          .firstOrNull;
       if (definition?.kind == ParameterKind.integer &&
           int.tryParse(value) == null) {
         return '$name 通常需要整数值，仍保留并交由引擎判断。';

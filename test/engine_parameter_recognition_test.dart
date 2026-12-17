@@ -11,9 +11,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/engine_catalog.dart';
 import 'package:ghost_model_deck/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/engine_launch_editor.dart';
+import 'package:ghost_model_deck/engine_parameter_definitions.dart';
 import 'package:ghost_model_deck/engine_parameter_recognition.dart';
 import 'package:ghost_model_deck/engine_page.dart';
 import 'package:ghost_model_deck/engine_runtime.dart';
+import 'package:ghost_model_deck/launch_argument_text.dart';
 import 'package:ghost_model_deck/llama_engine.dart';
 import 'package:ghost_model_deck/model_library.dart';
 import 'package:ghost_model_deck/model_use_registry.dart';
@@ -1628,6 +1630,122 @@ print(json.dumps(vars(p.parse_args())))
       expect(tester.takeException(), isNull);
     },
   );
+
+  group('T8 configuration, help recognition and drafter hardening', () {
+    test('initialValues matches EngineParameterDefinitions.llama defaults', () {
+      final defs = {
+        for (final d in EngineParameterDefinitions.llama) d.name: d,
+      };
+      for (final entry in EngineLaunchConfiguration.initialValues.entries) {
+        expect(defs[entry.key]?.initial, entry.value, reason: entry.key);
+      }
+    });
+
+    test(
+      'argumentValue catches FormatException and scans option/value pairs',
+      () {
+        final corrupt = EngineLaunchConfiguration(
+          formValues: const {'--no-webui': 'not-a-bool'},
+        );
+        expect(corrupt.argumentValue('--ctx-size'), isNull);
+
+        final paired = EngineLaunchConfiguration(
+          argumentText: '--extra-path --ctx-size --unknown --ctx-size 8192',
+        );
+        expect(paired.argumentValue('--ctx-size'), '8192');
+      },
+    );
+
+    test('Splash managed: true options and prefix abbreviations cannot be bypassed', () {
+      final cmd = EngineLaunchConfiguration(
+        family: EngineFamily.splash,
+        argumentText: '--cache-d /evil/cache --ann --max-context 16K',
+      ).command(executable: 'splash', modelPath: '/m');
+      expect(cmd.arguments, isNot(contains('/evil/cache')));
+      expect(cmd.arguments, isNot(contains('--announce-served-name')));
+      expect(cmd.arguments, containsAllInOrder(['--max-context', '16K']));
+    });
+
+    test('--spec_default / --spec-type follow last-wins priority and bare -- is ignored', () {
+      final cleared = EngineLaunchConfiguration(
+        argumentText: '--spec_default --spec-type none',
+      ).command(executable: 'llama', modelPath: '/m');
+      final specIndex = cleared.arguments.indexOf('--spec-type');
+      expect(specIndex, greaterThanOrEqualTo(0));
+      expect(cleared.arguments[specIndex + 1], 'none');
+
+      final bare = EngineLaunchConfiguration(
+        family: EngineFamily.splash,
+        argumentText: '-- --max-context 8K',
+      ).command(executable: 'splash', modelPath: '/m');
+      expect(bare.arguments, containsAllInOrder(['--', '--max-context', '8K']));
+    });
+
+    test('parseLaunchArgumentText handles CRLF line continuations', () {
+      final tokens = parseLaunchArgumentText(
+        '--ctx-size \\\r\n4096 "--note \\\r\nok"',
+      );
+      expect(tokens.map((t) => t.value).toList(), [
+        '--ctx-size',
+        '4096',
+        '--note ok',
+      ]);
+    });
+
+    test('checkLlamaDrafterFiles supports uppercase .GGUF and symlinked split shards', () async {
+      final root = await Directory.systemTemp.createTemp('gmd-drafter-t8-');
+      addTearDown(() => root.delete(recursive: true));
+      final blob1 = File('${root.path}/blob-a')..writeAsBytesSync([1]);
+      final blob2 = File('${root.path}/blob-b')..writeAsBytesSync([2]);
+      final shard1 = await Link('${root.path}/draft-00001-of-00002.GGUF')
+          .create(blob1.path);
+      await Link('${root.path}/draft-00002-of-00002.GGUF').create(blob2.path);
+
+      final files = await checkLlamaDrafterFiles(
+        DrafterConfiguration(
+          enabled: true,
+          mode: 'draft-simple',
+          path: shard1.path,
+        ),
+      );
+      expect(files, [
+        await blob1.resolveSymbolicLinks(),
+        await blob2.resolveSymbolicLinks(),
+      ]);
+    });
+
+    test('fromHelp supports hyphenated valueHints, argparse -p PORT, --port PORT and --flag=VALUE', () {
+      final rules = EngineParameterRecognition.fromHelp(
+        '  --kv-pair K-V           key value hint\r\n'
+        '  --encoding utf-8        encoding hint\r\n'
+        '  --file <file-path>      file path hint\r\n'
+        '  -p PORT, --port PORT    listen port\r\n'
+        '  --mode=VALUE            mode value\r\n',
+        version: '1.0',
+        family: EngineFamily.omlx,
+      );
+      expect(
+        rules.status,
+        EngineHelpStatus.partial,
+      ); // missing built-in omlx flags
+      expect(rules.recognizes('--kv-pair'), isTrue);
+      expect(rules.descriptionFor('--kv-pair')?.valueHint, 'K-V');
+      expect(rules.recognizes('--encoding'), isTrue);
+      expect(rules.recognizes('--file'), isTrue);
+      expect(rules.canonicalName('-p'), '--port');
+      expect(rules.descriptionFor('--port')?.valueHint, 'PORT');
+      expect(rules.recognizes('--mode'), isTrue);
+      expect(rules.descriptionFor('--mode')?.valueHint, 'VALUE');
+
+      final bad = EngineParameterRecognition.fromHelp(
+        '  --foo --bar             invalid unseparated flags\n',
+        version: '1.0',
+        family: EngineFamily.omlx,
+      );
+      expect(bad.recognizes('--foo'), isFalse);
+      expect(bad.status, EngineHelpStatus.unavailable);
+    });
+  });
 }
 
 const _currentHelp = '''----- common params -----

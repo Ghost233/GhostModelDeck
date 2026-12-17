@@ -93,8 +93,20 @@ Future<List<String>> checkLlamaDrafterFiles(
   } on FileSystemException {
     throw FormatException('草稿模型文件不存在：$requested');
   }
-  final name = canonical.split(Platform.pathSeparator).last;
-  final split = RegExp(r'^(.*)-(\d{5})-of-(\d{5})\.gguf$').firstMatch(name);
+  if (await Directory(canonical).exists()) {
+    throw FormatException('草稿模型路径不是文件：$requested');
+  }
+  final shardPattern = RegExp(
+    r'^(.*)-(\d{5})-of-(\d{5})(\.gguf)$',
+    caseSensitive: false,
+  );
+  final logicalName = requested.split(Platform.pathSeparator).last;
+  final canonicalName = canonical.split(Platform.pathSeparator).last;
+  final logicalSplit = shardPattern.firstMatch(logicalName);
+  final split = logicalSplit ?? shardPattern.firstMatch(canonicalName);
+  final baseDir = logicalSplit != null
+      ? File(requested).parent.path
+      : File(canonical).parent.path;
   final paths = <String>[];
   if (split != null) {
     final number = int.parse(split[2]!);
@@ -104,8 +116,8 @@ Future<List<String>> checkLlamaDrafterFiles(
     }
     for (var index = 1; index <= count; index++) {
       paths.add(
-        '${File(canonical).parent.path}/${split[1]}-'
-        '${index.toString().padLeft(5, '0')}-of-${split[3]}.gguf',
+        '$baseDir/${split[1]}-'
+        '${index.toString().padLeft(5, '0')}-of-${split[3]}${split[4]}',
       );
     }
   } else {
@@ -115,7 +127,16 @@ Future<List<String>> checkLlamaDrafterFiles(
   for (final path in paths) {
     final file = File(path);
     if (!await file.exists()) throw FormatException('草稿模型缺少分片：$path');
-    result.add(await file.resolveSymbolicLinks());
+    final String resolved;
+    try {
+      resolved = await file.resolveSymbolicLinks();
+    } on FileSystemException {
+      throw FormatException('草稿模型缺少分片：$path');
+    }
+    if (await Directory(resolved).exists()) {
+      throw FormatException('草稿模型分片不是文件：$path');
+    }
+    result.add(resolved);
   }
   return List.unmodifiable(result);
 }

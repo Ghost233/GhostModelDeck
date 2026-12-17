@@ -381,7 +381,8 @@ class GenerationSettingsFields extends StatelessWidget {
         } else if (f.name == 'preserve_thinking' &&
             _template.containsKey('preserve_thinking')) {
           final next = Map<String, Object?>.from(values);
-          next['chat_template_kwargs'] = _template..remove('preserve_thinking');
+          next['chat_template_kwargs'] = Map<String, Object?>.from(_template)
+            ..remove('preserve_thinking');
           if (v == null) {
             next.remove(f.name);
           } else {
@@ -568,13 +569,45 @@ class _ParameterEditorState extends State<ParameterEditor> {
 
   int _capacityPage = 0;
   static const _invertedFlags = {'--disable-ane', '--no-webui'};
-  List<EngineParameterDefinition> get _definitions =>
+  List<EngineParameterDefinition>? _cachedDefinitions;
+  Map<String, String>? _cachedGroups;
+  List<String>? _cachedChanges;
+
+  @override
+  void initState() {
+    super.initState();
+    _cachedDefinitions = _computeDefinitions();
+    _cachedGroups = _computeGroups();
+  }
+
+  @override
+  void didUpdateWidget(ParameterEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _cachedChanges = null;
+    if (oldWidget.family != widget.family ||
+        oldWidget.recognition != widget.recognition ||
+        oldWidget.splashModel != widget.splashModel) {
+      _cachedDefinitions = _computeDefinitions();
+      _cachedGroups = _computeGroups();
+    } else if (oldWidget.showGeneration != widget.showGeneration ||
+        oldWidget.showDrafter != widget.showDrafter ||
+        (oldWidget.splashVision != null) != (widget.splashVision != null) ||
+        (oldWidget.argumentEditor != null) != (widget.argumentEditor != null)) {
+      _cachedGroups = _computeGroups();
+    }
+  }
+
+  List<EngineParameterDefinition> _computeDefinitions() =>
       EngineParameterDefinitions.forEngine(
         widget.family,
         recognition: widget.recognition,
         splashModel: widget.splashModel,
       );
-  Map<String, String> get _groups => {
+
+  List<EngineParameterDefinition> get _definitions =>
+      _cachedDefinitions ??= _computeDefinitions();
+
+  Map<String, String> _computeGroups() => {
     if (widget.showGeneration)
       for (final key in _generationGroups.keys)
         if (generationFields(widget.family).any((f) => f.group == key))
@@ -589,6 +622,8 @@ class _ParameterEditorState extends State<ParameterEditor> {
     if (widget.splashVision != null) 'vision': '视觉输入',
     if (widget.argumentEditor != null) 'command': '参数文本与命令',
   };
+
+  Map<String, String> get _groups => _cachedGroups ??= _computeGroups();
   void _setForm(String key, Object? value) {
     final next = Map<String, String>.from(widget.formValues);
     if (key == '--chat-template-file' &&
@@ -1214,7 +1249,7 @@ class _ParameterEditorState extends State<ParameterEditor> {
       _groupBody(id),
     ],
   );
-  List<String> get _changes => [
+  List<String> get _changes => _cachedChanges ??= [
     if (widget.splashVision != widget.initialSplashVision) '加载 · 视觉输入',
     if (jsonEncode(widget.drafter?.toJson()) !=
         jsonEncode(widget.initialDrafter?.toJson()))
@@ -1230,13 +1265,17 @@ class _ParameterEditorState extends State<ParameterEditor> {
       ...widget.generationValues.keys,
       ...widget.initialGenerationValues.keys,
     })
-      if (jsonEncode(widget.generationValues[key]) !=
-          jsonEncode(widget.initialGenerationValues[key]))
+      if (widget.generationValues.containsKey(key) !=
+              widget.initialGenerationValues.containsKey(key) ||
+          jsonEncode(widget.generationValues[key]) !=
+              jsonEncode(widget.initialGenerationValues[key]))
         '生成 · ${_generationFields.where((f) => f.name == key).firstOrNull?.label ?? key}',
   ];
-  Widget _summary() {
+  Widget _summary({void Function(int page)? onPageChanged}) {
     final pages = (widget.capacityChanges.length / 5).ceil();
     final page = _capacityPage.clamp(0, pages == 0 ? 0 : pages - 1);
+    final updatePage =
+        onPageChanged ?? (next) => setState(() => _capacityPage = next);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1282,16 +1321,14 @@ class _ParameterEditorState extends State<ParameterEditor> {
             Row(
               children: [
                 TextButton(
-                  onPressed: page == 0
-                      ? null
-                      : () => setState(() => _capacityPage = page - 1),
+                  onPressed: page == 0 ? null : () => updatePage(page - 1),
                   child: const Text('上一页'),
                 ),
                 Text('${page + 1} / $pages'),
                 TextButton(
                   onPressed: page + 1 == pages
                       ? null
-                      : () => setState(() => _capacityPage = page + 1),
+                      : () => updatePage(page + 1),
                   child: const Text('下一页'),
                 ),
               ],
@@ -1303,6 +1340,7 @@ class _ParameterEditorState extends State<ParameterEditor> {
 
   @override
   Widget build(BuildContext context) {
+    _cachedChanges = null;
     final groups = _groups;
     final selected = groups.containsKey(_selected)
         ? _selected!
@@ -1331,7 +1369,19 @@ class _ParameterEditorState extends State<ParameterEditor> {
                     title: const Text('修改与生效'),
                     content: SizedBox(
                       width: 380,
-                      child: SingleChildScrollView(child: _summary()),
+                      child: StatefulBuilder(
+                        builder: (context, setDialogState) =>
+                            SingleChildScrollView(
+                              child: _summary(
+                                onPageChanged: (next) {
+                                  if (mounted) {
+                                    setState(() => _capacityPage = next);
+                                  }
+                                  setDialogState(() {});
+                                },
+                              ),
+                            ),
+                      ),
                     ),
                     actions: [
                       TextButton(
@@ -1387,7 +1437,7 @@ class _ParameterEditorState extends State<ParameterEditor> {
                 const VerticalDivider(width: 24),
                 Expanded(
                   child: SingleChildScrollView(
-                    key: ValueKey('parameter-scroll:$selected:$_query'),
+                    key: ValueKey('parameter-scroll:$selected'),
                     padding: const EdgeInsets.only(right: 12, bottom: 20),
                     child: _query.isEmpty
                         ? _section(selected)

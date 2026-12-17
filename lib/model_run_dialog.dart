@@ -99,12 +99,12 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
   String? _error;
   bool _working = false;
   bool _testing = false;
+  bool _saving = false;
   bool _loading = true;
   EngineLaunchCommand? _preview;
   bool _previewBlocked = false;
   final _formValues = <String, String>{};
   Map<String, Object?> _generationValues = {};
-  String? _generationError;
   EngineLaunchConfiguration? _baseline;
   final _argumentText = TextEditingController();
   DrafterConfiguration? _drafter;
@@ -117,27 +117,33 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
   EngineLaunchConfiguration? _defaults;
   DecisionCancellation? _testCancellation;
   String? _result;
-  EngineLaunchConfiguration? get _draft {
-    if (_defaults == null) return null;
+  ({EngineLaunchConfiguration? draft, String? generationError})
+  _evaluateDraft() {
+    if (_defaults == null) return (draft: null, generationError: null);
     GenerationConfiguration generation;
+    String? generationError;
     try {
       generation = GenerationConfiguration.fromJson(_generationValues);
       generation.nativeValues(splash: _defaults!.family == EngineFamily.splash);
-      _generationError = null;
     } on FormatException catch (error) {
-      _generationError = error.message;
+      generationError = error.message;
       generation =
           _baseline?.generation ?? const GenerationConfiguration.empty();
     }
-    return EngineLaunchConfiguration(
-      family: _defaults!.family,
-      formValues: _formValues,
-      argumentText: _argumentText.text,
-      drafter: _drafter,
-      splashVision: _splashVision,
-      generation: generation,
+    return (
+      draft: EngineLaunchConfiguration(
+        family: _defaults!.family,
+        formValues: _formValues,
+        argumentText: _argumentText.text,
+        drafter: _drafter,
+        splashVision: _splashVision,
+        generation: generation,
+      ),
+      generationError: generationError,
     );
   }
+
+  EngineLaunchConfiguration? get _draft => _evaluateDraft().draft;
 
   void _loadDraft(String? engineId) {
     _visionDetectionGeneration++;
@@ -281,16 +287,17 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
     String? engineId, {
     bool rememberCurrent = true,
   }) async {
-    if (_generationError != null) {
-      setState(() => _error = _generationError);
+    final (:draft, :generationError) = _evaluateDraft();
+    if (generationError != null) {
+      setState(() => _error = generationError);
       return;
     }
     if (rememberCurrent &&
         _engineId != null &&
         _configurationAsset != null &&
-        _draft != null) {
+        draft != null) {
       _drafts['$_engineId/${_configurationAsset!.id}'] = (
-        configuration: _draft!,
+        configuration: draft,
         legacyDrafter: _legacyDrafter,
       );
     }
@@ -301,21 +308,23 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
       _error = null;
       _previewBlocked = false;
     });
-    _previewGeneration++;
+    final generation = ++_previewGeneration;
     _loadDraft(engineId);
     try {
       if (engineId != null) await widget.catalog.readParameters(engineId);
       final preview = await _previewFor(engineId);
-      if (mounted) setState(() => _preview = preview);
+      if (mounted && generation == _previewGeneration) {
+        setState(() => _preview = preview);
+      }
     } catch (error) {
-      if (mounted) {
+      if (mounted && generation == _previewGeneration) {
         setState(() {
           _error = error.toString();
           _previewBlocked = error is LaunchArgumentTextException;
         });
       }
     } finally {
-      if (mounted) {
+      if (mounted && generation == _previewGeneration) {
         setState(() => _loading = false);
         unawaited(_detectVision(initialize: true));
       }
@@ -385,19 +394,20 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
   Future<void> _submit({required bool test}) async {
     final id = _engineId;
     final asset = _configurationAsset;
-    final draft = _draft;
+    final (:draft, :generationError) = _evaluateDraft();
     if (_working ||
         _loading ||
         _detectingVision ||
         id == null ||
         asset == null ||
         draft == null ||
-        _generationError != null) {
+        generationError != null) {
       return;
     }
     setState(() {
       _working = true;
       _testing = test;
+      _saving = !test;
       _error = null;
       _result = null;
     });
@@ -457,6 +467,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
         setState(() {
           _working = false;
           _testing = false;
+          _saving = false;
         });
       }
     }
@@ -465,14 +476,15 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
   int _previewGeneration = 0;
   bool _engineExplicitlySelected = false;
   Future<void> _selectModel(String id) async {
-    if (_generationError != null) {
-      setState(() => _error = _generationError);
+    final (:draft, :generationError) = _evaluateDraft();
+    if (generationError != null) {
+      setState(() => _error = generationError);
       return;
     }
     final current = _configurationAsset;
-    if (_engineId != null && current != null && _draft != null) {
+    if (_engineId != null && current != null && draft != null) {
       _drafts['$_engineId/${current.id}'] = (
-        configuration: _draft!,
+        configuration: draft,
         legacyDrafter: _legacyDrafter,
       );
     }
@@ -484,7 +496,9 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
         artifacts: [asset],
       );
       _package = LocalModelPackage(
-        directoryPath: File(asset.files.first.path).parent.path,
+        directoryPath: asset.files.isEmpty
+            ? _package.directoryPath
+            : File(asset.files.first.path).parent.path,
         name: asset.name,
         variants: [_variant],
         details: [],
@@ -565,7 +579,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
         .where((e) => e.status == LlamaInstallationStatus.installed)
         .toList();
     final asset = _configurationAsset;
-    final draft = _draft;
+    final (:draft, :generationError) = _evaluateDraft();
     final entry = entries.where((e) => e.id == _engineId).firstOrNull;
     final runtime = entry == null ? null : widget.catalog.runtimeFor(entry.id);
     final activeRuntime = widget.initialInstanceId == null
@@ -591,11 +605,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
               ) ??
               const <({String label, int? before, int? after})>[];
     final busy = _working || _loading;
-    final decisionModel = [
-      'kev',
-      'vllm-d3',
-      'laya',
-    ].contains(asset?.decisionType);
+    final decisionModel = asset?.kind == AssetKind.decision;
     final choices = widget.modelChoices;
     return PopScope(
       canPop: !_working,
@@ -871,17 +881,17 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                         ),
                 ),
                 if (_working) const LinearProgressIndicator(minHeight: 2),
-                if (_generationError != null ||
+                if (generationError != null ||
                     _error != null ||
                     _result != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Text(
-                      _generationError ?? _error ?? _result!,
+                      generationError ?? _error ?? _result!,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: _generationError != null || _error != null
+                        color: generationError != null || _error != null
                             ? theme.colorScheme.error
                             : null,
                       ),
@@ -893,7 +903,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                     Expanded(
                       child: Text(
                         '保存配置不启动模型；生成默认值用于下一次请求。\n'
-                        '${asset?.kind != AssetKind.embedding && !decisionModel ? '测试运行仅本次输出上限 $modelLaunchTestMaxTokens token，只验证能否返回正文（Splash 关闭思考）。' : ''}'
+                        '${asset?.kind != AssetKind.embedding && !decisionModel ? '测试运行仅本次输出上限 $modelLaunchTestMaxTokens token，只验证能否返回正文（Splash 与 llama.cpp 关闭思考）。' : ''}'
                         '临时测试实例完成后停止，不改保存配置。',
                         style: theme.textTheme.bodySmall,
                       ),
@@ -905,7 +915,13 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                                 : () => _testCancellation!.cancel())
                           : () => Navigator.pop(context),
                       child: Text(
-                        _working ? (_testing ? '取消测试' : '取消检查') : '取消',
+                        _working
+                            ? (_testing
+                                  ? '取消测试'
+                                  : _saving
+                                  ? '取消'
+                                  : '取消检查')
+                            : '取消',
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -915,7 +931,7 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                               _detectingVision ||
                               entry == null ||
                               _previewBlocked ||
-                              _generationError != null ||
+                              generationError != null ||
                               !widget.catalog.runtimeEnabled
                           ? null
                           : () => _submit(test: true),
@@ -929,10 +945,10 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                               entry == null ||
                               draft == null ||
                               asset == null ||
-                              _generationError != null
+                              generationError != null
                           ? null
                           : () => _submit(test: false),
-                      child: const Text('保存'),
+                      child: Text(_saving ? '保存中…' : '保存'),
                     ),
                   ],
                 ),

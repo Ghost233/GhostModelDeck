@@ -47,6 +47,12 @@ List<LaunchArgumentToken> parseLaunchArgumentText(String source) {
         quote = null;
       } else if (character == r'\' && index + 1 < source.length) {
         final next = source[index + 1];
+        if (next == '\r' &&
+            index + 2 < source.length &&
+            source[index + 2] == '\n') {
+          index += 2;
+          continue;
+        }
         if ([r'\', '"', r'$', String.fromCharCode(96), '\n'].contains(next)) {
           index++;
           if (next != '\n') token.write(next);
@@ -80,7 +86,11 @@ List<LaunchArgumentToken> parseLaunchArgumentText(String source) {
         throw LaunchArgumentTextException(index + 1, '反斜杠后缺少字符');
       }
       final next = source[++index];
-      if (next != '\n') {
+      if (next == '\r' &&
+          index + 1 < source.length &&
+          source[index + 1] == '\n') {
+        index++;
+      } else if (next != '\n') {
         if (!active) literalPrefix = true;
         token.write(next);
         active = true;

@@ -271,30 +271,25 @@ class EngineParameterRecognition {
       description.clear();
     }
 
-    for (final line in help.split('\n')) {
-      final match = _optionRow.firstMatch(line);
+    for (final rawLine in help.split('\n')) {
+      final line = rawLine.endsWith('\r')
+          ? rawLine.substring(0, rawLine.length - 1)
+          : rawLine;
+      final match = !line.startsWith('-----')
+          ? _optionRow.firstMatch(line)
+          : null;
       if (match != null) {
         finish();
-        names = _name
-            .allMatches(match.group(1)!)
-            .map((item) => item.group(0)!)
-            .toList();
-        final tail = line.substring(match.end);
-        if (tail.trim().isNotEmpty) {
-          if (RegExp(r'^\s{2,}').hasMatch(tail)) {
-            description.add(tail.trim());
-          } else {
-            final fields = tail.trim().split(RegExp(r'\s{2,}'));
-            valueHint = fields.first;
-            if (_name.hasMatch(valueHint)) {
-              unsupported = true;
-              names = null;
-              valueHint = '';
-              continue;
-            }
-            description.addAll(fields.skip(1));
-          }
+        final parsed = _parseOptionRow(line.trimLeft());
+        if (parsed == null) {
+          unsupported = true;
+          names = null;
+          valueHint = '';
+          continue;
         }
+        names = parsed.names;
+        valueHint = parsed.valueHint;
+        description.addAll(parsed.description);
       } else if (names != null && RegExp(r'^\s{4,}\S').hasMatch(line)) {
         description.add(line.trim());
       } else {
@@ -400,10 +395,75 @@ class EngineParameterRecognition {
     );
   }
 
-  static final _optionRow = RegExp(
-    r'^\s{0,2}(-{1,2}[A-Za-z][A-Za-z0-9_-]*(?:,\s*-{1,2}[A-Za-z][A-Za-z0-9_-]*)*)',
+  static final _optionRow = RegExp(r'^\s{0,2}(-{1,2}[A-Za-z][A-Za-z0-9_-]*)');
+  static final _optionSpec = RegExp(
+    r'^(-{1,2}[A-Za-z][A-Za-z0-9_-]*)(?:(?:\s*=|\s+)(.+))?$',
   );
-  static final _name = RegExp(r'-{1,2}[A-Za-z][A-Za-z0-9_-]*');
+  static final _embeddedOption = RegExp(r'(?:^|\s)-{1,2}[A-Za-z]');
+
+  static ({List<String> names, String valueHint, List<String> description})?
+  _parseOptionRow(String trimmedLine) {
+    final columns = trimmedLine.split(RegExp(r'\s{2,}'));
+    final head = columns.first;
+    final specs = _splitOptionSpecs(head);
+    final names = <String>[];
+    var valueHint = '';
+    for (final spec in specs) {
+      final match = _optionSpec.firstMatch(spec);
+      if (match == null) return null;
+      final optionName = match.group(1)!;
+      final hint = match.group(2)?.trim() ?? '';
+      if (hint.isNotEmpty && _containsUnbracketedOption(hint)) return null;
+      names.add(optionName);
+      if (hint.isNotEmpty) valueHint = hint;
+    }
+    if (names.isEmpty) return null;
+    return (
+      names: names,
+      valueHint: valueHint,
+      description: columns.skip(1).toList(),
+    );
+  }
+
+  static List<String> _splitOptionSpecs(String head) {
+    final specs = <String>[];
+    var start = 0;
+    var depth = 0;
+    for (var i = 0; i < head.length; i++) {
+      final ch = head[i];
+      if (ch == '{' || ch == '[' || ch == '<' || ch == '(') {
+        depth++;
+      } else if ((ch == '}' || ch == ']' || ch == '>' || ch == ')') &&
+          depth > 0) {
+        depth--;
+      } else if (ch == ',' && depth == 0) {
+        final rest = head.substring(i + 1).trimLeft();
+        if (RegExp(r'^-{1,2}[A-Za-z]').hasMatch(rest)) {
+          specs.add(head.substring(start, i).trim());
+          start = i + 1;
+        }
+      }
+    }
+    specs.add(head.substring(start).trim());
+    return specs;
+  }
+
+  static bool _containsUnbracketedOption(String hint) {
+    final buffer = StringBuffer();
+    var depth = 0;
+    for (var i = 0; i < hint.length; i++) {
+      final ch = hint[i];
+      if (ch == '{' || ch == '[' || ch == '<' || ch == '(') {
+        depth++;
+      } else if ((ch == '}' || ch == ']' || ch == '>' || ch == ')') &&
+          depth > 0) {
+        depth--;
+      } else if (depth == 0) {
+        buffer.write(ch);
+      }
+    }
+    return _embeddedOption.hasMatch(buffer.toString());
+  }
 
   String _nativeName(String name) {
     if (family == EngineFamily.llamaCpp && name.startsWith('--')) {
