@@ -364,7 +364,7 @@ class EngineLaunchConfiguration {
           {
                 ...rules.parameters.keys,
                 ...managed.keys,
-                EngineParameterDefinitions.retiredSplashQuantizedFfn,
+                ...EngineParameterDefinitions.retiredSplashOptions,
               }
               .where((option) => option.startsWith(name))
               .map(rules.canonicalName)
@@ -397,25 +397,30 @@ class EngineLaunchConfiguration {
     }
     String? formatOmission(String name, String? value) {
       if (!validateSupport || family != EngineFamily.splash) return null;
-      if (name == '--kv-format' &&
-          value == 'nvfp4' &&
-          !rules.supportsSplashNvfp4Kv) {
-        return '当前 Splash 引擎帮助未确认支持 --kv-format nvfp4。已保留原设置，本次启动省略该值。';
+      if (name == '--kv-format') {
+        if (const {'q4_0', 'q4_0_unrotated'}.contains(value)) {
+          return '当前 Splash 已移除 --kv-format $value。已保留原设置，本次启动省略该值。';
+        }
+        if (value == 'nvfp4' && !rules.supportsSplashNvfp4Kv) {
+          return '当前 Splash 引擎帮助未确认支持 --kv-format nvfp4。已保留原设置，本次启动省略该值。';
+        }
+        return null;
       }
       if (EngineParameterDefinitions.splashModernOptions.contains(name) &&
           !rules.supportsSplashOption(name)) {
         return '当前 Splash 引擎帮助未确认支持 $name。已保留原设置，本次启动省略该参数。';
       }
       if (name == '--state-format') {
-        return value == 'q4h' && !rules.supportsSplashQ4hState
-            ? '当前 Splash 引擎帮助未确认支持 --state-format q4h。已保留原设置，本次启动省略该值。'
+        return value == 'q4h'
+            ? '当前 Splash 已移除 --state-format q4h。已保留原设置，本次启动省略该值。'
             : null;
       }
       if (name != '--activations') return null;
-      if (value != null &&
-          const {'int8', 'q4h'}.contains(value) &&
-          !rules.supportsSplashActivationChoice(value)) {
-        return '当前 Splash 引擎帮助未确认支持 --activations $value。已保留原设置，本次启动省略该值。';
+      if (value == 'q4h') {
+        return '当前 Splash 已移除 --activations q4h。已保留原设置，本次启动省略该值。';
+      }
+      if (value == 'int8' && !rules.supportsSplashActivationChoice('int8')) {
+        return '当前 Splash 引擎帮助未确认支持 --activations int8。已保留原设置，本次启动省略该值。';
       }
       return rules.supportsSplashActivations
           ? null
@@ -465,7 +470,9 @@ class EngineLaunchConfiguration {
         continue;
       }
       if (family == EngineFamily.splash &&
-          controlled == EngineParameterDefinitions.retiredSplashQuantizedFfn) {
+          EngineParameterDefinitions.retiredSplashOptions.contains(
+            controlled,
+          )) {
         notices.add('$name 已移除；原配置保留，本次启动不传递此参数。');
         overridden.add(controlled);
         if (definitions[controlled]?.kind != ParameterKind.flag &&
@@ -494,18 +501,6 @@ class EngineLaunchConfiguration {
             ].contains(controlled);
         notices.add('$name 由当前模型与草稿配置管理；文本设置保留，不直接应用。');
         if (!flagOnly &&
-            !argument.contains('=') &&
-            index + 1 < tokens.length &&
-            _isValue(tokens[index + 1])) {
-          index++;
-        }
-        continue;
-      }
-      if (family == EngineFamily.splash &&
-          drafter?.enabled == false &&
-          controlled.startsWith('--compact-draft-')) {
-        notices.add('$name 已保留；草稿关闭时不应用。');
-        if (definitions[controlled]?.kind != ParameterKind.flag &&
             !argument.contains('=') &&
             index + 1 < tokens.length &&
             _isValue(tokens[index + 1])) {
@@ -594,7 +589,7 @@ class EngineLaunchConfiguration {
       }
       if (overridden.contains(entry.key) || entry.value.isEmpty) continue;
       if (family == EngineFamily.splash &&
-          entry.key == EngineParameterDefinitions.retiredSplashQuantizedFfn) {
+          EngineParameterDefinitions.retiredSplashOptions.contains(entry.key)) {
         notices.add('${entry.key} 已移除；原配置保留，本次启动不传递此参数。');
         continue;
       }
@@ -667,8 +662,9 @@ class EngineLaunchConfiguration {
           if (!overridden.contains(name) &&
               !rules.isRetiredSplashMemoryOption(name) &&
               !(family == EngineFamily.splash &&
-                  name ==
-                      EngineParameterDefinitions.retiredSplashQuantizedFfn) &&
+                  EngineParameterDefinitions.retiredSplashOptions.contains(
+                    name,
+                  )) &&
               !(family == EngineFamily.splash &&
                   name == '--activations' &&
                   formValues[name] == 'auto') &&
@@ -775,17 +771,10 @@ class EngineLaunchConfiguration {
           return '$name 通常需要正整数字节或带单位的容量（如 2.5G），仍保留并交由引擎判断。';
         }
       } else if (name == '--kv-format' &&
-          !const [
-            'int8',
-            'bf16',
-            'nvfp4',
-            'q4h',
-            'q4_0',
-            'q4_0_unrotated',
-          ].contains(value)) {
+          !const ['int8', 'bf16', 'nvfp4', 'q4h'].contains(value)) {
         return '$name 不属于当前内置格式，仍保留并交由引擎判断。';
       } else if (name == '--activations' &&
-          !const ['auto', 'bf16', 'int8', 'q4h'].contains(value)) {
+          !const ['auto', 'bf16', 'int8'].contains(value)) {
         return '$name 的可选值以引擎帮助为准，仍保留并交由引擎判断。';
       } else if (name == '--queue-size' &&
           (!RegExp(r'^[+]?\d+$').hasMatch(value.trim()) ||

@@ -351,140 +351,6 @@ void main() {
       await Future.wait([a, shared, b]);
     }
   });
-
-  test('compact observation keeps its running source and exposes validated full-head fallback', () async {
-    final fixture = await SplashRuntimeFixture.create(compactHelp: true);
-    addTearDown(fixture.close);
-    fixture.io.optionalFeatures = {
-      'compact_draft_head': true,
-      'compact_validated': true,
-      'compact_capacity': 16384,
-      'compact_reason': '',
-      'compact_request_fallbacks': 0,
-    };
-    fixture.io.monitorStatus = {'active_requests': 0};
-    var configuration = EngineLaunchConfiguration(
-      family: EngineFamily.splash,
-      drafter: DrafterConfiguration(
-        enabled: true,
-        path: '${fixture.assembly.path}/draft',
-      ),
-      formValues: {
-        '--compact-draft-head': 'on',
-        '--compact-draft-ranking': '/ranking/form.splash',
-        '--compact-draft-capacity': '32768',
-      },
-      argumentText: '--compact-draft-rank="/ranking/first.splash"',
-    );
-    final engine = fixture.engine(configurationFor: (_) => configuration);
-    addTearDown(() async {
-      await engine.shutdown();
-      await engine.close();
-    });
-    await engine.bindModel(fixture.asset.id, fixture.assembly);
-    final first = await engine.startWithConfiguration(
-      fixture.asset.id,
-      configuration,
-      launchInstanceId: 'compact-first',
-    );
-    expect(
-      engine.actualCompactFor('compact-first'),
-      contains('/ranking/first.splash'),
-    );
-    expect(engine.actualCompactFor('compact-first'), contains('16384'));
-    configuration = EngineLaunchConfiguration(
-      family: EngineFamily.splash,
-      drafter: const DrafterConfiguration(enabled: false),
-      formValues: {
-        '--compact-draft-head': 'on',
-        '--compact-draft-ranking': '/ranking/pending.splash',
-        '--compact-draft-capacity': '65536',
-      },
-    );
-    fixture.io.optionalFeatures = {'compact_draft_head': false};
-    final second = await engine.startWithConfiguration(
-      fixture.asset.id,
-      configuration,
-      launchInstanceId: 'compact-second',
-    );
-    expect(
-      engine
-          .actualCommandFor(second.id)!
-          .arguments
-          .any((argument) => argument.startsWith('--compact-draft-')),
-      isFalse,
-    );
-    fixture.io.optionalFeaturesByPid[engine.pidFor(first.id)!] = {
-      'compact_draft_head': true,
-      'compact_validated': true,
-      'compact_capacity': 16384,
-      'compact_reason': 'rare-token ratio exceeds 1 percent',
-      'compact_request_fallbacks': 3,
-    };
-    await engine.readTelemetry(first.id, cancellation: DecisionCancellation());
-    final observed = engine.actualCompactFor('compact-first')!;
-    expect(observed, contains('已验证'));
-    expect(observed, contains('完整 head 回退'));
-    expect(observed, contains('rare-token ratio exceeds 1 percent'));
-    expect(observed, contains('请求回退次数 3'));
-    expect(observed, contains('/ranking/first.splash'));
-    expect(observed, isNot(contains('/ranking/pending.splash')));
-    fixture.io.optionalFeaturesByPid[engine.pidFor(first.id)!] = {
-      'compact_draft_head': true,
-      'compact_validated': false,
-      'compact_reason': 'validation unavailable',
-    };
-    await engine.readTelemetry(first.id, cancellation: DecisionCancellation());
-    expect(engine.actualCompactFor('compact-first'), contains('原生未验证'));
-    expect(
-      engine.actualCompactFor('compact-first'),
-      isNot(contains('完整 head 回退')),
-    );
-    fixture.io.optionalFeaturesByPid[engine.pidFor(first.id)!] = {
-      'compact_draft_head': true,
-      'compact_validated': true,
-      'compact_capacity': 16384,
-      'compact_reason': 'lookup supplied proposals; draft head skipped',
-      'compact_request_fallbacks': 3,
-    };
-    await engine.readTelemetry(first.id, cancellation: DecisionCancellation());
-    expect(engine.actualCompactFor('compact-first'), contains('跳过草稿 head'));
-    expect(
-      engine.actualCompactFor('compact-first'),
-      isNot(contains('完整 head 回退')),
-    );
-    fixture.io.optionalFeaturesByPid[engine.pidFor(
-          first.id,
-        )!]!['compact_reason'] =
-        '';
-    await engine.readTelemetry(first.id, cancellation: DecisionCancellation());
-    expect(engine.actualCompactFor('compact-first'), contains('按原生条件使用'));
-    expect(
-      engine.actualCompactFor('compact-first'),
-      isNot(contains('rare-token ratio')),
-    );
-    expect(engine.actualCompactFor('compact-second'), '关闭');
-    expect(
-      engine.actualDrafterFor('compact-first')!.stage,
-      DrafterStage.running,
-    );
-    expect(
-      engine.runtimeInstances.every(
-        (run) => run.status == RuntimeInstanceStatus.ready,
-      ),
-      isTrue,
-    );
-    expect(fixture.io.chatModels, isEmpty);
-    expect(fixture.io.decisionBodies, isEmpty);
-    await engine.stop(first.id);
-    expect(engine.actualCompactFor('compact-first'), isNull);
-    expect(
-      engine.runtimeInstances
-          .singleWhere((run) => run.id == second.id)
-          .acceptingRequests,
-      isTrue,
-    );
-  });
   test(
     'Splash startup failures redact current and superseded CLI keys from logs',
     () async {
@@ -1024,7 +890,9 @@ void main() {
     }
   });
   test('Splash only supplies its private cache directory with an explicit persistent-cache option', () async {
-    final fixture = await SplashRuntimeFixture.create(compactHelp: true);
+    final fixture = await SplashRuntimeFixture.create(
+      helpOutput: splashCurrentHelp,
+    );
     addTearDown(fixture.close);
     final engine = fixture.engine();
     addTearDown(engine.close);
@@ -2258,7 +2126,6 @@ class SplashRuntimeFixture {
   static Future<SplashRuntimeFixture> create({
     bool ordinaryChat = true,
     bool supportsSystemone = false,
-    bool compactHelp = false,
     String? helpOutput,
   }) async {
     final root = await Directory.systemTemp.createTemp('splash-runtime-');
@@ -2275,7 +2142,6 @@ class SplashRuntimeFixture {
       await file.writeAsString('original $path');
     }
     final io = SplashTestProcessIO(source, mutate: false);
-    if (compactHelp) io.helpOutput = splashCurrentHelp;
     if (helpOutput != null) io.helpOutput = helpOutput;
     if (supportsSystemone) {
       await File('${source.path}/server/server.py').writeAsString(

@@ -98,6 +98,12 @@ class EngineParameterDefinition {
 /// as parameter items, so a known option never requires typing its CLI spelling.
 class EngineParameterDefinitions {
   static const retiredSplashQuantizedFfn = '--experimental-quantized-ffn';
+  static const retiredSplashOptions = {
+    retiredSplashQuantizedFfn,
+    '--compact-draft-head',
+    '--compact-draft-capacity',
+    '--compact-draft-ranking',
+  };
 
   static const groupLabels = {
     'resources': '上下文与内存',
@@ -200,7 +206,7 @@ class EngineParameterDefinitions {
       'KV 缓存格式',
       'resources',
       ParameterKind.choice,
-      choices: ['int8', 'bf16', 'nvfp4', 'q4h', 'q4_0', 'q4_0_unrotated'],
+      choices: ['int8', 'bf16', 'nvfp4', 'q4h'],
       help: '留空时由当前启动入口决定，Splash 通用入口默认 int8。NVFP4 仅适用于 Qwen4-35B-A3B，其目标 KV 约占 INT8 的 58%。Q4H 将注意力缓存的 K/V 量化为 4 位。',
     ),
     EngineParameterDefinition(
@@ -460,33 +466,6 @@ class EngineParameterDefinitions {
       ParameterKind.directory,
       advanced: true,
       help: '用于 Qwen4-35B-A3B。选择包含 loop_adapter_mlx.json 和 loop_adapter_mlx.safetensors 的目录，或输入 OWNER/REPO:FOLDER 由 Splash 在启动时下载。',
-    ),
-    EngineParameterDefinition(
-      '--compact-draft-head',
-      'compact draft head',
-      'draft',
-      ParameterKind.toggle,
-      choices: ['on', 'off'],
-      initial: 'off',
-      advanced: true,
-      help: '默认关闭；继承不写入覆盖值。仅在草稿开启时应用，原生验证通过后仍按请求条件使用。',
-    ),
-    EngineParameterDefinition(
-      '--compact-draft-ranking',
-      'ranking 文件',
-      'draft',
-      ParameterKind.file,
-      advanced: true,
-      help: '开启 compact 时选择 SPLCHD02 文件。检查精确大小、词表与完整排列；关闭后保留路径但不读取。',
-    ),
-    EngineParameterDefinition(
-      '--compact-draft-capacity',
-      'compact 词表容量',
-      'draft',
-      ParameterKind.integer,
-      initial: '98304',
-      advanced: true,
-      help: '512～98,304，且为 256 的倍数；留空继承。实际容量以对应运行实例的原生状态为准。',
     ),
     EngineParameterDefinition(
       '--allowed-host',
@@ -1074,11 +1053,6 @@ class EngineParameterDefinitions {
     };
     final kv = result['--kv-format'];
     if (family == EngineFamily.splash && kv != null) {
-      final kvHint = recognition?.descriptionFor(kv.name)?.valueHint ?? '';
-      final supportsQ4Zero =
-          splashModel?.format == 'GGUF' &&
-          const {'qwen35', 'qwen35moe'}.contains(splashModel?.architecture) &&
-          splashModel?.attentionHeadDimension == 256;
       result[kv.name] = EngineParameterDefinition(
         kv.name,
         kv.label,
@@ -1086,13 +1060,7 @@ class EngineParameterDefinitions {
         kv.kind,
         choices: [
           for (final choice in kv.choices)
-            if (switch (choice) {
-              'nvfp4' => recognition?.supportsSplashNvfp4Kv == true,
-              'q4_0' || 'q4_0_unrotated' =>
-                supportsQ4Zero &&
-                    kvHint.split(RegExp(r'[^a-z0-9_]+')).contains(choice),
-              _ => true,
-            })
+            if (choice != 'nvfp4' || recognition?.supportsSplashNvfp4Kv == true)
               choice,
         ],
         help: kv.help,
@@ -1107,24 +1075,11 @@ class EngineParameterDefinitions {
         activations.kind,
         choices: [
           ...activations.choices,
-          for (final choice in ['int8', 'q4h'])
-            if (recognition?.supportsSplashActivationChoice(choice) == true)
-              choice,
+          if (recognition?.supportsSplashActivationChoice('int8') == true)
+            'int8',
         ],
         initial: activations.initial,
         help: '${activations.help} 其他精度的适用范围以当前引擎帮助为准。',
-      );
-    }
-    final state = result['--state-format'];
-    if (state != null && recognition?.supportsSplashQ4hState == true) {
-      result[state.name] = EngineParameterDefinition(
-        state.name,
-        state.label,
-        state.group,
-        state.kind,
-        choices: [...state.choices, 'q4h'],
-        initial: state.initial,
-        help: state.help,
       );
     }
     if (recognition != null) {
@@ -1134,7 +1089,7 @@ class EngineParameterDefinitions {
             result.containsKey(name) ||
             _actions.contains(name) ||
             family == EngineFamily.splash &&
-                name == retiredSplashQuantizedFfn ||
+                retiredSplashOptions.contains(name) ||
             name == '--ple-memory' && splashModel?.hasSplashPleTable == false ||
             _modelSources.contains(name) ||
             entry.value.description.contains('argument has been removed') ||

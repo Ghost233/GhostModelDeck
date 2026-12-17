@@ -13,8 +13,8 @@ import 'splash_engine_test.dart' show SplashRuntimeFixture;
 
 const _help =
     '$splash16Help\n  --activations {auto,bf16}  Activation precision\n';
-const _q4hHelp =
-    '$splash16Help\n  --activations {auto,bf16,q4h}  Activation precision\n';
+const _int8Help =
+    '$splash16Help\n  --activations {auto,bf16,int8}  Activation precision\n';
 const _currentHelp =
     '$_help\n'
     '  --strict-thinking     continue while thinking is open\n'
@@ -28,94 +28,97 @@ const _currentHelp =
     '  --shutdown-timeout DURATION\n'
     '                        seconds before stopping\n'
     '  --recalibrate-ane      calibrate again\n'
-    '  --activations {auto,bf16,int8,q4h}\n';
+    '  --activations {auto,bf16,int8}\n';
 
 void main() {
-  test('Splash 1.8 settings use observed help and preserve old values', () async {
-    const modernHelp =
-        '$_currentHelp\n'
-        '  --ple-file-cache {on,off}  PLE file cache\n'
-        '  --kv-format {int8,bf16,nvfp4,q4h,q4_0,q4_0_unrotated}  KV format\n';
-    final fixture = await SplashRuntimeFixture.create(helpOutput: modernHelp);
-    addTearDown(fixture.close);
-    final unread = await SplashEngine.inspectInstallation(
-      fixture.source,
-      io: fixture.io,
-    );
-    final engine = fixture.engine(installation: unread);
-    addTearDown(engine.close);
-    addTearDown(engine.shutdown);
-    final configuration = EngineLaunchConfiguration(
-      family: EngineFamily.splash,
-      formValues: {'--ple-file-cache': 'on', '--kv-format': 'nvfp4'},
-      drafter: const DrafterConfiguration(enabled: false),
-    );
-    final modern = EngineParameterRecognition.fromHelp(
-      modernHelp,
-      family: EngineFamily.splash,
-      version: '1.8.0',
-    );
-    final old = EngineParameterRecognition.fromHelp(
-      _currentHelp,
-      family: EngineFamily.splash,
-      version: '1.7.8',
-    );
-    final modernFields = EngineParameterDefinitions.forEngine(
-      EngineFamily.splash,
-      recognition: modern,
-    );
-    final oldFields = EngineParameterDefinitions.forEngine(
-      EngineFamily.splash,
-      recognition: old,
-    );
-    expect(
-      modernFields.singleWhere((f) => f.name == '--ple-file-cache').label,
-      'PLE 系统文件缓存',
-    );
-    expect(
-      modernFields.singleWhere((f) => f.name == '--kv-format').choices,
-      contains('nvfp4'),
-    );
-    expect(
-      oldFields.singleWhere((f) => f.name == '--kv-format').choices,
-      isNot(contains('nvfp4')),
-    );
-    for (final (help, supported) in [
-      (modernHelp, true),
-      (_currentHelp, false),
-    ]) {
-      fixture.io.helpOutput = help;
-      final run = await engine.startWithConfiguration(
-        fixture.asset.id,
-        configuration,
+  test(
+    'Splash 1.8 settings use observed help and preserve old values',
+    () async {
+      const modernHelp =
+          '$_currentHelp\n'
+          '  --ple-file-cache {on,off}  PLE file cache\n'
+          '  --kv-format {int8,bf16,nvfp4,q4h}  KV format\n';
+      final fixture = await SplashRuntimeFixture.create(helpOutput: modernHelp);
+      addTearDown(fixture.close);
+      final unread = await SplashEngine.inspectInstallation(
+        fixture.source,
+        io: fixture.io,
       );
-      final argv = fixture.io.launchArguments.last;
-      expect(argv.contains('--ple-file-cache'), supported);
-      expect(argv.contains('nvfp4'), supported);
-      expect(configuration.formValues['--kv-format'], 'nvfp4');
-      expect(configuration.formValues['--ple-file-cache'], 'on');
-      await engine.stop(run.id);
-    }
-    for (final text in [
-      '--kv-format=nvfp4',
-      '--kv-format nvfp4',
-      '--kv-for=nvfp4',
-      '--kv-for nvfp4',
-    ]) {
-      final config = EngineLaunchConfiguration(
+      final engine = fixture.engine(installation: unread);
+      addTearDown(engine.close);
+      addTearDown(engine.shutdown);
+      final configuration = EngineLaunchConfiguration(
         family: EngineFamily.splash,
-        argumentText: text,
+        formValues: {'--ple-file-cache': 'on', '--kv-format': 'nvfp4'},
+        drafter: const DrafterConfiguration(enabled: false),
       );
-      final cmd = config.command(
-        executable: 'splash',
-        modelPath: '/model',
+      final modern = EngineParameterRecognition.fromHelp(
+        modernHelp,
+        family: EngineFamily.splash,
+        version: '1.8.0',
+      );
+      final old = EngineParameterRecognition.fromHelp(
+        _currentHelp,
+        family: EngineFamily.splash,
+        version: '1.7.8',
+      );
+      final modernFields = EngineParameterDefinitions.forEngine(
+        EngineFamily.splash,
+        recognition: modern,
+      );
+      final oldFields = EngineParameterDefinitions.forEngine(
+        EngineFamily.splash,
         recognition: old,
       );
-      expect(cmd.arguments.where((v) => v.contains('nvfp4')), isEmpty);
-      expect(cmd.notices.join(), contains('--kv-format nvfp4'));
-      expect(config.argumentText, text);
-    }
-  });
+      expect(
+        modernFields.singleWhere((f) => f.name == '--ple-file-cache').label,
+        'PLE 系统文件缓存',
+      );
+      expect(
+        modernFields.singleWhere((f) => f.name == '--kv-format').choices,
+        contains('nvfp4'),
+      );
+      expect(
+        oldFields.singleWhere((f) => f.name == '--kv-format').choices,
+        isNot(contains('nvfp4')),
+      );
+      for (final (help, supported) in [
+        (modernHelp, true),
+        (_currentHelp, false),
+      ]) {
+        fixture.io.helpOutput = help;
+        final run = await engine.startWithConfiguration(
+          fixture.asset.id,
+          configuration,
+        );
+        final argv = fixture.io.launchArguments.last;
+        expect(argv.contains('--ple-file-cache'), supported);
+        expect(argv.contains('nvfp4'), supported);
+        expect(configuration.formValues['--kv-format'], 'nvfp4');
+        expect(configuration.formValues['--ple-file-cache'], 'on');
+        await engine.stop(run.id);
+      }
+      for (final text in [
+        '--kv-format=nvfp4',
+        '--kv-format nvfp4',
+        '--kv-for=nvfp4',
+        '--kv-for nvfp4',
+      ]) {
+        final config = EngineLaunchConfiguration(
+          family: EngineFamily.splash,
+          argumentText: text,
+        );
+        final cmd = config.command(
+          executable: 'splash',
+          modelPath: '/model',
+          recognition: old,
+        );
+        expect(cmd.arguments.where((v) => v.contains('nvfp4')), isEmpty);
+        expect(cmd.notices.join(), contains('--kv-format nvfp4'));
+        expect(config.argumentText, text);
+      }
+    },
+  );
 
   test('Splash start refreshes help for new service controls and retains saved values on older engines', () async {
     final fixture = await SplashRuntimeFixture.create(helpOutput: _currentHelp);
@@ -382,37 +385,90 @@ void main() {
     expect(fields(flash)['--kv-format']!.choices, ['int8', 'bf16', 'q4h']);
     expect(fields(flash), contains('--ple-memory'));
     expect(fields(axion), isNot(contains('--ple-memory')));
-    expect(
-      fields(axion)['--kv-format']!.choices,
-      containsAll(['q4_0', 'q4_0_unrotated']),
-    );
+    expect(fields(axion)['--kv-format']!.choices, ['int8', 'bf16', 'q4h']);
     expect(fields(other)['--kv-format']!.choices, ['int8', 'bf16', 'q4h']);
     expect(fields(null)['--kv-format']!.choices, ['int8', 'bf16', 'q4h']);
     expect(fields(null)['--activations']!.choices, ['auto', 'bf16']);
   });
 
-  test('start refreshes Q4H activation support without changing KV or saved arguments', () async {
-    final fixture = await SplashRuntimeFixture.create(helpOutput: _help);
+  test('start omits removed Splash 1.8.2 KV, state and activation values while keeping KV q4h and saved arguments', () async {
+    final legacyHelp =
+        '${_int8Help.replaceAll('{fp32,bf16}', '{fp32,bf16,q4h}')}'
+        '\n  --activations {auto,bf16,int8,q4h}  Activation precision\n';
+    final fixture = await SplashRuntimeFixture.create(helpOutput: legacyHelp);
     addTearDown(fixture.close);
     final engine = fixture.engine();
     addTearDown(engine.close);
     addTearDown(engine.shutdown);
-    for (final (help, duration, text, activationArgument) in [
-      (_q4hHelp, '90s', '', '--activations'),
-      (_help, '5m', '', null),
-      (_q4hHelp, 'off', '--acti=q4h', '--acti=q4h'),
-      (_help, 'off', '--acti q4h --activations auto', null),
-      (splash16Help, 'off', '--activations=q4h', null),
+    for (final (help, formValues, text, expectedNotice, expectedActivation) in [
+      (
+        legacyHelp,
+        {'--kv-format': 'q4_0', '--state-format': 'bf16'},
+        '',
+        '--kv-format q4_0',
+        null,
+      ),
+      (
+        _int8Help,
+        {'--kv-format': 'q4h'},
+        '--kv-for=q4_0_unrotated',
+        '--kv-format q4_0_unrotated',
+        null,
+      ),
+      (
+        legacyHelp,
+        {'--kv-format': 'q4h', '--state-format': 'q4h'},
+        '',
+        '--state-format q4h',
+        null,
+      ),
+      (
+        legacyHelp,
+        {'--kv-format': 'q4h', '--state-format': 'bf16'},
+        '--state-format=q4h',
+        '--state-format q4h',
+        null,
+      ),
+      (
+        legacyHelp,
+        {'--kv-format': 'q4h', '--activations': 'q4h'},
+        '',
+        '--activations q4h',
+        null,
+      ),
+      (
+        legacyHelp,
+        {'--kv-format': 'q4h'},
+        '--acti=q4h',
+        '--activations q4h',
+        null,
+      ),
+      (
+        _int8Help,
+        {'--kv-format': 'q4h', '--activations': 'int8'},
+        '',
+        null,
+        'int8',
+      ),
+      (
+        _help,
+        {'--kv-format': 'q4h', '--activations': 'int8'},
+        '',
+        '--activations int8',
+        null,
+      ),
+      (
+        splash16Help,
+        {'--kv-format': 'q4h'},
+        '--activations=int8',
+        '--activations int8',
+        null,
+      ),
     ]) {
       fixture.io.helpOutput = help;
       final config = EngineLaunchConfiguration.fromJson({
         'family': 'splash',
-        'formValues': {
-          '--kv-format': 'q4h',
-          '--state-format': 'bf16',
-          '--idle-release': duration,
-          if (text.isEmpty) '--activations': 'q4h',
-        },
+        'formValues': formValues,
         'argumentText': text,
         'drafter': {'enabled': false},
       });
@@ -420,81 +476,107 @@ void main() {
       expect(run.status, RuntimeInstanceStatus.ready);
       final command = engine.actualCommandFor(run.id)!;
       final argv = fixture.io.launchArguments.last;
-      expect(argv, containsAllInOrder(['--kv-format', 'q4h']));
-      expect(argv, containsAllInOrder(['--state-format', 'bf16']));
-      expect(argv, containsAllInOrder(['--idle-release', duration]));
-      if (activationArgument == '--activations') {
-        expect(argv, containsAllInOrder(['--activations', 'q4h']));
-      } else if (activationArgument != null) {
-        expect(argv, contains(activationArgument));
-      } else {
+      expect(argv, isNot(contains('q4_0')));
+      expect(argv.where((arg) => arg.contains('q4_0_unrotated')), isEmpty);
+      expect(argv, isNot(contains('--acti')));
+      expect(argv, isNot(contains('--acti=q4h')));
+      expect(argv, isNot(contains('--state-format=q4h')));
+      expect(argv, isNot(contains('--activations=int8')));
+      if (formValues['--kv-format'] == 'q4h' &&
+          !text.contains('q4_0_unrotated')) {
+        expect(argv, containsAllInOrder(['--kv-format', 'q4h']));
         expect(argv.where((arg) => arg == 'q4h'), hasLength(1));
-        expect(argv, isNot(contains('--acti')));
-        expect(argv, isNot(contains('--activations=q4h')));
-        expect(command.notices, contains(contains('--activations q4h')));
+      } else {
+        expect(argv.where((arg) => arg == 'q4h'), isEmpty);
       }
+      if (expectedActivation != null) {
+        expect(argv, containsAllInOrder(['--activations', expectedActivation]));
+      } else {
+        expect(argv, isNot(contains('--activations')));
+      }
+      if (expectedNotice != null) {
+        expect(command.notices, contains(contains(expectedNotice)));
+      }
+      expect(config.formValues, formValues);
       expect(config.argumentText, text);
-      if (text.isEmpty) expect(config.formValues['--activations'], 'q4h');
       await engine.stop(run.id);
     }
   });
 
-  test(
-    'Q4H recurrent state follows current help and preserves text overrides',
-    () async {
-      final stateHelp = _help.replaceAll('{fp32,bf16}', '{fp32,bf16,q4h}');
-      final fixture = await SplashRuntimeFixture.create(helpOutput: stateHelp);
-      addTearDown(fixture.close);
-      final engine = fixture.engine();
-      addTearDown(engine.close);
-      addTearDown(engine.shutdown);
-
-      for (final (help, formValue, text, expected) in [
-        (stateHelp, 'q4h', '', 'q4h'),
-        (stateHelp, 'bf16', '--state-format=q4h', 'q4h'),
-        (_help, 'q4h', '', null),
-        (_help, 'bf16', '--state-format q4h', null),
-        (_help, 'q4h', '--state-format fp32', 'fp32'),
-        (stateHelp, null, '', null),
-      ]) {
-        fixture.io.helpOutput = help;
-        final config = EngineLaunchConfiguration(
-          family: EngineFamily.splash,
-          formValues: {
-            '--kv-format': 'q4h',
-            '--activations': 'auto',
-            '--state-format': ?formValue,
-          },
-          argumentText: text,
-          drafter: const DrafterConfiguration(enabled: false),
+  test('retired compact draft head options are hidden and omitted from Splash argv', () {
+    final splash182Help = _currentHelp
+        .replaceAll(
+          RegExp(
+            r'  --compact-draft-[^\n]*(?:\n                        [^\n]*)*\n?',
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'\[--compact-draft-[^\]]*\]'), '')
+        .replaceAll(
+          '{int8,bf16,q4h,q4_0,q4_0_unrotated}',
+          '{int8,bf16,nvfp4,q4h}',
         );
-        final run = await engine.startWithConfiguration(
-          fixture.asset.id,
-          config,
-        );
-        final argv = fixture.io.launchArguments.last;
-        final stateArguments = [
-          for (var i = 0; i < argv.length; i++)
-            if (argv[i] == '--state-format')
-              argv[i + 1]
-            else if (argv[i].startsWith('--state-format='))
-              argv[i].split('=').last,
-        ];
-        expect(stateArguments, [?expected]);
-        expect(argv, containsAllInOrder(['--kv-format', 'q4h']));
-        expect(argv, isNot(contains('--activations')));
-        expect(config.formValues['--state-format'], formValue);
-        expect(config.argumentText, text);
-        if (expected == null && formValue != null) {
-          expect(
-            engine.actualCommandFor(run.id)!.notices,
-            contains(contains('--state-format q4h')),
-          );
-        }
-        await engine.stop(run.id);
+    const retired = [
+      '--compact-draft-head',
+      '--compact-draft-capacity',
+      '--compact-draft-ranking',
+    ];
+    for (final rules in [
+      EngineParameterRecognition.builtIn(family: EngineFamily.splash),
+      EngineParameterRecognition.fromHelp(
+        splash16Help,
+        family: EngineFamily.splash,
+        version: '1.6.0',
+      ),
+      EngineParameterRecognition.fromHelp(
+        splash182Help,
+        family: EngineFamily.splash,
+        version: '1.8.2',
+      ),
+    ]) {
+      final fields = EngineParameterDefinitions.forEngine(
+        EngineFamily.splash,
+        recognition: rules,
+      );
+      for (final option in retired) {
+        expect(fields.map((field) => field.name), isNot(contains(option)));
       }
-    },
-  );
+      final config = EngineLaunchConfiguration(
+        family: EngineFamily.splash,
+        drafter: const DrafterConfiguration(enabled: true, path: '/draft'),
+        formValues: {
+          '--compact-draft-head': 'on',
+          '--compact-draft-capacity': '32768',
+          '--compact-draft-ranking': '/ranking/form.bin',
+          '--kv-format': 'q4h',
+        },
+        argumentText:
+            '--max-cache-disk 0 --prompt-lookup on --compact-draft-head off '
+            '--compact-draft-c 512 --compact-draft-r=/ranking/text.bin '
+            '--compact-draft-h=on --fast-topk off --no-webui --request-timeout 60',
+      );
+      final restored = EngineLaunchConfiguration.fromJson(config.toJson());
+      final command = restored.command(
+        executable: 'splash',
+        modelPath: '/model',
+        recognition: rules,
+      );
+      expect(
+        command.arguments.where((arg) => arg.startsWith('--compact-draft')),
+        isEmpty,
+      );
+      expect(command.arguments, isNot(contains('32768')));
+      expect(command.arguments, isNot(contains('512')));
+      expect(command.arguments, isNot(contains('/ranking/form.bin')));
+      expect(command.arguments, isNot(contains('/ranking/text.bin')));
+      expect(command.arguments.where((arg) => arg == 'off'), hasLength(1));
+      expect(command.arguments, containsAllInOrder(['--kv-format', 'q4h']));
+      expect(command.arguments, containsAllInOrder(['--prompt-lookup', 'on']));
+      expect(command.arguments, containsAllInOrder(['--fast-topk', 'off']));
+      expect(command.notices.join(), contains('已移除'));
+      expect(restored.toJson(), config.toJson());
+    }
+  });
 
   test(
     'start sends explicit BF16 only when current help supports it',

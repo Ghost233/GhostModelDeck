@@ -505,7 +505,6 @@ class ParameterEditor extends StatefulWidget {
     this.drafter,
     this.check,
     this.actualDrafter,
-    this.actualCompact,
     this.onCheckDrafter,
     this.recognition,
     this.command,
@@ -539,7 +538,6 @@ class ParameterEditor extends StatefulWidget {
   final ValueChanged<DrafterConfiguration> onDrafterChanged;
   final VoidCallback? onDrafterSourceConfirmed;
   final DrafterCheck? check, actualDrafter;
-  final String? actualCompact;
   final Future<void> Function()? onCheckDrafter;
   final EngineParameterRecognition? recognition;
   final EngineLaunchCommand? command;
@@ -737,20 +735,6 @@ class _ParameterEditorState extends State<ParameterEditor> {
     return null;
   }
 
-  String? _compactNotice(EngineParameterDefinition field) {
-    if (widget.family != EngineFamily.splash ||
-        field.name != '--compact-draft-head') {
-      return null;
-    }
-    if (widget.drafter?.enabled != true) {
-      return '草稿模型已关闭；保留 compact 设置，不读取 ranking 或应用草稿优化。';
-    }
-    if (_loadingValue(field.name) != 'on') {
-      return 'compact 已关闭；ranking 和容量不适用，原值保留。留空继承当前引擎默认关闭。';
-    }
-    return 'compact 已请求开启；文件检查和原生验证分别记录，实际使用仍取决于原生请求条件。';
-  }
-
   Widget _parameter(EngineParameterDefinition f) {
     if (f.kind == ParameterKind.tuple) {
       final raw = widget.formValues[f.name];
@@ -836,14 +820,8 @@ class _ParameterEditorState extends State<ParameterEditor> {
             (widget.drafter?.enabled != true ||
                 (widget.family == EngineFamily.splash &&
                     widget.decisionModel)) ||
-        f.name == '--spec-type' && widget.drafter?.enabled == true ||
-        widget.family == EngineFamily.splash &&
-            {
-              '--compact-draft-ranking',
-              '--compact-draft-capacity',
-            }.contains(f.name) &&
-            _loadingValue('--compact-draft-head') != 'on';
-    final notice = _compactNotice(f) ?? _loadingNotice(f);
+        f.name == '--spec-type' && widget.drafter?.enabled == true;
+    final notice = _loadingNotice(f);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -851,7 +829,6 @@ class _ParameterEditorState extends State<ParameterEditor> {
           key: ValueKey('loading:${f.name}'),
           id: f.name,
           definition: f,
-          sliderStep: f.name == '--compact-draft-capacity' ? 256 : null,
           value: value,
           disabled: disabled,
           overridden: widget.command?.overriddenForm.contains(f.name) ?? false,
@@ -863,14 +840,9 @@ class _ParameterEditorState extends State<ParameterEditor> {
             widget.recognition?.supportsSplashActivations != true)
           _notice('当前引擎帮助未确认支持激活精度设置。'),
         if (f.name == '--activations' &&
-            value is String &&
-            const {'int8', 'q4h'}.contains(value) &&
-            widget.recognition?.supportsSplashActivationChoice(value) != true)
-          _notice('已保留 ${value.toUpperCase()} 激活设置。当前引擎帮助未确认支持，本次启动省略该值。'),
-        if (f.name == '--state-format' &&
-            value == 'q4h' &&
-            widget.recognition?.supportsSplashQ4hState != true)
-          _notice('已保留 Q4H 循环状态设置。当前引擎帮助未确认支持，本次启动省略该值。'),
+            value == 'int8' &&
+            widget.recognition?.supportsSplashActivationChoice('int8') != true)
+          _notice('已保留 INT8 激活设置。当前引擎帮助未确认支持，本次启动省略该值。'),
       ],
     );
   }
@@ -1306,8 +1278,6 @@ class _ParameterEditorState extends State<ParameterEditor> {
             _statusRow('实际来源', widget.actualDrafter!.source!),
           if (widget.actualDrafter?.type != null)
             _statusRow('实际类型', widget.actualDrafter!.type!),
-          if (widget.actualCompact != null)
-            _statusRow('compact 实际状态', widget.actualCompact!),
         ],
         if (widget.capacityChanges.isNotEmpty) ...[
           const Divider(height: 26),

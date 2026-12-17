@@ -386,9 +386,6 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                               actualDrafter: _controller.actualDrafterFor(
                                 widget.initialInstanceId,
                               ),
-                              actualCompact: _controller.actualCompactFor(
-                                widget.initialInstanceId,
-                              ),
                               legacyDrafter: _controller.legacyDrafter,
                               recognition: entry == null
                                   ? null

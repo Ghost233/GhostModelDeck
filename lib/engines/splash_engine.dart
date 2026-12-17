@@ -225,8 +225,6 @@ class SplashEngine
       .singleOrNull;
   DrafterCheck? actualDrafterFor(String launchId) =>
       _readyLaunch(launchId)?.actualDrafter;
-  String? actualCompactFor(String launchId) =>
-      _readyLaunch(launchId)?.compactStatus;
 
   void _recordNativeFeatures(_SplashRun run, Map<String, dynamic> status) {
     final features = status['startup_features'];
@@ -243,49 +241,6 @@ class SplashEngine
       source: source == null ? null : File(source).parent.path,
       type: type is String ? type : null,
     );
-    final optional = features is Map ? features['optional'] : null;
-    if (optional is Map && optional['compact_draft_head'] is bool) {
-      final requested = optional['compact_draft_head'] == true;
-      final valid = optional['compact_validated'] == true;
-      final reason = optional['compact_reason'];
-      final fallback = optional['compact_request_fallbacks'];
-      String? ranking;
-      final arguments = run.command.arguments;
-      for (var index = arguments.length - 1; index >= 0; index--) {
-        final argument = arguments[index];
-        final separator = argument.indexOf('=');
-        final name = separator < 0
-            ? argument
-            : argument.substring(0, separator);
-        if (run.recognition.canonicalName(name) != '--compact-draft-ranking') {
-          continue;
-        }
-        if (separator >= 0) {
-          ranking = argument.substring(separator + 1);
-          break;
-        }
-        if (index + 1 < arguments.length) {
-          ranking = arguments[index + 1];
-          break;
-        }
-      }
-      final capacity = optional['compact_capacity'];
-      run.compactStatus = !requested
-          ? '关闭'
-          : [
-              valid ? '已验证' : '原生未验证',
-              if (capacity is int && capacity > 0) '实际容量 $capacity',
-              if (ranking != null) '实际 ranking $ranking',
-              if (valid) '按原生条件使用：单路文本且当前 token 覆盖满足',
-              if (reason is String && reason.isNotEmpty)
-                '${!valid
-                    ? '原因'
-                    : reason == 'lookup supplied proposals; draft head skipped'
-                    ? '跳过草稿 head'
-                    : '完整 head 回退'}：$reason',
-              if (fallback is int) '请求回退次数 $fallback',
-            ].join('；');
-    }
   }
 
   EngineLaunchCommand? actualCommandFor(String id) => _runs[id]?.command;
@@ -438,7 +393,6 @@ class SplashEngine
       };
       if (activation != null && activation.isNotEmpty && activation != 'auto' ||
           configuration.formValues['--kv-format'] == 'nvfp4' ||
-          configuration.formValues['--state-format'] == 'q4h' ||
           versionedOptions.any(
             (name) => configuration.formValues[name]?.isNotEmpty == true,
           ) ||
@@ -448,8 +402,7 @@ class SplashEngine
             );
             return versionedOptions.contains(name) ||
                 name == '--kv-format' ||
-                name == '--activations' ||
-                name == '--state-format';
+                name == '--activations';
           })) {
         // Saved instances can start before any editor has read current help.
         _installation = await inspectInstallation(

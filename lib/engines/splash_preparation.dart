@@ -187,22 +187,6 @@ Future<Directory> prepareSplashModel({
       'vision': configuration?.splashVision.enabled == true,
       'manual_projector': configuration?.splashVision.projector != null,
       'projectors': projectors,
-      'compact': {
-        'enabled':
-            configuration?.argumentValue(
-              '--compact-draft-head',
-              recognition: recognition,
-            ) ==
-            'on',
-        'ranking': configuration?.argumentValue(
-          '--compact-draft-ranking',
-          recognition: recognition,
-        ),
-        'capacity': configuration?.argumentValue(
-          '--compact-draft-capacity',
-          recognition: recognition,
-        ),
-      },
       'native': nativeBinary?.path ?? '${engine.path}/build/splash',
     }),
   ];
@@ -307,29 +291,6 @@ def draft_files(directory):
     if mapping is not None and mapping != tensors:
         raise ValueError(f'Draft shard index does not match checkpoint tensors: {index}')
     return files
-
-def check_compact(config, chosen):
-    compact = request.get('compact') or {}
-    if chosen is None or not compact.get('enabled'): return
-    capacity = int(compact.get('capacity') or 98304)
-    if not 512 <= capacity <= 98304 or capacity % 256:
-        raise ValueError('compact capacity 必须在 512–98304 之间，且为 256 的倍数')
-    ranking = compact.get('ranking')
-    if not ranking or not Path(ranking).is_absolute():
-        raise ValueError('compact 开启时请选择 ranking 文件的本地绝对路径')
-    path = Path(ranking).resolve(strict=True)
-    vocab = config.get('text_config', config).get('vocab_size')
-    with path.open('rb') as stream:
-        prefix = stream.read(12)
-        if len(prefix) != 12 or prefix[:8] != b'SPLCHD02':
-            raise ValueError(f'compact ranking 需要 SPLCHD02 格式：{path}')
-        count = struct.unpack('<I', prefix[8:])[0]
-        if type(vocab) is not int or count != vocab or path.stat().st_size != 12 + count * 4:
-            raise ValueError(f'compact ranking 大小或词表不匹配（target={vocab}, ranking={count}）：{path}')
-        data = stream.read()
-    values = struct.unpack(f'<{count}I', data)
-    if len(set(values)) != count or any(value >= count for value in values):
-        raise ValueError(f'compact ranking 不是完整词表排列：{path}')
 
 def check_model(config, metadata, draft):
     # Reuse the selected engine's full configuration rules, not shape matching.
@@ -448,7 +409,6 @@ def prepare_public(targets):
     if actual_draft != expected_draft:
         raise ValueError('Splash public preparation drafter differs from the explicit selection; '
                          'no cached or implicit drafter is accepted')
-    check_compact(read_json(directory / 'config.json'), chosen)
     if before != {path: identity(Path(path)) for path in before}:
         raise ValueError('Model files changed during public preparation')
     return directory
@@ -491,7 +451,6 @@ def prepare():
 
     policy, chosen, draft_type, selected_files = select_draft()
     files.update(selected_files)
-    check_compact(config, chosen)
     family = check_model(config, metadata, chosen)
 
     inputs = dict(version=2, model=request['model'], adapter=adapters, drafter=policy,

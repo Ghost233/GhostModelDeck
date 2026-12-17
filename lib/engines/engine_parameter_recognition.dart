@@ -62,11 +62,6 @@ class EngineParameterRecognition {
       supportsSplashActivations &&
       parameters['--activations']!.explicitChoices.contains(choice);
 
-  bool get supportsSplashQ4hState =>
-      family == EngineFamily.splash &&
-      _observedNames.contains('--state-format') &&
-      parameters['--state-format']!.explicitChoices.contains('q4h');
-
   bool get supportsSplashNvfp4Kv =>
       supportsSplashOption('--kv-format') &&
       parameters['--kv-format']!.explicitChoices.contains('nvfp4');

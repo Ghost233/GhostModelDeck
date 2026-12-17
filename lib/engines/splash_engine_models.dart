@@ -340,7 +340,6 @@ class _SplashRun {
           })['message']
           as String;
   DrafterCheck? actualDrafter;
-  String? compactStatus;
   bool temporaryTest = false;
   String? launchInstanceId;
   int? launchRevision;

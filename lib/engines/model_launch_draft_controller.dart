@@ -600,14 +600,6 @@ class ModelLaunchDraftController extends ChangeNotifier {
     return null;
   }
 
-  String? actualCompactFor(String? instanceId) {
-    if (instanceId == null) return null;
-    final activeRuntime = catalog.runningOwnerFor(instanceId);
-    return activeRuntime is SplashEngine
-        ? activeRuntime.actualCompactFor(instanceId)
-        : null;
-  }
-
   @override
   void dispose() {
     _disposed = true;

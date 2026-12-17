@@ -539,45 +539,33 @@ def select_vision(files):
     );
   });
 
-  test(
-    'public explicit DFlash keeps every selected shard and compact validation',
-    () async {
-      final fixture = await _fixture();
-      addTearDown(fixture.close);
-      final draft = await _draft(fixture, sharded: true);
-      final directory = await _prepare(
-        fixture,
-        DrafterConfiguration(enabled: true, path: draft.path),
-      );
-      expect((await _call(fixture))['draft'], draft.path);
-      final record = jsonDecode(
-        await File('${directory.path}/model.json').readAsString(),
-      ) as Map;
-      expect(
-        (record['files'] as Map).keys,
-        containsAll([
-          'draft/config.json',
-          'draft/a.safetensors',
-          'draft/b.safetensors',
-        ]),
-      );
-      await expectLater(
-        _prepare(
-          fixture,
-          DrafterConfiguration(enabled: true, path: draft.path),
-          compact: true,
-        ),
-        throwsA(
-          isA<StateError>().having(
-            (e) => e.message,
-            'compact validation',
-            contains('ranking'),
-          ),
-        ),
-      );
-      expect(await File('${draft.path}/a.safetensors').exists(), isTrue);
-    },
-  );
+  test('public explicit DFlash keeps every selected shard and ignores retired compact config', () async {
+    final fixture = await _fixture();
+    addTearDown(fixture.close);
+    final draft = await _draft(fixture, sharded: true);
+    final directory = await _prepare(
+      fixture,
+      DrafterConfiguration(enabled: true, path: draft.path),
+    );
+    expect((await _call(fixture))['draft'], draft.path);
+    final record = jsonDecode(
+      await File('${directory.path}/model.json').readAsString(),
+    ) as Map;
+    expect(
+      (record['files'] as Map).keys,
+      containsAll([
+        'draft/config.json',
+        'draft/a.safetensors',
+        'draft/b.safetensors',
+      ]),
+    );
+    await _prepare(
+      fixture,
+      DrafterConfiguration(enabled: true, path: draft.path),
+      compact: true,
+    );
+    expect(await File('${draft.path}/a.safetensors').exists(), isTrue);
+  });
 
   for (final family in ['Qwen3.5-4B', 'Kev-4B', 'D3-mini', 'Laya']) {
     test(

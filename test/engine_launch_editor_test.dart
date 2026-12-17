@@ -80,7 +80,7 @@ void main() {
       for (final supported in [true, false]) {
         final rules = EngineParameterRecognition.fromHelp(
           '$splashCurrentHelp\n  --activations '
-          '${supported ? "{auto,bf16,int8,q4h}" : "{auto,bf16,q4h}"}'
+          '${supported ? "{auto,bf16,int8}" : "{auto,bf16}"}'
           '  Activation precision\n',
           family: EngineFamily.splash,
           version: supported ? 'new engine' : 'older engine',

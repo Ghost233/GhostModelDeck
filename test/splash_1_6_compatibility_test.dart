@@ -36,7 +36,11 @@ void main() {
     final options = RegExp(r'^  (?:-h, )?(--[\w-]+)', multiLine: true)
         .allMatches(splash16Help)
         .map((match) => match[1]!)
-        .where((name) => name != '--help');
+        .where(
+          (name) =>
+              name != '--help' &&
+              !EngineParameterDefinitions.retiredSplashOptions.contains(name),
+        );
     expect(fields.keys, containsAll(options));
   });
 

@@ -161,181 +161,18 @@ print('{"family":"Qwen3.5-4B"}')
       record['files']['target/model.gguf']['fingerprint_kind'],
       'inventory',
     );
-    final ranking = File('${root.path}/ranking.bin');
-    Future<void> compactFailure(String reason) => expectLater(
-      prepare(
-        configuration: EngineLaunchConfiguration(
-          family: EngineFamily.splash,
-          drafter: DrafterConfiguration(enabled: true, path: draft.path),
-          formValues: {
-            '--compact-draft-head': 'on',
-            '--compact-draft-ranking': ranking.path,
-          },
-        ),
-      ),
-      throwsA(
-        isA<StateError>().having(
-          (e) => e.message,
-          'compact reason',
-          contains(reason),
-        ),
-      ),
-    );
-    await ranking.writeAsString('SPLCHD01invalid');
-    await compactFailure('SPLCHD02');
-    final rank = ByteData(12 + 32 * 4);
-    for (var i = 0; i < 8; i++) {
-      rank.setUint8(i, 'SPLCHD02'.codeUnitAt(i));
-    }
-    rank.setUint32(8, 32, Endian.little);
-    for (var i = 0; i < 32; i++) {
-      rank.setUint32(12 + i * 4, i == 31 ? 30 : i, Endian.little);
-    }
-    await ranking.writeAsBytes(rank.buffer.asUint8List());
-    await compactFailure('完整词表排列');
-    rank.setUint32(12 + 31 * 4, 31, Endian.little);
-    await ranking.writeAsBytes(rank.buffer.asUint8List());
     await prepare(
       configuration: EngineLaunchConfiguration(
         family: EngineFamily.splash,
         drafter: DrafterConfiguration(enabled: true, path: draft.path),
         formValues: {
           '--compact-draft-head': 'on',
-          '--compact-draft-ranking': ranking.path,
+          '--compact-draft-ranking': '/missing/ranking.bin',
+          '--compact-draft-capacity': '0',
         },
+        argumentText: '--compact-draft-h=on',
       ),
     );
-    final originalMetadataSource = await module.readAsString();
-    final compactDraftConfig = File('${draft.path}/config.json');
-    final originalDraftConfig = await compactDraftConfig.readAsString();
-    await module.writeAsString(
-      originalMetadataSource.replaceFirst('vocab_size=32', 'vocab_size=262144'),
-    );
-    final largeVocabularyDraft =
-        jsonDecode(originalDraftConfig) as Map<String, dynamic>;
-    largeVocabularyDraft['vocab_size'] = 262144;
-    await compactDraftConfig.writeAsString(jsonEncode(largeVocabularyDraft));
-    final largeRanking = ByteData(12 + 262144 * 4);
-    for (var i = 0; i < 8; i++) {
-      largeRanking.setUint8(i, 'SPLCHD02'.codeUnitAt(i));
-    }
-    largeRanking.setUint32(8, 262144, Endian.little);
-    for (var i = 0; i < 262144; i++) {
-      largeRanking.setUint32(12 + i * 4, i, Endian.little);
-    }
-    final completeRanking = largeRanking.buffer.asUint8List();
-    Future<Directory> prepareCompact(
-      String capacity, {
-      String mode = 'on',
-      String text = '',
-    }) => prepare(
-      configuration: EngineLaunchConfiguration(
-        family: EngineFamily.splash,
-        drafter: DrafterConfiguration(enabled: true, path: draft.path),
-        formValues: {
-          '--compact-draft-head': mode,
-          '--compact-draft-ranking': ranking.path,
-          '--compact-draft-capacity': capacity,
-        },
-        argumentText: text,
-      ),
-    );
-    try {
-      await ranking.writeAsBytes(completeRanking);
-      for (final capacity in ['512', '98304']) {
-        await prepareCompact(capacity);
-      }
-      for (final capacity in ['511', '513', '98560', '0', '-256']) {
-        await expectLater(
-          prepareCompact(capacity),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'capacity constraint',
-              contains('512–98304'),
-            ),
-          ),
-        );
-      }
-      for (final data in [
-        completeRanking.sublist(0, completeRanking.length - 4),
-        [...completeRanking, 0, 0, 0, 0],
-      ]) {
-        await ranking.writeAsBytes(data);
-        await compactFailure('大小或词表不匹配');
-      }
-      largeRanking.setUint32(8, 262143, Endian.little);
-      await ranking.writeAsBytes(completeRanking);
-      await compactFailure('大小或词表不匹配');
-      largeRanking.setUint32(8, 262144, Endian.little);
-      largeRanking.setUint32(12 + 262143 * 4, 262144, Endian.little);
-      await ranking.writeAsBytes(completeRanking);
-      await compactFailure('完整词表排列');
-      await ranking.writeAsString(
-        'disabled compact keeps this invalid file untouched',
-      );
-      await prepareCompact('0', mode: 'off');
-      await expectLater(
-        prepareCompact('512', mode: 'off', text: '--compact-draft-head on'),
-        throwsA(
-          isA<StateError>().having(
-            (error) => error.message,
-            'text wins',
-            contains('SPLCHD02'),
-          ),
-        ),
-      );
-      await expectLater(
-        prepareCompact('512', mode: 'off', text: '--compact-draft-h on'),
-        throwsA(
-          isA<StateError>().having(
-            (error) => error.message,
-            'native prefix text wins',
-            contains('SPLCHD02'),
-          ),
-        ),
-      );
-      await prepareCompact('512', mode: 'off', text: '--compact-draft on');
-      await prepareCompact(
-        '512',
-        mode: 'off',
-        text: '--compact-draft-h on --compact-draft-head off',
-      );
-      await expectLater(
-        prepareCompact(
-          '512',
-          mode: 'off',
-          text: '--compact-draft-head off --compact-draft-h=on',
-        ),
-        throwsA(
-          isA<StateError>().having(
-            (error) => error.message,
-            'last native prefix value wins',
-            contains('SPLCHD02'),
-          ),
-        ),
-      );
-      await prepare(
-        policy: const DrafterConfiguration(enabled: false),
-        configuration: EngineLaunchConfiguration(
-          family: EngineFamily.splash,
-          drafter: const DrafterConfiguration(enabled: false),
-          formValues: {
-            '--compact-draft-head': 'on',
-            '--compact-draft-ranking': '/missing/disabled-ranking.splash',
-            '--compact-draft-capacity': '0',
-          },
-          argumentText: '--compact-draft-head on --compact-draft-ranking /missing/text-ranking.splash --compact-draft-capacity 0',
-        ),
-      );
-      expect(
-        await ranking.readAsString(),
-        'disabled compact keeps this invalid file untouched',
-      );
-    } finally {
-      await module.writeAsString(originalMetadataSource);
-      await compactDraftConfig.writeAsString(originalDraftConfig);
-    }
     final f16Header = utf8.encode(
       utf8.decode(header).replaceFirst('BF16', 'F16'),
     );

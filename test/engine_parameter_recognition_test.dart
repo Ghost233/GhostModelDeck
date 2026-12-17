@@ -577,9 +577,19 @@ print(json.dumps(vars(p.parse_args())))
         '--kv-format',
         '--queue-size',
         '--disable-ane',
-        '--compact-draft-ranking',
+        '--prompt-lookup',
         '--fast-topk',
       ]),
+    );
+    expect(
+      EngineLaunchConfiguration.labelsFor(loaded.family).keys,
+      isNot(
+        anyOf([
+          contains('--compact-draft-head'),
+          contains('--compact-draft-capacity'),
+          contains('--compact-draft-ranking'),
+        ]),
+      ),
     );
     expect(loaded.argumentText, originalText);
     await file.writeAsString(jsonEncode(loaded.toJson()));

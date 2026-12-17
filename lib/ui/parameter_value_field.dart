@@ -214,9 +214,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
               DropdownMenuItem(
                 value: row.$1,
                 enabled:
-                    !(d.name == '--activations' &&
-                            const {'int8', 'q4h'}.contains(row.$1) ||
-                        d.name == '--state-format' && row.$1 == 'q4h' ||
+                    !(d.name == '--activations' && row.$1 == 'int8' ||
                         d.name == '--kv-format' && row.$1 == 'nvfp4') ||
                     d.choices.contains(row.$1),
                 child: Text(
@@ -578,8 +576,6 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                   'none' => '关闭 / 无',
                   'nvfp4' when d.name == '--kv-format' =>
                     'NVFP4（Qwen4-35B-A3B）',
-                  'q4h' when d.name == '--activations' => 'Q4H（实验性）',
-                  'q4h' when d.name == '--state-format' => 'Q4H（4 位循环状态）',
                   _ => choice,
                 },
               ),
