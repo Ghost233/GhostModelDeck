@@ -207,6 +207,82 @@ print('unexpected gh operation',file=sys.stderr);sys.exit(2)
         self.assertIn("仅提供 macOS arm64", result.stderr)
         self.assertFalse(out.exists())
 
+    def test_retry_rejects_lightweight_tag_and_detached_head(self):
+        self.git("tag", "v0.1.3")
+        retry_res = self.cli("--retry-tag")
+        self.assertNotEqual(retry_res.returncode, 0)
+        self.assertIn("annotated tag", retry_res.stderr)
+        self.git("tag", "-d", "v0.1.3")
+        self.git("checkout", "--detach", "HEAD")
+        detached_res = self.cli("--dry-run")
+        self.assertNotEqual(detached_res.returncode, 0)
+        self.assertIn("main", detached_res.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS package validation")
+    def test_build_release_rejects_invalid_versions_and_empty_app_path(self):
+        shutil.copy2(SOURCE / "build-release.sh", self.repo / "scripts/build-release.sh")
+        empty_res = subprocess.run(
+            ["bash", str(self.repo / "scripts/build-release.sh"), "--app-path", ""],
+            capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(empty_res.returncode, 0)
+        self.assertIn("--app-path 需要非空路径", empty_res.stderr)
+        for bad in ("0.1.10", "01.1.3", "0.10.0"):
+            with self.subTest(version=bad):
+                self.version(bad)
+                res = subprocess.run(
+                    ["bash", str(self.repo / "scripts/build-release.sh"),
+                     "--app-path", str(self.root / "missing.app")],
+                    capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("x.y.z", res.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "macOS package validation")
+    def test_build_release_handles_relative_paths_trailing_slash_and_mounts_dmg(self):
+        shutil.copy2(SOURCE / "build-release.sh", self.repo / "scripts/build-release.sh")
+        sdk = Path(os.environ.get("GMD_FLUTTER_SDK", "/Users/ghost233/flutter"))
+        universal = sdk / "bin/cache/artifacts/engine/darwin-x64-release/FlutterMacOS.xcframework/macos-arm64_x86_64/FlutterMacOS.framework/Versions/A/FlutterMacOS"
+        self.assertTrue(universal.is_file(), "fixed SDK native fixture missing")
+        app = self.root / "Ghost Model Deck.app"
+        for sub in ("Contents/MacOS",
+                    "Contents/Frameworks/App.framework",
+                    "Contents/Frameworks/FlutterMacOS.framework"):
+            (app / sub).mkdir(parents=True)
+        thin = self.root / "thin_arm64"
+        subprocess.run(["/usr/bin/lipo", "-thin", "arm64", str(universal), "-output", str(thin)], check=True)
+        shutil.copy2(thin, app / "Contents/MacOS/Ghost Model Deck")
+        shutil.copy2(thin, app / "Contents/Frameworks/App.framework/App")
+        shutil.copy2(thin, app / "Contents/Frameworks/FlutterMacOS.framework/FlutterMacOS")
+        with (app / "Contents/Info.plist").open("wb") as file:
+            plistlib.dump({
+                "CFBundleIdentifier": "com.ghost233.ghostmodeldeck",
+                "CFBundleShortVersionString": "0.1.3",
+                "CFBundleExecutable": "Ghost Model Deck",
+            }, file)
+        caller = self.root / "caller"
+        caller.mkdir()
+        result = subprocess.run(
+            ["bash", str(self.repo / "scripts/build-release.sh"),
+             "--app-path", "../Ghost Model Deck.app/",
+             "--output-dir", "./out/"],
+            cwd=caller, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dmg = caller / "out/GhostModelDeck-0.1.3.dmg"
+        sums = caller / "out/SHA256SUMS"
+        self.assertTrue(dmg.is_file())
+        self.assertTrue(sums.is_file())
+        mount = self.root / "mount"
+        mount.mkdir()
+        subprocess.run(
+            ["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly",
+             "-mountpoint", str(mount), str(dmg)],
+            check=True, capture_output=True, text=True, timeout=20)
+        try:
+            self.assertTrue((mount / "Ghost Model Deck.app").is_dir())
+            self.assertTrue((mount / "README.txt").is_file())
+        finally:
+            subprocess.run(["/usr/bin/hdiutil", "detach", str(mount), "-quiet"],
+                           check=False, capture_output=True, timeout=20)
+
 
 if __name__ == "__main__":
     unittest.main()

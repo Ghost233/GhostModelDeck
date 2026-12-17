@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 
 REPOSITORY = "Ghost233/GhostModelDeck"
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.path.realpath(Path(__file__).resolve().parent.parent))
 
 
 class ReleaseError(Exception):
@@ -24,8 +24,8 @@ class Release:
         self.git_command = ["git"]
 
     def run(self, command, *, env=None, input_text=None):
-        result = subprocess.run(command, cwd=ROOT, env=env or self.env,
-                                input=input_text, capture_output=True, text=True)
+        result = subprocess.run(command, cwd=ROOT, env=self.env if env is None else env,
+                                input=input_text, capture_output=True, text=True, timeout=60)
         if result.returncode:
             message = result.stderr.strip() or "命令失败：" + command[0]
             if self.token:
@@ -58,16 +58,20 @@ class Release:
         self.check_account(self.env)
 
     def prepare(self, retry):
-        pubspec = (ROOT / "pubspec.yaml").read_text()
+        pubspec = (ROOT / "pubspec.yaml").read_text(encoding="utf-8")
         if not re.search(r"^name:\s*ghost_model_deck\s*$", pubspec, re.M):
             raise ReleaseError("当前工作区不是 Ghost Model Deck")
         versions = re.findall(r"^version:\s*([^\s#]+)\s*$", pubspec, re.M)
         if len(versions) != 1 or not re.fullmatch(r"(0|[1-9][0-9]*)\.[0-9]\.[0-9]", versions[0]):
             raise ReleaseError("pubspec.yaml 必须使用无 +build 的 x.y.z 版本，minor 和 patch 为 0–9")
         version = versions[0]
-        if self.git("rev-parse", "--show-toplevel") != str(ROOT):
+        if os.path.realpath(self.git("rev-parse", "--show-toplevel")) != str(ROOT):
             raise ReleaseError("发布脚本必须位于 Ghost Model Deck 仓库根下")
-        if self.git("symbolic-ref", "--short", "HEAD") != "main":
+        try:
+            branch = self.git("symbolic-ref", "--short", "HEAD")
+        except ReleaseError:
+            branch = ""
+        if branch != "main":
             raise ReleaseError("必须在 main 分支执行")
         if self.git("status", "--porcelain"):
             raise ReleaseError("工作树不干净；先审查并提交改动，不自动 stash 或覆盖文件")
@@ -96,6 +100,8 @@ class Release:
         if local_tags:
             if not retry:
                 raise ReleaseError(f"本地 {tag} 已存在；若是上次 push 失败，用 --retry-tag")
+            if self.git("cat-file", "-t", tag) != "tag":
+                raise ReleaseError(f"本地 {tag} 不是 annotated tag，不能用 --retry-tag 重试")
             if self.git("rev-parse", "--verify", tag + "^{commit}") != head:
                 raise ReleaseError("本地 tag 未指向当前 main，不移动或重建 tag")
         elif retry:

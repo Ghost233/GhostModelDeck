@@ -407,6 +407,20 @@ class JevPlayground {
     }
   }
 
+  Future<void> exportToPath(
+    String path, {
+    required String document,
+    JevPlaygroundResult? result,
+    JevPlaygroundMode mode = JevPlaygroundMode.http,
+    Duration timeout = const Duration(seconds: 60),
+  }) => exportTo(
+    File(path),
+    document: document,
+    result: result,
+    mode: mode,
+    timeout: timeout,
+  );
+
   Future<void> exportTo(
     File destination, {
     required String document,

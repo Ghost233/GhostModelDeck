@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_theme.dart';
+import 'byte_size_formatter.dart';
 import 'model_library.dart';
 import 'local_model_package.dart';
 import 'engine_catalog.dart';
@@ -12,6 +12,7 @@ import 'engine_runtime.dart';
 import 'engine_launch_editor.dart';
 import 'llama_engine.dart';
 import 'model_run_dialog.dart';
+import 'native_bridge.dart';
 import 'public_gateway.dart';
 import 'management_table.dart';
 
@@ -146,7 +147,7 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     if (path.isEmpty) return;
     try {
-      await library.scanDirectories(widget.roots.map(Directory.new).toList());
+      await library.scanPaths(widget.roots);
     } catch (error) {
       if (mounted &&
           generation == _scanGeneration &&
@@ -316,10 +317,7 @@ class _LibraryPageState extends State<LibraryPage> {
           )
           .toList();
       assigned.addAll(assets.map((asset) => asset.id));
-      final discovered = await LocalModelPackages.discover(
-        Directory(root),
-        assets,
-      );
+      final discovered = await LocalModelPackages.discoverInPath(root, assets);
       packages.addAll(discovered.packages);
     }
     final unique = {for (final package in packages) package.id: package};
@@ -348,8 +346,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Future<void> _revealModelDirectory(String path) async {
     try {
-      await const MethodChannel('com.ghost233.ghostmodeldeck/native')
-          .invokeMethod<void>('revealInFinder', {'path': path});
+      await const NativeBridge().revealInFinder(path);
     } catch (error) {
       if (mounted) setState(() => _operationError = 'Finder 打开失败：$error');
     }
@@ -865,11 +862,4 @@ class _LibraryPageState extends State<LibraryPage> {
   );
 }
 
-String _size(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KiB';
-  if (bytes < 1024 * 1024 * 1024) {
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
-  }
-  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GiB';
-}
+String _size(int bytes) => formatByteSize(bytes);

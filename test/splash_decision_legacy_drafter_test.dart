@@ -128,7 +128,7 @@ void main() {
                       initialConfiguration: EngineLaunchConfiguration(
                         family: EngineFamily.splash,
                       ),
-                      initialSplashAssembly: fixture.assembly,
+                      initialSplashAssemblyPath: fixture.assembly.path,
                       onSaveInstance: (
                         name,
                         engine,

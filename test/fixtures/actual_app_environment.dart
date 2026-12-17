@@ -171,6 +171,10 @@ final class _EngineRegistryFile extends Fake implements File {
   @override
   String get path => file.path;
   @override
+  File get absolute => file.absolute;
+  @override
+  Uri get uri => file.uri;
+  @override
   Directory get parent => file.parent;
   @override
   Future<bool> exists() => file.exists();

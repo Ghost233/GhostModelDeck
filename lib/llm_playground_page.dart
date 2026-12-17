@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -256,8 +255,8 @@ class _LlmPlaygroundPageState extends State<LlmPlaygroundPage> {
         _exportMessage = null;
       });
       try {
-        await _playground.exportTo(
-          File(destination),
+        await _playground.exportToPath(
+          destination,
           document: document,
           result: result,
           timeout: timeout,

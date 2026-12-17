@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'byte_size_formatter.dart';
 import 'launch_instances.dart';
 import 'engine_logs.dart';
 import 'engine_logs_panel.dart';
@@ -438,16 +439,8 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
   }
 }
 
-String _bytes(int bytes) {
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  var unit = 0;
-  var amount = bytes.toDouble();
-  while (amount >= 1024 && unit < units.length - 1) {
-    amount /= 1024;
-    unit++;
-  }
-  return '${amount.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
-}
+String _bytes(int bytes) =>
+    formatByteSize(bytes, gibDecimals: 1, includeTib: true, tibDecimals: 1);
 
 /// Explains why requests are queued: host memory pressure / paused KV growth
 /// versus waiting for a free inference slot. Hidden when everything is normal.

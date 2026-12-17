@@ -151,6 +151,18 @@ class LlmPlayground {
     }
   }
 
+  Future<void> exportToPath(
+    String path, {
+    required String document,
+    LlmPlaygroundResult? result,
+    Duration timeout = const Duration(seconds: 120),
+  }) => exportTo(
+    File(path),
+    document: document,
+    result: result,
+    timeout: timeout,
+  );
+
   Future<void> exportTo(
     File destination, {
     required String document,

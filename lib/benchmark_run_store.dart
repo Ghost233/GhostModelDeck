@@ -1108,6 +1108,10 @@ class BenchmarkRunStore {
     return List.unmodifiable(records);
   }
 
+  String recordFilePathFor(String id) => _file(id).absolute.path;
+
+  Future<void> exportToPath(String id, String path) => exportTo(id, File(path));
+
   Future<void> exportTo(String id, File destination) async {
     if (!destination.isAbsolute) throw ArgumentError('导出需要完整绝对路径');
     _requireHistoryOpen();

@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'app_theme.dart';
 import 'engine_labels.dart';
@@ -10,6 +8,7 @@ import 'launch_instances.dart';
 import 'jev_models.dart';
 import 'local_model_package.dart';
 import 'model_run_dialog.dart';
+import 'native_bridge.dart';
 import 'sdk_service.dart';
 import 'management_table.dart';
 import 'engine_runtime.dart';
@@ -214,11 +213,9 @@ class _InstancesPageState extends State<InstancesPage> {
       builder: (_) => ModelRunDialog(
         catalog: store.catalog,
         library: store.catalog.library,
-        modelPackage: LocalModelPackage(
-          directoryPath: File(selectedAsset.files.first.path).parent.path,
-          name: selectedAsset.name,
-          variants: [variant],
-          details: [],
+        modelPackage: localModelPackageFromArtifact(
+          selectedAsset,
+          variant: variant,
         ),
         variant: variant,
         modelChoices: models,
@@ -228,9 +225,7 @@ class _InstancesPageState extends State<InstancesPage> {
         initialModelName: existing?.publicName,
         onModelNameChanged: (value) => modelName = value,
         initialInstanceId: existing?.id,
-        initialSplashAssembly: existing?.splashAssembly == null
-            ? null
-            : Directory(existing!.splashAssembly!),
+        initialSplashAssemblyPath: existing?.splashAssembly,
         contextPreview: existing == null || widget.models == null
             ? null
             : (configuration, {resolvedContext}) =>
@@ -653,9 +648,7 @@ class _InstancesPageState extends State<InstancesPage> {
               label: const Text('在 Finder 中显示'),
               onPressed: () async {
                 try {
-                  await const MethodChannel(
-                    'com.ghost233.ghostmodeldeck/native',
-                  ).invokeMethod<void>('revealInFinder', {'path': _errorFile});
+                  await const NativeBridge().revealInFinder(_errorFile!);
                 } catch (error) {
                   if (mounted) setState(() => _error = 'Finder 打开失败：$error');
                 }

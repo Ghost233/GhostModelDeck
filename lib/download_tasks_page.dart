@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'app_theme.dart';
+import 'byte_size_formatter.dart';
 import 'download_panel.dart';
 import 'model_downloader.dart';
 import 'engine_catalog.dart';
@@ -11,6 +11,7 @@ import 'engine_labels.dart';
 import 'engine_source_build.dart';
 import 'jev_debug.dart';
 import 'llama_engine.dart';
+import 'native_bridge.dart';
 
 class DownloadTasksPage extends StatelessWidget {
   const DownloadTasksPage({super.key, required this.downloads, this.engines});
@@ -182,9 +183,7 @@ class DownloadTasksPage extends StatelessWidget {
               label: const Text('在 Finder 中显示'),
               onPressed: () async {
                 try {
-                  await const MethodChannel(
-                    'com.ghost233.ghostmodeldeck/native',
-                  ).invokeMethod<void>('revealInFinder', {'path': logPath});
+                  await const NativeBridge().revealInFinder(logPath);
                 } catch (error) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -472,11 +471,4 @@ String _status(DownloadStatus status) => switch (status) {
   DownloadStatus.failed => '失败',
 };
 
-String _size(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KiB';
-  if (bytes < 1024 * 1024 * 1024) {
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
-  }
-  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GiB';
-}
+String _size(int bytes) => formatByteSize(bytes);

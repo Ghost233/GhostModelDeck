@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -301,8 +300,8 @@ class _JevPlaygroundPageState extends State<JevPlaygroundPage> {
         _exportStatus = null;
       });
       try {
-        await _playground.exportTo(
-          File(destination),
+        await _playground.exportToPath(
+          destination,
           document: _json.text,
           result: _result,
           mode: _mode,

@@ -152,6 +152,19 @@ class ModelLibrary {
   bool _deleting = false;
   Set<String> _deletingPaths = {};
 
+  Future<List<LibraryArtifact>> scanPath(
+    String path, {
+    bool verifyFiles = false,
+  }) => scan(Directory(path), verifyFiles: verifyFiles);
+
+  Future<List<LibraryArtifact>> scanPaths(
+    List<String> paths, {
+    bool verifyFiles = false,
+  }) => scanDirectories(
+    paths.map(Directory.new).toList(growable: false),
+    verifyFiles: verifyFiles,
+  );
+
   Future<List<LibraryArtifact>> scan(
     Directory root, {
     bool verifyFiles = false,

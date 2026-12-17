@@ -42,6 +42,28 @@ class LocalModelPackage {
   }.values.fold(0, (sum, file) => sum + file.sizeBytes);
 }
 
+LocalModelPackage localModelPackageFromArtifact(
+  LibraryArtifact asset, {
+  LocalModelVariant? variant,
+  String fallbackDirectoryPath = '',
+}) {
+  final resolvedVariant =
+      variant ??
+      LocalModelVariant(
+        id: asset.id,
+        label: '${asset.format} · ${asset.quantization ?? ''}',
+        artifacts: [asset],
+      );
+  return LocalModelPackage(
+    directoryPath: asset.files.isEmpty
+        ? fallbackDirectoryPath
+        : File(asset.files.first.path).parent.path,
+    name: asset.name,
+    variants: [resolvedVariant],
+    details: [],
+  );
+}
+
 class LocalModelPackages {
   LocalModelPackages({
     required List<LocalModelPackage> packages,
@@ -50,6 +72,11 @@ class LocalModelPackages {
        residualArtifacts = List.unmodifiable(residualArtifacts);
   final List<LocalModelPackage> packages;
   final List<LibraryArtifact> residualArtifacts;
+  static Future<LocalModelPackages> discoverInPath(
+    String rootPath,
+    Iterable<LibraryArtifact> artifacts,
+  ) => discover(Directory(rootPath), artifacts);
+
   static Future<LocalModelPackages> discover(
     Directory root,
     Iterable<LibraryArtifact> artifacts,

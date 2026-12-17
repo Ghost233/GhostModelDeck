@@ -45,16 +45,29 @@ info() {
   echo "build-release: $*"
 }
 
+CALLER_PWD="$PWD"
+
+resolve_caller_path() {
+  local raw="$1"
+  while [ "${#raw}" -gt 1 ] && [ "${raw%/}" != "$raw" ]; do
+    raw="${raw%/}"
+  done
+  case "$raw" in
+    /*) printf '%s\n' "$raw" ;;
+    *) printf '%s\n' "${CALLER_PWD}/${raw}" ;;
+  esac
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --app-path)
-      [ $# -ge 2 ] || { usage; die "--app-path 需要一个路径参数"; }
-      PREBUILT_APP="$2"
+      [ $# -ge 2 ] && [ -n "$2" ] || { usage; die "--app-path 需要非空路径"; }
+      PREBUILT_APP="$(resolve_caller_path "$2")"
       shift 2
       ;;
     --output-dir)
       [ $# -ge 2 ] && [ -n "$2" ] || { usage; die "--output-dir 需要非空路径"; }
-      DIST_DIR="$2"
+      DIST_DIR="$(resolve_caller_path "$2")"
       shift 2
       ;;
     -h|--help) usage; exit 0 ;;
@@ -72,15 +85,14 @@ cd "$REPO_ROOT"
 
 # ---- 版本读取与校验 ----
 
+version_count="$(awk '/^version:/{c++} END{print c+0}' pubspec.yaml)"
+[ "$version_count" = "1" ] || die "pubspec.yaml 必须有且仅有一行 version 字段"
 full_version="$(awk '/^version:/{print $2; exit}' pubspec.yaml)"
 [ -n "$full_version" ] || die "无法从 pubspec.yaml 读取 version 字段"
 # semver 部分为权威；+build 元数据不参与发布命名（见 docs/release-versioning.md）。
 VERSION="${full_version%%+*}"
-case "$VERSION" in
-  *[!0-9.]*|*..*|.*|*.) die "版本号 '$full_version' 的 semver 部分不是 x.y.z 格式" ;;
-esac
-[ "$(awk -F. -v v="$VERSION" 'BEGIN{print (split(v,a,".")==3)}')" = "1" ] \
-  || die "版本号 '$full_version' 的 semver 部分不是 x.y.z 格式"
+printf '%s\n' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.[0-9]\.[0-9]$' \
+  || die "版本号 '$full_version' 的 semver 部分不是合法的 x.y.z（minor/patch 为 0-9，无前导零）"
 
 DMG_NAME="GhostModelDeck-${VERSION}.dmg"
 STAGING_DIR=""
@@ -125,25 +137,40 @@ bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/
   || die "无法读取 $plist 的 CFBundleIdentifier"
 [ "$bundle_id" = "$EXPECTED_BUNDLE_ID" ] \
   || die "bundle id 不匹配：期望 ${EXPECTED_BUNDLE_ID}，实际 ${bundle_id}"
-app_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+app_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null)" \
+  || die "无法读取 $plist 的 CFBundleShortVersionString"
 [ "$app_version" = "$VERSION" ] \
   || die "应用版本不匹配：pubspec 为 ${VERSION}，实际 .app 为 ${app_version}"
-exe="$APP_PATH/Contents/MacOS/$APP_NAME"
+exec_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist" 2>/dev/null || echo "$APP_NAME")"
+exe="$APP_PATH/Contents/MacOS/${exec_name}"
 [ -s "$exe" ] || die "可执行文件缺失或为空: $exe"
-for binary in "$exe" \
-  "$APP_PATH/Contents/Frameworks/App.framework/App" \
-  "$APP_PATH/Contents/Frameworks/FlutterMacOS.framework/FlutterMacOS"; do
+check_arm64_binary() {
+  local binary="$1"
+  local architectures
   architectures="$(/usr/bin/lipo -archs "$binary" 2>/dev/null)" \
     || die "无法验证二进制架构: $binary"
   [ "$architectures" = "arm64" ] \
     || die "仅提供 macOS arm64；产物架构为 ${architectures}: $binary"
+}
+check_arm64_binary "$exe"
+for framework_bin in \
+  "$APP_PATH/Contents/Frameworks/App.framework/App" \
+  "$APP_PATH/Contents/Frameworks/FlutterMacOS.framework/FlutterMacOS"; do
+  check_arm64_binary "$framework_bin"
 done
+if [ -d "$APP_PATH/Contents/Frameworks" ]; then
+  while IFS= read -r -d '' extra_bin; do
+    if /usr/bin/file -b "$extra_bin" | grep -q 'Mach-O'; then
+      check_arm64_binary "$extra_bin"
+    fi
+  done < <(find "$APP_PATH/Contents/Frameworks" -type f -print0)
+fi
 info "已校验 .app: ${APP_PATH}（bundle id: ${bundle_id}）"
 
 # ---- 组装 DMG 内容 ----
 
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ghostmodeldeck-dmg.XXXXXX")"
-cp -R "$APP_PATH" "$STAGING_DIR/"
+/usr/bin/ditto "$APP_PATH" "$STAGING_DIR/${APP_NAME}.app"
 
 cat > "$STAGING_DIR/README.txt" <<EOF
 ${APP_NAME} ${VERSION}

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'engine_parameter_definitions.dart';
 import 'generation_seed.dart';
+import 'native_bridge.dart';
 
 enum ParameterValueMode { inherit, off, unlimited, nativeDefault, custom }
 
@@ -46,7 +47,13 @@ class ParameterValueField extends StatefulWidget {
     this.valueModeChoices,
     this.parameterName,
     this.showParameterName = true,
+    this.onPickPath,
   });
+  final Future<String?> Function({
+    required bool isFile,
+    List<String>? extensions,
+  })?
+  onPickPath;
   final String? parameterName;
   final bool showParameterName;
   final String id;
@@ -163,23 +170,18 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
 
   Future<void> _pick() async {
     try {
-      final method = d.kind == ParameterKind.directory
-          ? 'pickLibraryDirectory'
-          : 'pickParameterFile';
       final path =
-          await const MethodChannel('com.ghost233.ghostmodeldeck/native')
-              .invokeMethod<String>(
-                method,
+          await (widget.onPickPath ?? const NativeBridge().pickParameterPath)(
+            isFile: d.kind == ParameterKind.file,
+            extensions:
                 const {
-                          'drafter-path',
-                          'splash-vision-projector',
-                        }.contains(d.name) &&
-                        d.kind == ParameterKind.file
-                    ? {
-                        'extensions': ['gguf'],
-                      }
-                    : null,
-              );
+                      'drafter-path',
+                      'splash-vision-projector',
+                    }.contains(d.name) &&
+                    d.kind == ParameterKind.file
+                ? const ['gguf']
+                : null,
+          );
       if (!mounted || path == null) return;
       _text.text = path;
       widget.onChanged(path);

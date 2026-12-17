@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -203,8 +202,8 @@ class _EmbeddingPageState extends State<EmbeddingPage> {
       );
       if (destination == null || destination.isEmpty || !mounted) return;
       try {
-        await _playground.exportTo(
-          File(destination),
+        await _playground.exportToPath(
+          destination,
           document: document,
           result: result,
           timeout: timeout,

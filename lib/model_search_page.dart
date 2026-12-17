@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
+import 'byte_size_formatter.dart';
 import 'download_panel.dart';
 import 'hf_model_browser.dart';
 import 'model_package.dart';
@@ -551,15 +552,7 @@ class _ModelSearchPageState extends State<ModelSearchPage> {
   }
 }
 
-String _size(int? bytes) {
-  if (bytes == null) return '大小未知';
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KiB';
-  if (bytes < 1024 * 1024 * 1024) {
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
-  }
-  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GiB';
-}
+String _size(int? bytes) => bytes == null ? '大小未知' : formatByteSize(bytes);
 
 String _count(int? value) {
   if (value == null) return '—';

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
+import 'byte_size_formatter.dart';
 import 'engine_catalog.dart';
 import 'engine_labels.dart';
 import 'management_table.dart';
@@ -574,6 +575,4 @@ String _statusLabel(EngineRegistration entry) => switch (entry.status) {
   LlamaInstallationStatus.failed => '需要检查',
 };
 
-String _size(int value) => value < 1024 * 1024
-    ? '${(value / 1024).toStringAsFixed(1)} KiB'
-    : '${(value / (1024 * 1024)).toStringAsFixed(1)} MiB';
+String _size(int value) => formatByteSize(value);
