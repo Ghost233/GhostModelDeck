@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'atomic_json_file.dart';
 import 'llama_engine.dart';
 import 'engine_source_build.dart';
 import 'engine_runtime.dart';
@@ -262,7 +263,8 @@ class EngineCatalog {
   };
   final SplashProcessIO? splashIO;
   final _splash = <String, SplashEngine>{};
-  final _splashSubscriptions = <StreamSubscription<SplashEngineState>>[];
+  final _splashSubscriptionsById =
+      <String, StreamSubscription<SplashEngineState>>{};
   final _splashAdmissions = <SplashEngine, void Function()>{};
   StreamSubscription<OmlxState>? _omlxSubscription;
   final _linkedOmlx = <String, _LinkedOmlx>{};
@@ -318,6 +320,7 @@ class EngineCatalog {
   final _modelLaunchOverrides = <String, Map<String, ModelLaunchOverrides>>{};
   final _configurationVersions = <String, String?>{};
   final _subscriptions = <StreamSubscription<LlamaEngineState>>[];
+  final _linkedSubscriptions = <String, StreamSubscription<LlamaEngineState>>{};
   Future<void> _operations = Future.value();
   final Future<void> Function()? onRuntimeOpened;
   final void Function()? onRuntimeClosing;
@@ -486,7 +489,7 @@ class EngineCatalog {
       for (final row in _linkedOmlx.entries)
         EngineRegistration(
           id: row.key,
-          name: 'oMLX · 关联 0.7.0',
+          name: _linkedOmlxDisplayName(row.value.receipt),
           source: EngineSource.linked,
           family: EngineFamily.omlx,
           status: row.value.error == null
@@ -594,6 +597,24 @@ class EngineCatalog {
         },
     ]);
     if (beforeLinked != afterLinked) await _save();
+    final beforeSplash = jsonEncode([
+      for (final entry in _splash.entries)
+        {
+          'id': entry.key,
+          'installation': entry.value.installation.toJson(),
+          'bindings': [
+            for (final binding in entry.value.bindings) binding.toJson(),
+          ],
+        },
+    ]);
+    final beforeOmlx = jsonEncode([
+      for (final row in _linkedOmlx.entries)
+        {
+          'id': row.key,
+          'path': row.value.path,
+          'receipt': row.value.receipt.toJson(),
+        },
+    ]);
     for (final provider in _splash.values) {
       await provider.refreshInstallation();
     }
@@ -615,7 +636,27 @@ class EngineCatalog {
         );
       }
     }
-    if (_splash.isNotEmpty || _linkedOmlx.isNotEmpty) await _save();
+    final afterSplash = jsonEncode([
+      for (final entry in _splash.entries)
+        {
+          'id': entry.key,
+          'installation': entry.value.installation.toJson(),
+          'bindings': [
+            for (final binding in entry.value.bindings) binding.toJson(),
+          ],
+        },
+    ]);
+    final afterOmlx = jsonEncode([
+      for (final row in _linkedOmlx.entries)
+        {
+          'id': row.key,
+          'path': row.value.path,
+          'receipt': row.value.receipt.toJson(),
+        },
+    ]);
+    if (beforeSplash != afterSplash || beforeOmlx != afterOmlx) {
+      await _save();
+    }
   });
   Future<void> _load() async {
     if (_loaded) return;
@@ -870,7 +911,7 @@ class EngineCatalog {
     }
     _linked[id] = provider;
     _names[id] = name;
-    _subscriptions.add(provider.changes.listen((_) => _publish()));
+    _linkedSubscriptions[id] = provider.changes.listen((_) => _publish());
   }
 
   void _registerSplash(
@@ -895,7 +936,7 @@ class EngineCatalog {
     if (!runtimeEnabled) _holdRuntime(provider);
     if (_shuttingDown) provider.beginShutdown();
     if (_recycling) _splashAdmissions[provider] = provider.holdStartAdmission();
-    _splashSubscriptions.add(provider.changes.listen((_) => _publish()));
+    _splashSubscriptionsById[id] = provider.changes.listen((_) => _publish());
   }
 
   Future<void> _save({
@@ -910,89 +951,92 @@ class EngineCatalog {
     final configurations = launchDefaults ?? _launchDefaults;
     final modelConfigurations = modelLaunchOverrides ?? _modelLaunchOverrides;
     final versions = configurationVersions ?? _configurationVersions;
-    await registryFile.parent.create(recursive: true);
-    final temporary = File('${registryFile.path}.tmp');
-    await temporary.writeAsString(
-      jsonEncode({
-        if ((managedReleases ?? _managedReleases).isNotEmpty)
-          'managedReleases': {
-            for (final entry in (managedReleases ?? _managedReleases).entries)
-              entry.key: entry.value.toJson(),
-          },
-        'schema': versions.isNotEmpty
-            ? 5
-            : modelConfigurations.isNotEmpty
-            ? 4
-            : configurations.isNotEmpty
-            ? 3
-            : _linkedOmlx.keys.any((id) => id != excluding)
-            ? 2
-            : 1,
-        if (configurations.isNotEmpty ||
-            modelConfigurations.isNotEmpty ||
-            versions.isNotEmpty)
-          'launchDefaults': {
-            for (final entry in configurations.entries)
-              if (entry.key != excluding) entry.key: entry.value.toJson(),
-          },
-        if (modelConfigurations.isNotEmpty || versions.isNotEmpty)
-          'modelLaunchOverrides': {
-            for (final engine in modelConfigurations.entries)
-              if (engine.key != excluding)
-                engine.key: {
-                  for (final artifact in engine.value.entries)
-                    artifact.key: artifact.value.toJson(),
-                },
-          },
-        if (versions.isNotEmpty)
-          'configurationVersions': {
-            for (final entry in versions.entries)
-              if (entry.key != excluding) entry.key: entry.value,
-          },
-        if ((preferredModelEngines ?? _preferredModelEngines).isNotEmpty)
-          'preferredModelEngines':
-              preferredModelEngines ?? _preferredModelEngines,
-        'linked': [
-          for (final entry in _splash.entries)
-            if (entry.key != excluding)
-              {
-                'id': entry.key,
-                'family': 'splash',
-                'installation': entry.value.installation.toJson(),
-                'bindings': [
-                  for (final binding in entry.value.bindings)
-                    if (splashBinding?.$1 != entry.key ||
-                        splashBinding?.$2.artifactId != binding.artifactId)
-                      binding.toJson(),
-                  if (splashBinding?.$1 == entry.key)
-                    splashBinding!.$2.toJson(),
-                ],
+    final preferredSource = preferredModelEngines ?? _preferredModelEngines;
+    final preferred = excluding == null
+        ? preferredSource
+        : {
+            for (final entry in preferredSource.entries)
+              if (entry.value != excluding) entry.key: entry.value,
+          };
+    await AtomicJsonFile(registryFile).writeJson({
+      if ((managedReleases ?? _managedReleases).isNotEmpty)
+        'managedReleases': {
+          for (final entry in (managedReleases ?? _managedReleases).entries)
+            entry.key: entry.value.toJson(),
+        },
+      'schema': versions.isNotEmpty
+          ? 5
+          : modelConfigurations.isNotEmpty
+          ? 4
+          : configurations.isNotEmpty
+          ? 3
+          : _linkedOmlx.keys.any((id) => id != excluding)
+          ? 2
+          : 1,
+      if (configurations.isNotEmpty ||
+          modelConfigurations.isNotEmpty ||
+          versions.isNotEmpty)
+        'launchDefaults': {
+          for (final entry in configurations.entries)
+            if (entry.key != excluding) entry.key: entry.value.toJson(),
+        },
+      if (modelConfigurations.isNotEmpty || versions.isNotEmpty)
+        'modelLaunchOverrides': {
+          for (final engine in modelConfigurations.entries)
+            if (engine.key != excluding)
+              engine.key: {
+                for (final artifact in engine.value.entries)
+                  artifact.key: artifact.value.toJson(),
               },
-          for (final entry in _linked.entries)
-            if (entry.key != excluding)
-              {
-                'id': entry.key,
-                'name': _names[entry.key],
-                'path': entry.value.linkedInstallation!.path,
-                'version': entry.value.linkedInstallation!.version,
-                'fingerprints': entry.value.linkedInstallation!.fingerprints,
-                if (_sourceBuilds.containsKey(entry.key))
-                  'sourceBuild': _sourceBuilds[entry.key],
-              },
-          for (final row in _linkedOmlx.entries)
-            if (row.key != excluding)
-              {
-                'id': row.key,
-                'name': 'oMLX · 关联 0.7.0',
-                'family': 'omlx',
-                'path': row.value.path,
-                'receipt': row.value.receipt.toJson(),
-              },
-        ],
-      }),
-      flush: true,
-    );
-    await temporary.rename(registryFile.path);
+        },
+      if (versions.isNotEmpty)
+        'configurationVersions': {
+          for (final entry in versions.entries)
+            if (entry.key != excluding) entry.key: entry.value,
+        },
+      if (preferred.isNotEmpty) 'preferredModelEngines': preferred,
+      'linked': [
+        for (final entry in _splash.entries)
+          if (entry.key != excluding)
+            {
+              'id': entry.key,
+              'family': 'splash',
+              'installation': entry.value.installation.toJson(),
+              'bindings': [
+                for (final binding in entry.value.bindings)
+                  if (splashBinding?.$1 != entry.key ||
+                      splashBinding?.$2.artifactId != binding.artifactId)
+                    binding.toJson(),
+                if (splashBinding?.$1 == entry.key) splashBinding!.$2.toJson(),
+              ],
+            },
+        for (final entry in _linked.entries)
+          if (entry.key != excluding)
+            {
+              'id': entry.key,
+              'name': _names[entry.key],
+              'path': entry.value.linkedInstallation!.path,
+              'version': entry.value.linkedInstallation!.version,
+              'fingerprints': entry.value.linkedInstallation!.fingerprints,
+              if (_sourceBuilds.containsKey(entry.key))
+                'sourceBuild': _sourceBuilds[entry.key],
+            },
+        for (final row in _linkedOmlx.entries)
+          if (row.key != excluding)
+            {
+              'id': row.key,
+              'name': _linkedOmlxDisplayName(row.value.receipt),
+              'family': 'omlx',
+              'path': row.value.path,
+              'receipt': row.value.receipt.toJson(),
+            },
+      ],
+    });
+  }
+
+  static String _linkedOmlxDisplayName(OmlxReceipt receipt) {
+    final label = receipt.releaseLabel.trim();
+    return label.isEmpty ? 'oMLX · 关联' : 'oMLX · 关联 $label';
   }
 
   EngineRegistration _configurationRegistration(String id) {
@@ -1292,6 +1336,7 @@ class EngineCatalog {
                   rollbackError = failure;
                 }
               }
+              await _linkedSubscriptions.remove(id)?.cancel();
               _linked.remove(id)?.close();
               _names.remove(id);
               _sourceBuilds.remove(id);
@@ -1609,6 +1654,7 @@ class EngineCatalog {
       try {
         await _save();
       } catch (_) {
+        await _splashSubscriptionsById.remove(id)?.cancel();
         await _splash.remove(id)!.close();
         rethrow;
       }
@@ -1668,9 +1714,14 @@ class EngineCatalog {
       location,
     );
     try {
-      await _save();
       await _linked[id]!.refreshInstallation();
+      final refreshed = _linked[id]!;
+      if (refreshed.state.installation != LlamaInstallationStatus.installed) {
+        throw LlamaEngineException(refreshed.state.error ?? '关联引擎刷新验证失败');
+      }
+      await _save();
     } catch (_) {
+      await _linkedSubscriptions.remove(id)?.cancel();
       _linked.remove(id)?.close();
       _names.remove(id);
       rethrow;
@@ -1749,6 +1800,7 @@ class EngineCatalog {
               persistRemoval: () => _save(excluding: plan.entry.id),
             );
             _forgetLaunchConfiguration(plan.entry.id);
+            await _splashSubscriptionsById.remove(plan.entry.id)?.cancel();
             _splash.remove(plan.entry.id);
             await provider.close();
           } finally {
@@ -1774,6 +1826,8 @@ class EngineCatalog {
                 plan._omlx!,
                 confirmed: true,
               );
+              final removed = _purgePreferredEngine(plan.entry.id);
+              if (removed) await _save();
             } else {
               if (await omlxEngine!.linkedDigest(Directory(current.path!)) !=
                   plan._linkedDigest) {
@@ -1791,6 +1845,8 @@ class EngineCatalog {
         final provider = providerFor(plan.entry.id);
         if (plan.entry.source == EngineSource.managed) {
           await provider.removeInstallation(plan._managed!, confirmed: true);
+          final removed = _purgePreferredEngine(plan.entry.id);
+          if (removed) await _save();
           return;
         }
         final releaseAdmission = provider.holdStartAdmission();
@@ -1799,6 +1855,7 @@ class EngineCatalog {
             persistRemoval: () => _save(excluding: plan.entry.id),
           );
           _forgetLaunchConfiguration(plan.entry.id);
+          await _linkedSubscriptions.remove(plan.entry.id)?.cancel();
           _linked.remove(plan.entry.id);
           _sourceBuilds.remove(plan.entry.id);
           _names.remove(plan.entry.id);
@@ -1808,10 +1865,17 @@ class EngineCatalog {
         }
       });
 
+  bool _purgePreferredEngine(String id) {
+    final before = _preferredModelEngines.length;
+    _preferredModelEngines.removeWhere((_, engineId) => engineId == id);
+    return _preferredModelEngines.length != before;
+  }
+
   void _forgetLaunchConfiguration(String id) {
     _launchDefaults.remove(id);
     _modelLaunchOverrides.remove(id);
     _configurationVersions.remove(id);
+    _purgePreferredEngine(id);
   }
 
   int? contextLengthForConfiguration(
@@ -1858,6 +1922,7 @@ class EngineCatalog {
     String artifactId,
     Directory assembly,
   ) => _serial(() async {
+    await _load();
     final provider = _splash[id];
     if (provider == null) throw const SplashEngineException('Splash 登记已变化');
     return provider.bindModel(artifactId, assembly);
@@ -2020,9 +2085,10 @@ class EngineCatalog {
 
   void close() {
     unawaited(_sourceSubscription?.cancel());
-    for (final subscription in _splashSubscriptions) {
+    for (final subscription in _splashSubscriptionsById.values) {
       unawaited(subscription.cancel());
     }
+    _splashSubscriptionsById.clear();
     for (final provider in _splash.values) {
       unawaited(provider.close());
     }
@@ -2031,6 +2097,10 @@ class EngineCatalog {
     for (final subscription in _subscriptions) {
       subscription.cancel();
     }
+    for (final subscription in _linkedSubscriptions.values) {
+      unawaited(subscription.cancel());
+    }
+    _linkedSubscriptions.clear();
     for (final provider in _linked.values) {
       provider.close();
     }

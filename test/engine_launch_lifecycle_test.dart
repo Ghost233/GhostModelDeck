@@ -354,13 +354,14 @@ void main() {
     );
     final plan = await fixture.catalog.prepareRemoval(entry.id);
     final original = await fixture.catalog.registryFile.readAsString();
-    final obstruction = await Directory(
-      '${fixture.catalog.registryFile.path}.tmp',
-    ).create();
+    final registryDir = fixture.catalog.registryFile.parent.path;
+    addTearDown(() => Process.run('/bin/chmod', ['755', registryDir]));
+    await Process.run('/bin/chmod', ['555', registryDir]);
     await expectLater(
       fixture.catalog.remove(plan, confirmed: true),
       throwsA(isA<FileSystemException>()),
     );
+    await Process.run('/bin/chmod', ['755', registryDir]);
     expect(
       fixture.catalog.providerFor(entry.id).state.installation,
       LlamaInstallationStatus.installed,
@@ -371,7 +372,6 @@ void main() {
       isFalse,
     );
     expect(await fixture.catalog.registryFile.readAsString(), original);
-    await obstruction.delete();
     await HttpOverrides.runWithHttpOverrides(() async {
       final provider = fixture.catalog.providerFor(entry.id);
       fixture.io.startEntered = Completer<void>();

@@ -521,7 +521,7 @@ class _SimulatedOmlxUpdate extends OmlxEngine {
     await _writeManagedOmlxFixture(installationDirectory, release);
     await refreshInstallation();
     if (failRegistryWrite) {
-      await Directory('${registry.path}.tmp').create();
+      await Process.run('/bin/chmod', ['555', registry.parent.path]);
     }
   }
 
@@ -626,11 +626,15 @@ void _testManagedUpdateCleanup() {
     );
 
     test('keeps the old installation if registry publication fails', () async {
+      addTearDown(
+        () => Process.run('/bin/chmod', ['755', registry.parent.path]),
+      );
       omlx.failRegistryWrite = true;
       await expectLater(
         catalog.updateManaged(EngineCatalog.omlxId),
         throwsA(isA<Exception>()),
       );
+      await Process.run('/bin/chmod', ['755', registry.parent.path]);
       expect(await Directory('${installation.path}/0.7.0').exists(), isTrue);
       expect(omlx.release.version, '0.7.0');
       expect(omlx.cleanupAfterCommit, isFalse);

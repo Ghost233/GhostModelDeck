@@ -148,4 +148,29 @@ void main() {
     expect(find.text('默认下载来源'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'shows visible notice when download directory is not in library paths',
+    (tester) async {
+      final preferences = DownloadPreferences(
+        file: File('/unused-download-preferences.json'),
+      );
+      addTearDown(preferences.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsPage(
+              preferences: preferences,
+              libraryPath: '/tmp/downloads',
+              libraryPaths: const ['/tmp/other'],
+              onLibraryPathChanged: (value) async => value,
+              onLibraryPathsChanged: (_) async {},
+              pickLibraryDirectory: () async => null,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('当前下载保存目录未加入读取关联，新下载完成后不会自动出现在模型库中。'), findsOneWidget);
+    },
+  );
 }

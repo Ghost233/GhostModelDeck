@@ -24,9 +24,11 @@ void main() {
       sourceSystemone: true,
     );
     addTearDown(runtime.close);
+    final stateDir = await Directory('${runtime.root.path}/state').create();
+    addTearDown(() => Process.run('/bin/chmod', ['755', stateDir.path]));
     final store = LaunchInstances(
       catalog: runtime.catalog,
-      file: File('${runtime.root.path}/rename-save.json'),
+      file: File('${stateDir.path}/rename-save.json'),
     );
     addTearDown(store.close);
     final asset = runtime.library.state.artifacts.single;
@@ -40,13 +42,13 @@ void main() {
           configuration: EngineLaunchConfiguration(),
         );
     final original = await save(publicName: 'original');
-    final obstruction = await Directory('${store.file.path}.tmp').create();
+    await Process.run('/bin/chmod', ['555', stateDir.path]);
     await expectLater(
       save(id: original.id, publicName: 'desired'),
       throwsA(isA<FileSystemException>()),
     );
     expect(store.find(original.id)!.publicName, 'original');
-    await obstruction.delete();
+    await Process.run('/bin/chmod', ['755', stateDir.path]);
     final other = await save(publicName: 'desired');
     expect(other.publicName, 'desired');
     await expectLater(save(publicName: 'original'), throwsA(isA<StateError>()));
@@ -534,9 +536,11 @@ void main() {
       sourceSystemone: true,
     );
     addTearDown(runtime.close);
+    final stateDir = await Directory('${runtime.root.path}/state-cap').create();
+    addTearDown(() => Process.run('/bin/chmod', ['755', stateDir.path]));
     final store = LaunchInstances(
       catalog: runtime.catalog,
-      file: File('${runtime.root.path}/instances.json'),
+      file: File('${stateDir.path}/instances.json'),
     );
     addTearDown(store.close);
     final initial = await store.save(
@@ -556,10 +560,7 @@ void main() {
         formValues: {'--ctx-size': '16384'},
       ),
     );
-    final obstruction = await Directory('${store.file.path}.tmp').create();
-    addTearDown(() async {
-      if (await obstruction.exists()) await obstruction.delete();
-    });
+    await Process.run('/bin/chmod', ['555', stateDir.path]);
     final run = await store.start(initial.id);
     expect(run.status, RuntimeInstanceStatus.ready);
     expect(store.contextLengthFor(initial.id), 16384);
@@ -569,7 +570,7 @@ void main() {
           .single['applied_context_length'],
       8192,
     );
-    await obstruction.delete();
+    await Process.run('/bin/chmod', ['755', stateDir.path]);
     await store.save(
       id: pending.id,
       name: pending.name,
@@ -592,9 +593,11 @@ void main() {
       sourceSystemone: true,
     );
     addTearDown(runtime.close);
+    final stateDir = await Directory('${runtime.root.path}/state-cap').create();
+    addTearDown(() => Process.run('/bin/chmod', ['755', stateDir.path]));
     final store = LaunchInstances(
       catalog: runtime.catalog,
-      file: File('${runtime.root.path}/instances.json'),
+      file: File('${stateDir.path}/instances.json'),
     );
     addTearDown(store.close);
     final initial = await store.save(
@@ -1046,4 +1049,81 @@ void main() {
       });
     },
   );
+
+  test('editing instance preserves splashAssembly, guards unloaded family change, and caps failure logs', () async {
+    final runtime = await CouncilRuntime.create(
+      modelCount: 1,
+      sourceSystemone: true,
+    );
+    addTearDown(runtime.close);
+    final store = LaunchInstances(
+      catalog: runtime.catalog,
+      file: File('${runtime.root.path}/instances-t6.json'),
+    );
+    addTearDown(store.close);
+    final asset = runtime.library.state.artifacts.single;
+    final saved = await store.save(
+      name: 'Splash-like',
+      artifactId: asset.id,
+      engineId: EngineCatalog.officialId,
+      configuration: EngineLaunchConfiguration(),
+      splashAssembly: '/tmp/my-splash-assembly',
+    );
+    expect(saved.splashAssembly, '/tmp/my-splash-assembly');
+
+    // Omitting splashAssembly preserves it.
+    final updated = await store.save(
+      id: saved.id,
+      name: 'Splash-like-2',
+      artifactId: asset.id,
+      engineId: EngineCatalog.officialId,
+      configuration: EngineLaunchConfiguration(),
+    );
+    expect(updated.splashAssembly, '/tmp/my-splash-assembly');
+
+    // Explicit clearSplashAssembly clears it.
+    final cleared = await store.save(
+      id: saved.id,
+      name: 'Splash-like-3',
+      artifactId: asset.id,
+      engineId: EngineCatalog.officialId,
+      configuration: EngineLaunchConfiguration(),
+      clearSplashAssembly: true,
+    );
+    expect(cleared.splashAssembly, isNull);
+
+    // Missing engine forbids changing configuration family.
+    final missingEngineFile = File('${runtime.root.path}/missing-eng.json');
+    await missingEngineFile.writeAsString(
+      jsonEncode({
+        'schema': 1,
+        'instances': [
+          {...cleared.toJson(), 'engine_id': 'deleted-engine-id'},
+        ],
+      }),
+    );
+    final store2 = LaunchInstances(
+      catalog: runtime.catalog,
+      file: missingEngineFile,
+    );
+    addTearDown(store2.close);
+    await store2.load();
+    await expectLater(
+      store2.save(
+        id: cleared.id,
+        name: cleared.name,
+        artifactId: asset.id,
+        engineId: 'deleted-engine-id',
+        configuration: EngineLaunchConfiguration(family: EngineFamily.splash),
+      ),
+      throwsArgumentError,
+    );
+
+    // recordFailure caps instance-errors at 50 logs.
+    for (var i = 0; i < 55; i++) {
+      await store.recordFailure(StateError('err $i'), StackTrace.current);
+    }
+    final errDir = Directory('${runtime.root.path}/instance-errors');
+    expect(errDir.listSync().whereType<File>().length, lessThanOrEqualTo(50));
+  });
 }

@@ -4,10 +4,12 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/engine_catalog.dart';
+import 'package:ghost_model_deck/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/llama_engine.dart';
 import 'package:ghost_model_deck/model_library.dart';
 import 'package:ghost_model_deck/model_use_registry.dart';
 
+import 'fixtures/decision_gguf.dart';
 import 'fixtures/engine_archive.dart';
 
 void main() {
@@ -531,6 +533,97 @@ void main() {
     expect(catalog.state.entries, hasLength(1));
     expect(await catalog.registryFile.exists(), isFalse);
   });
+
+  test('removing preferred engine clears preference and failed link refresh does not persist orphan', () async {
+    final root = await Directory.systemTemp.createTemp('gmd-cat-pref-');
+    addTearDown(() => root.delete(recursive: true));
+    final library = ModelLibrary();
+    addTearDown(library.close);
+    final modelDir = await Directory('${root.path}/models').create();
+    await writeDecisionKev(modelDir);
+    final asset = (await library.scan(modelDir, verifyFiles: true)).single;
+
+    final binA = File('${root.path}/eng-a/llama-server');
+    await binA.parent.create(recursive: true);
+    await binA.writeAsString('a');
+    final binB = File('${root.path}/eng-b/llama-server');
+    await binB.parent.create(recursive: true);
+    await binB.writeAsString('b');
+    await Process.run('/bin/chmod', ['755', binA.path, binB.path]);
+    final use = ModelUseRegistry(library);
+    final registry = File('${root.path}/engines.json');
+    final catalog = EngineCatalog(
+      library: library,
+      officialEngine: LlamaEngine(
+        library: library,
+        installationDirectory: Directory('${root.path}/owned'),
+        io: _LinkIO(),
+      ),
+      useRegistry: use,
+      registryFile: registry,
+      io: _LinkIO(),
+    );
+    addTearDown(catalog.close);
+    final entryA = await catalog.link(binA.path);
+    final entryB = await catalog.link(binB.path);
+
+    await catalog.saveModelLaunchOverrides(
+      entryB.id,
+      asset.id,
+      EngineLaunchConfiguration(argumentText: '--threads 4'),
+      preferEngine: true,
+    );
+    expect(catalog.launchEngineFor(asset)?.id, entryB.id);
+
+    final plan = await catalog.prepareRemoval(entryB.id);
+    await catalog.remove(plan, confirmed: true);
+    expect(catalog.preferredEngineFor(asset.id), isNull);
+    expect(catalog.launchEngineFor(asset)?.id, entryA.id);
+
+    // refresh() without splash/omlx changes should not rewrite engines.json mtime.
+    final beforeStat = await registry.stat();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await catalog.refresh();
+    final afterStat = await registry.stat();
+    expect(afterStat.modified, beforeStat.modified);
+
+    // Failed link() refresh must not leave an orphan entry in engines.json.
+    final badDir = await Directory('${root.path}/eng-bad').create();
+    final badBin = File('${badDir.path}/llama-server');
+    await badBin.writeAsString('bad');
+    await Process.run('/bin/chmod', ['755', badBin.path]);
+    final catalogFail = EngineCatalog(
+      library: library,
+      officialEngine: LlamaEngine(
+        library: library,
+        installationDirectory: Directory('${root.path}/owned2'),
+        io: _LinkIO(),
+      ),
+      useRegistry: use,
+      registryFile: File('${root.path}/engines-fail.json'),
+      io: _FailVersionAfterInspectIO(),
+    );
+    addTearDown(catalogFail.close);
+    await expectLater(catalogFail.link(badBin.path), throwsA(anything));
+    expect(await File('${root.path}/engines-fail.json').exists(), isFalse);
+  });
+}
+
+class _FailVersionAfterInspectIO extends _LinkIO {
+  @override
+  Future<EngineCommandResult> run(
+    String executable,
+    List<String> arguments, {
+    required Duration timeout,
+  }) async {
+    if (arguments.singleOrNull == '--version') {
+      final file = File(executable);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    }
+    return super.run(executable, arguments, timeout: timeout);
+  }
 }
 
 class _LinkIO implements EngineProcessIO {

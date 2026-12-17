@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'atomic_json_file.dart';
+
 class ModelDirectories {
   ModelDirectories({
     required this.downloadPath,
@@ -43,35 +45,57 @@ class LibraryDirectorySettings {
   }
 
   Future<String> load() async => (await loadDirectories()).downloadPath;
-  Future<String> save(String path) async {
-    final previous = await loadDirectories();
-    await saveDirectories(
-      ModelDirectories(
-        downloadPath: path,
-        libraryPaths: [...previous.libraryPaths, path],
-      ),
-    );
-    return path;
-  }
+  Future<String> save(String path) =>
+      AtomicJsonFile(file).synchronized(() async {
+        final previous = await loadDirectories();
+        final next = ModelDirectories(
+          downloadPath: path,
+          libraryPaths: [...previous.libraryPaths, path],
+        );
+        await _writeDirectoriesUnlocked(next);
+        return path;
+      });
 
-  Future<ModelDirectories> saveDirectories(ModelDirectories directories) async {
+  Future<ModelDirectories> _writeDirectoriesUnlocked(
+    ModelDirectories directories,
+  ) async {
     if (!directories.downloadPath.startsWith('/') ||
         directories.libraryPaths.any((p) => !p.startsWith('/'))) {
       throw ArgumentError('请输入绝对目录');
     }
     await file.parent.create(recursive: true);
-    final temporary = File('${file.path}.tmp');
-    await temporary.writeAsString(
-      jsonEncode({
-        'schema': 2,
-        'downloadPath': directories.downloadPath,
-        'libraryPaths': directories.libraryPaths,
-      }),
-      flush: true,
+    final name = file.uri.pathSegments.lastWhere(
+      (s) => s.isNotEmpty,
+      orElse: () => 'settings.json',
     );
-    await temporary.rename(file.path);
+    final temporary = File(
+      '${file.parent.path}/.$name.tmp.${DateTime.now().microsecondsSinceEpoch}',
+    );
+    try {
+      await temporary.writeAsString(
+        jsonEncode({
+          'schema': 2,
+          'downloadPath': directories.downloadPath,
+          'libraryPaths': directories.libraryPaths,
+        }),
+        flush: true,
+      );
+      await temporary.rename(file.path);
+    } catch (_) {
+      try {
+        if (await FileSystemEntity.type(temporary.path, followLinks: false) ==
+            FileSystemEntityType.file) {
+          await temporary.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
     return directories;
   }
+
+  Future<ModelDirectories> saveDirectories(ModelDirectories directories) =>
+      AtomicJsonFile(file)
+          .synchronized(() => _writeDirectoriesUnlocked(directories));
 
   static Future<String> defaultDirectory() async {
     final home = _home();

@@ -32,4 +32,25 @@ void main() {
       expect(reset.source, DownloadSource.hf);
     },
   );
+
+  test(
+    'malformed download preferences JSON is quarantined and falls back to hf',
+    () async {
+      final root = await Directory.systemTemp.createTemp('download-pref-bad-');
+      addTearDown(() => root.delete(recursive: true));
+      final file = File('${root.path}/download-preferences.json');
+      await file.writeAsString('{not-json');
+      final preferences = DownloadPreferences(file: file);
+      addTearDown(preferences.dispose);
+
+      await preferences.load();
+      expect(preferences.source, DownloadSource.hf);
+      expect(preferences.loadWarning, isNotNull);
+      expect(await file.exists(), isFalse);
+      expect(
+        root.listSync().where((e) => e.path.contains('.corrupt.')),
+        isNotEmpty,
+      );
+    },
+  );
 }

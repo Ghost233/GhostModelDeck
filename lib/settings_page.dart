@@ -308,6 +308,16 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
               const Text('可读取多个目录；新下载只写入上方选定的保存目录。解除关联保留模型文件。'),
+              if (!widget.libraryPaths!.contains(widget.libraryPath))
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    '当前下载保存目录未加入读取关联，新下载完成后不会自动出现在模型库中。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
             ],
             if (_error != null)
               Padding(

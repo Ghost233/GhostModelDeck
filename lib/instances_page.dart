@@ -23,6 +23,7 @@ class InstancesPage extends StatefulWidget {
     this.prepare,
     this.startupSet,
     this.models,
+    this.referenceLabels,
   });
   final LaunchInstances instances;
   final String? initialArtifactId;
@@ -30,6 +31,7 @@ class InstancesPage extends StatefulWidget {
   final Future<void> Function()? prepare;
   final StartupModelSet? startupSet;
   final JevModels? models;
+  final List<String> Function(LaunchInstance)? referenceLabels;
   @override
   State<InstancesPage> createState() => _InstancesPageState();
 }
@@ -232,6 +234,10 @@ class _InstancesPageState extends State<InstancesPage> {
                     resolvedContext: resolvedContext,
                   ),
         onSaveInstance: (name, engine, model, configuration) async {
+          final keepSplash =
+              existing?.splashAssembly != null &&
+              configuration.family == EngineFamily.splash &&
+              model.id == existing!.artifactId;
           await store.save(
             id: existing?.id,
             name: name,
@@ -239,6 +245,8 @@ class _InstancesPageState extends State<InstancesPage> {
             engineId: engine,
             configuration: configuration,
             publicName: modelName,
+            splashAssembly: keepSplash ? existing.splashAssembly : null,
+            clearSplashAssembly: existing != null && !keepSplash,
           );
         },
       ),
@@ -322,11 +330,28 @@ class _InstancesPageState extends State<InstancesPage> {
   }
 
   Future<void> _delete(LaunchInstance definition) async {
+    final refs = <String>[
+      if (widget.startupSet?.entries.any(
+            (e) => e.instanceId == definition.id,
+          ) ==
+          true)
+        '应用启动加载集合',
+      if (widget.models != null)
+        for (final model in widget.models!.definitions)
+          if (model.bindings.any((b) => b.instanceId == definition.id))
+            '委员会「${model.name}」',
+      if (widget.referenceLabels != null)
+        ...widget.referenceLabels!(definition),
+    ];
+    final baseMessage = '删除“${definition.name}”的启动配置，保留模型和引擎文件。引用它的委员会将标红。';
+    final contentText = refs.isEmpty
+        ? baseMessage
+        : '$baseMessage\n\n当前引用：${refs.join('、')}。';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('删除实例配置'),
-        content: Text('删除“${definition.name}”的启动配置，保留模型和引擎文件。引用它的委员会将标红。'),
+        content: Text(contentText),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),

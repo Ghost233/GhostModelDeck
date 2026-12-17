@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'atomic_json_file.dart';
 import 'engine_catalog.dart';
 import 'engine_launch_configuration.dart';
 import 'engine_runtime.dart';
@@ -140,6 +141,26 @@ class LaunchInstances {
       '${directory.path}/failure-${DateTime.now().microsecondsSinceEpoch}.log',
     );
     await log.writeAsString('$details\n\n$stack\n', flush: true);
+    try {
+      final logs = await directory
+          .list(followLinks: false)
+          .where(
+            (e) =>
+                e is File &&
+                e.uri.pathSegments.last.startsWith('failure-') &&
+                e.path.endsWith('.log'),
+          )
+          .cast<File>()
+          .toList();
+      if (logs.length > 50) {
+        logs.sort((a, b) => a.path.compareTo(b.path));
+        for (final old in logs.take(logs.length - 50)) {
+          try {
+            await old.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
     return (summary: summary, path: log.absolute.path);
   }
 
@@ -277,17 +298,18 @@ class LaunchInstances {
       if (parsed.map((v) => v.id).toSet().length != parsed.length) {
         throw const FormatException('实例身份重复');
       }
+      final migrated = (value['instances'] as List).asMap().entries.any(
+        (entry) =>
+            (entry.value as Map)['engine_id'] != parsed[entry.key].engineId,
+      );
+      if (migrated) {
+        await _persistDefinitions(parsed);
+      }
       names.claimAll({
         for (final definition in parsed)
           'instance:${definition.id}': definition.publicName,
       });
       _definitions = parsed;
-      if ((value['instances'] as List).asMap().entries.any(
-        (entry) =>
-            (entry.value as Map)['engine_id'] != parsed[entry.key].engineId,
-      )) {
-        await _write(parsed);
-      }
     } else {
       await _write([]);
     }
@@ -331,6 +353,7 @@ class LaunchInstances {
     required EngineLaunchConfiguration configuration,
     String? publicName,
     String? splashAssembly,
+    bool clearSplashAssembly = false,
     int? jevRequestTimeoutSeconds,
   }) => _serial(() async {
     await _load();
@@ -346,6 +369,11 @@ class LaunchInstances {
     if (selectedEngine != null &&
         selectedEngine.family != configuration.family) {
       throw ArgumentError('参数与引擎不一致');
+    }
+    if (selectedEngine == null &&
+        previous != null &&
+        previous.configuration.family != configuration.family) {
+      throw ArgumentError('引擎已卸载，不能更改参数家族');
     }
     if (previous == null ||
         previous.artifactId != artifactId ||
@@ -391,9 +419,11 @@ class LaunchInstances {
       appliedContextLength: previous == null
           ? catalog.contextLengthForConfiguration(engineId, configuration)
           : contextLengthFor(identity),
-      splashAssembly: splashAssembly?.trim().isEmpty == true
+      splashAssembly: clearSplashAssembly
           ? null
-          : splashAssembly,
+          : splashAssembly != null
+          ? (splashAssembly.trim().isEmpty ? null : splashAssembly)
+          : previous?.splashAssembly,
     );
     try {
       await _write([
@@ -422,6 +452,7 @@ class LaunchInstances {
     _appliedContexts.remove(id);
     _startErrors.remove(id);
     _startGenerations.remove(id);
+    _runOrigins.remove(id);
     if (previous != null) names.release('instance:$id', previous.publicName);
   });
 
@@ -494,25 +525,26 @@ class LaunchInstances {
         names.release('instance:$id', previous.publicName);
         return renamed;
       });
-  Future<void> _write(List<LaunchInstance> definitions) async {
-    definitions = [
+  Future<List<LaunchInstance>> _persistDefinitions(
+    List<LaunchInstance> definitions,
+  ) async {
+    final resolved = [
       for (final definition in definitions)
         if (_appliedContexts.containsKey(definition.id))
           definition._withAppliedContext(_appliedContexts[definition.id])
         else
           definition,
     ];
-    await file.parent.create(recursive: true);
-    final temporary = File('${file.path}.tmp');
-    await temporary.writeAsString(
-      jsonEncode({
-        'schema': 1,
-        'instances': definitions.map((v) => v.toJson()).toList(),
-      }),
-      flush: true,
-    );
-    await temporary.rename(file.path);
-    _definitions = definitions;
+    await AtomicJsonFile(file).writeJson({
+      'schema': 1,
+      'instances': resolved.map((v) => v.toJson()).toList(),
+    });
+    return resolved;
+  }
+
+  Future<void> _write(List<LaunchInstance> definitions) async {
+    final saved = await _persistDefinitions(definitions);
+    _definitions = saved;
     _persistenceFailure = null;
     _publish();
   }
@@ -557,26 +589,34 @@ class LaunchInstances {
     DecisionCancellation cancellation,
     int generation,
   ) async {
-    if (_closed) throw StateError('实例管理已关闭');
-    catalog.requireRuntimeEnabled();
-    final definition = find(id);
-    if (definition == null) throw StateError('实例已删除');
-    final ready = runsFor(id)
-        .where(
-          (run) =>
-              run.hasLiveProcess &&
-              run.acceptingRequests &&
-              run.status == RuntimeInstanceStatus.ready,
-        )
-        .toList();
-    if (ready.length == 1) return ready.single;
-    final reason = missingReason(definition);
-    if (reason != null) throw StateError(reason);
-    if (runsFor(id).any((r) => r.hasLiveProcess)) {
-      throw StateError('实例已在运行，请先停止');
-    }
-    definition.configuration.validateArgumentText();
-    if (_closed || cancellation.isCancelled) throw StateError('实例启动已取消');
+    final preflight = await _serial(() async {
+      if (_closed) throw StateError('实例管理已关闭');
+      catalog.requireRuntimeEnabled();
+      await _load();
+      final definition = find(id);
+      if (definition == null) throw StateError('实例已删除');
+      final ready = runsFor(id)
+          .where(
+            (run) =>
+                run.hasLiveProcess &&
+                run.acceptingRequests &&
+                run.status == RuntimeInstanceStatus.ready,
+          )
+          .toList();
+      if (ready.length == 1) {
+        return (definition: definition, ready: ready.single);
+      }
+      final reason = missingReason(definition);
+      if (reason != null) throw StateError(reason);
+      if (runsFor(id).any((r) => r.hasLiveProcess)) {
+        throw StateError('实例已在运行，请先停止');
+      }
+      definition.configuration.validateArgumentText();
+      if (_closed || cancellation.isCancelled) throw StateError('实例启动已取消');
+      return (definition: definition, ready: null);
+    });
+    if (preflight.ready != null) return preflight.ready!;
+    final definition = preflight.definition;
     final runtime = catalog.runtimeFor(definition.engineId);
     final configuredContext = catalog.contextLengthForConfiguration(
       definition.engineId,
@@ -622,28 +662,39 @@ class LaunchInstances {
     } else {
       throw StateError('此引擎尚未接通模型运行');
     }
-    void checkCurrent() {
-      if (!catalog.runtimeEnabled ||
+    Future<void> ensureActiveOrStop() async {
+      if (_closed ||
+          !catalog.runtimeEnabled ||
           catalog.runtimeGeneration != generation ||
           cancellation.isCancelled) {
+        try {
+          await runtime.stop(run.id);
+        } catch (_) {}
         throw StateError('实例启动已取消');
       }
     }
 
-    checkCurrent();
+    await ensureActiveOrStop();
     if (!cancellation.isCancelled &&
         run.hasLiveProcess &&
         run.acceptingRequests &&
         run.status == RuntimeInstanceStatus.ready) {
-      _appliedContexts[id] = run.capacity?.contextPerSlot ?? configuredContext;
       try {
-        await _serial(() => _write(_definitions));
+        await _serial(() async {
+          final current = find(id);
+          if (current == null || current.revision != definition.revision) {
+            return;
+          }
+          _appliedContexts[id] =
+              run.capacity?.contextPerSlot ?? configuredContext;
+          await _write(_definitions);
+        });
       } catch (error, stack) {
         _persistenceFailure = (error: error, stack: stack);
         _publish();
       }
     }
-    checkCurrent();
+    await ensureActiveOrStop();
     return run;
   }
 

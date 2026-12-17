@@ -168,4 +168,29 @@ void main() {
       await root.delete(recursive: true);
     }
   });
+
+  test(
+    'redownloadEngine succeeds when parent directory contains a symlink',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'gmd-redownload-link-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final realBase = await Directory('${root.path}/real').create();
+      final linkBase = Link('${root.path}/linked-parent');
+      await linkBase.create(realBase.path);
+
+      final target = Directory('${linkBase.path}/b11381');
+      await target.create(recursive: true);
+      await File('${target.path}/old.txt').writeAsString('old');
+
+      await redownloadEngine(target, () async {
+        await target.create(recursive: true);
+        await File('${target.path}/new.txt').writeAsString('new');
+      });
+
+      expect(await File('${target.path}/new.txt').readAsString(), 'new');
+      expect(await File('${target.path}/old.txt').exists(), isFalse);
+    },
+  );
 }

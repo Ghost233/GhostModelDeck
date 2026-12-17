@@ -6,10 +6,14 @@ Future<void> redownloadEngine(
   Future<void> Function() install,
 ) async {
   await target.parent.create(recursive: true);
+  final canonicalParent = await target.parent.resolveSymbolicLinks();
+  final trimmed = target.path.replaceFirst(RegExp(r'/+$'), '');
+  final name = trimmed.split('/').last;
+  final expectedCanonical = '$canonicalParent/$name';
   final type = await FileSystemEntity.type(target.path, followLinks: false);
   if (type != FileSystemEntityType.notFound &&
       (type != FileSystemEntityType.directory ||
-          await target.resolveSymbolicLinks() != target.absolute.path)) {
+          await target.resolveSymbolicLinks() != expectedCanonical)) {
     throw StateError('重新下载目标不是受管目录');
   }
   final staging = await target.parent.createTemp('.gmd-redownload-');
@@ -26,7 +30,7 @@ Future<void> redownloadEngine(
       if (backedUp) {
         try {
           if (await target.exists()) {
-            if (await target.resolveSymbolicLinks() != target.absolute.path) {
+            if (await target.resolveSymbolicLinks() != expectedCanonical) {
               throw StateError('重新下载目标路径发生变化');
             }
             await target.delete(recursive: true);
@@ -40,10 +44,16 @@ Future<void> redownloadEngine(
       rethrow;
     }
     if (backedUp) {
-      await previous.delete(recursive: true);
       backedUp = false;
+      try {
+        await previous.delete(recursive: true);
+      } catch (_) {}
     }
   } finally {
-    if (!backedUp) await staging.delete(recursive: true);
+    if (!backedUp) {
+      try {
+        if (await staging.exists()) await staging.delete(recursive: true);
+      } catch (_) {}
+    }
   }
 }

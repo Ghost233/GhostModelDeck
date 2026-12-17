@@ -109,4 +109,37 @@ void main() {
       );
     },
   );
+
+  test('missing or corrupt profile marker preserves valid current-schema configurations', () async {
+    final root = await Directory.systemTemp.createTemp('gmd-preserve-cfg-');
+    addTearDown(() => root.delete(recursive: true));
+    final settings = File('${root.path}/settings.json');
+    const customSettings =
+        '{"schema":2,"downloadPath":"/custom/dl","libraryPaths":["/custom/dl","/custom/lib"]}';
+    await settings.writeAsString(customSettings);
+    final prefs = File('${root.path}/download-preferences.json');
+    await prefs.writeAsString('{"source":"lmStudio"}');
+    final instances = File('${root.path}/launch-instances.json');
+    await instances.writeAsString('{"schema":1,"instances":[{"id":"keep"}]}');
+
+    // Missing configuration-profile.json must preserve valid configs.
+    await ApplicationConfiguration(directory: root).prepare();
+    expect(await settings.readAsString(), customSettings);
+    expect(await prefs.readAsString(), '{"source":"lmStudio"}');
+    expect(
+      await instances.readAsString(),
+      '{"schema":1,"instances":[{"id":"keep"}]}',
+    );
+    expect(await File('${root.path}/engines.json').exists(), isTrue);
+
+    // Corrupt (unparseable) marker is quarantined without overwriting valid configs.
+    final marker = File('${root.path}/configuration-profile.json');
+    await marker.writeAsString('{broken-json');
+    await ApplicationConfiguration(directory: root).prepare();
+    expect(await settings.readAsString(), customSettings);
+    expect(
+      root.listSync().where((e) => e.path.contains('.corrupt.')),
+      isNotEmpty,
+    );
+  });
 }
