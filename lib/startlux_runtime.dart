@@ -152,18 +152,33 @@ class StartluxRuntime {
         throw const FormatException('运行时缓存必须是实体目录；已保留外部内容');
       }
       lock = File('${cacheRoot.path}.prepare-lock');
-      // Exclusive creation rejects another owner or a stale/unknown lock.
-      await lock.create(exclusive: true);
+      // Exclusive creation rejects another owner or a live/unknown lock, while
+      // reclaiming a lock left behind by a dead process of this same owner.
+      try {
+        await lock.create(exclusive: true);
+      } on FileSystemException {
+        if (!await _reclaimStaleLock(lock)) rethrow;
+        await lock.create(exclusive: true);
+      }
       ownsLock = true;
       lockHandle = await lock.open(mode: FileMode.writeOnly);
       await lockHandle.writeString(jsonEncode({'owner': owner, 'pid': pid}));
       if (cacheType == FileSystemEntityType.directory) {
-        onProgress?.call(const StartluxRuntimeProgress('verify-cache', 0, 0));
-        final result = await _reuse(specification, token);
-        _check(token);
-        prepared = result;
-        onProgress?.call(const StartluxRuntimeProgress('reused', 0, 0));
-        return result;
+        final complete = File('${cacheRoot.path}/complete.json');
+        final hasComplete =
+            await FileSystemEntity.type(complete.path, followLinks: false) ==
+            FileSystemEntityType.file;
+        if (hasComplete || !await _isOwnedIncompleteCache()) {
+          onProgress?.call(const StartluxRuntimeProgress('verify-cache', 0, 0));
+          final result = await _reuse(specification, token);
+          _check(token);
+          prepared = result;
+          onProgress?.call(const StartluxRuntimeProgress('reused', 0, 0));
+          return result;
+        }
+        // An interrupted earlier install left an app-owned directory without
+        // complete.json; clean and rebuild it rather than wedging forever.
+        await cacheRoot.delete(recursive: true);
       }
       staging = await cacheRoot.parent.createTemp('.startlux-runtime-');
       final archive = File('${staging.path}/python.tar.gz');
@@ -176,12 +191,20 @@ class StartluxRuntime {
       ], token);
       final temporaryPython = '${unpacked.path}/python/bin/python3';
       _identity(await _python(temporaryPython, ['-c', _identityCode], token));
+      // Mark ownership before rename so a crash before owner.json is recoverable.
+      final inProgressMarker = File('${unpacked.path}/.owner-in-progress.json');
+      await inProgressMarker.writeAsString(jsonEncode({'owner': owner}));
       // Create venv at its permanent path: entry points contain absolute paths.
       await unpacked.rename(cacheRoot.path);
       ownsCache = true;
       await File('${cacheRoot.path}/owner.json').writeAsString(
         jsonEncode({'owner': owner, 'fingerprint': specification.fingerprint}),
       );
+      final movedMarker = File('${cacheRoot.path}/.owner-in-progress.json');
+      if (await FileSystemEntity.type(movedMarker.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        await movedMarker.delete();
+      }
       final requirements = File('${cacheRoot.path}/requirements.lock');
       await requirements.writeAsBytes(specification.requirements);
       final wheels = await Directory('${cacheRoot.path}/wheels').create();
@@ -451,6 +474,56 @@ class StartluxRuntime {
       release();
       client.close(force: true);
     }
+  }
+
+  Future<bool> _reclaimStaleLock(File lock) async {
+    try {
+      if (await FileSystemEntity.type(lock.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return false;
+      }
+      final decoded = jsonDecode(await lock.readAsString());
+      if (decoded is! Map) return false;
+      final recordedOwner = decoded['owner'];
+      final recordedPid = decoded['pid'];
+      if (recordedOwner != owner || recordedPid is! int || recordedPid <= 0) {
+        return false;
+      }
+      if (recordedPid == pid) return false;
+      if (!await _isDeadProcess(recordedPid)) return false;
+      await lock.delete();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _isDeadProcess(int targetPid) async {
+    try {
+      final result = await Process.run('/bin/kill', ['-0', '$targetPid']);
+      if (result.exitCode == 0) return false;
+      final err = result.stderr.toString();
+      return err.contains('No such process') || err.contains('ESRCH');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _isOwnedIncompleteCache() async {
+    for (final name in ['.owner-in-progress.json', 'owner.json']) {
+      final marker = File('${cacheRoot.path}/$name');
+      try {
+        if (await FileSystemEntity.type(marker.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
+        final decoded = jsonDecode(await marker.readAsString());
+        if (decoded is Map && decoded['owner'] == owner) return true;
+      } catch (_) {
+        // Ignore unreadable markers; fall back to conservative retention.
+      }
+    }
+    return false;
   }
 
   Future<StartluxPreparedRuntime> _reuse(

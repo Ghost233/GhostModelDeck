@@ -346,6 +346,13 @@ List<String> _splashApiKeys(List<String> arguments) {
   return List.unmodifiable(keys);
 }
 
+class _SharedSplashPreparation {
+  _SharedSplashPreparation(this.future, this.cancellation);
+  final Future<SplashModelBinding> future;
+  final DecisionCancellation cancellation;
+  int waiters = 0;
+}
+
 class _SplashRun {
   _SplashRun(
     this.id,
@@ -402,6 +409,24 @@ class _SplashRun {
   final cancellation = DecisionCancellation();
   final requests = <_SplashPermit>{};
   final stderr = StringBuffer();
+  Future<void>? stopping;
+
+  void appendStderr(List<int> bytes) {
+    final text = utf8.decode(bytes, allowMalformed: true);
+    if (text.isEmpty) return;
+    if (stderr.length + text.length <= 65536) {
+      stderr.write(text);
+      return;
+    }
+    final combined = '${stderr.toString()}$text';
+    final keep = combined.length > 65536
+        ? combined.substring(combined.length - 65536)
+        : combined;
+    stderr
+      ..clear()
+      ..write(keep);
+  }
+
   RuntimeInstance snapshot() => RuntimeInstance(
     id: id,
     artifactId: binding.artifactId,
@@ -572,7 +597,8 @@ class SplashEngine
   final Map<String, SplashModelBinding> _bindings;
   Future<void> _operations = Future.value();
   final _startupJobs = <Future<RuntimeInstance>>{};
-  final _modelPreparations = <String, Future<SplashModelBinding>>{};
+  final _startupById = <String, Future<void>>{};
+  final _modelPreparations = <String, _SharedSplashPreparation>{};
   final _preparationJobs = <Future<SplashModelBinding>>{};
   final _drafterChecks = <String, DrafterCheck>{};
   final _runs = <String, _SplashRun>{};
@@ -995,6 +1021,8 @@ class SplashEngine
         run.launchInstanceId = launchInstanceId;
         run.launchRevision = launchRevision;
         _runs[id] = run;
+        final startupDone = Completer<void>();
+        _startupById[id] = startupDone.future;
         await _syncUses();
         _publish();
         try {
@@ -1013,15 +1041,7 @@ class SplashEngine
               instance: '${run.id} · ${run.asset.name}',
               channel: output.$2,
               redact: run.safe,
-              onBytes: output.$2 != 'stderr'
-                  ? null
-                  : (bytes) {
-                      if (run.stderr.length < 65536) {
-                        run.stderr.write(
-                          utf8.decode(bytes, allowMalformed: true),
-                        );
-                      }
-                    },
+              onBytes: output.$2 != 'stderr' ? null : run.appendStderr,
             );
           }
           unawaited(
@@ -1029,7 +1049,15 @@ class SplashEngine
               run.exit = code;
               if (run.status == RuntimeInstanceStatus.ready) {
                 run.status = RuntimeInstanceStatus.failed;
-                run.error = run.safe('Splash进程意外退出：$code ${run.stderr}');
+                final details = run.stderr.toString();
+                final tail = details.length > 4000
+                    ? details.substring(details.length - 4000)
+                    : details;
+                run.error = run.safe(
+                  tail.isEmpty
+                      ? 'Splash进程意外退出：$code'
+                      : 'Splash进程意外退出：$code $tail',
+                );
                 run.cancellation.cancel();
                 _publish();
                 unawaited(
@@ -1043,7 +1071,7 @@ class SplashEngine
                   }),
                 );
               }
-            }),
+            }, onError: (Object _) {}),
           );
           final deadline = DateTime.now().add(const Duration(seconds: 600));
           for (;;) {
@@ -1058,6 +1086,8 @@ class SplashEngine
               break;
             } on SocketException {
               if (DateTime.now().isAfter(deadline)) rethrow;
+            } on HttpException {
+              if (DateTime.now().isAfter(deadline)) rethrow;
             } on _SplashLoading {
               if (DateTime.now().isAfter(deadline)) {
                 throw const SplashEngineException('Splash启动超时');
@@ -1068,7 +1098,7 @@ class SplashEngine
                 rethrow;
               }
             }
-            await Future<void>.delayed(const Duration(milliseconds: 50));
+            await Future<void>.delayed(const Duration(milliseconds: 100));
           }
           if (run.exit != null ||
               run.cancellation.isCancelled ||
@@ -1093,6 +1123,15 @@ class SplashEngine
           _publish();
           return run.snapshot();
         } catch (error) {
+          final cancelledByCaller =
+              run.exit == null &&
+              (_shuttingDown ||
+                  (cancellation?.isCancelled ?? false) ||
+                  run.cancellation.isCancelled);
+          if (run.exit != null && run.stderr.isEmpty) {
+            // Allow the stderr pipe listener a moment to deliver fast-crash bytes.
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
           final checked =
               _drafterChecks[_drafterKey(artifactId, configuration)];
           _drafterChecks[_drafterKey(artifactId, configuration)] = DrafterCheck(
@@ -1100,22 +1139,35 @@ class SplashEngine
             source: checked?.source,
             error: run.safe(error.toString()),
           );
-          run.status = RuntimeInstanceStatus.failed;
           final details = run.stderr.toString();
           final failure = run.exit == null
               ? '$error'
               : 'Splash启动进程退出（状态 ${run.exit}）：$error';
-          run.error = details.isEmpty
-              ? failure
-              : '$failure\n启动日志：${details.length > 4000 ? details.substring(details.length - 4000) : details}';
+          final message = run.safe(
+            details.isEmpty
+                ? failure
+                : '$failure\n启动日志：${details.length > 4000 ? details.substring(details.length - 4000) : details}',
+          );
           try {
             await _stopRun(run);
+            if (cancelledByCaller) {
+              run.status = RuntimeInstanceStatus.stopped;
+              run.error = null;
+            } else {
+              run.status = RuntimeInstanceStatus.failed;
+              run.error = message;
+            }
           } catch (cleanup) {
-            run.error = '${run.error}；收尾：$cleanup';
+            run.status = RuntimeInstanceStatus.failed;
+            run.error = run.safe('$message；收尾：$cleanup');
           }
-          run.error = run.safe(run.error!);
           _publish();
-          throw SplashEngineException(run.error!);
+          throw SplashEngineException(
+            cancelledByCaller ? message : (run.error ?? message),
+          );
+        } finally {
+          _startupById.remove(id);
+          if (!startupDone.isCompleted) startupDone.complete();
         }
       } finally {
         _preparing.remove(binding);
@@ -1170,8 +1222,8 @@ class SplashEngine
 
   void _release(_SplashRun run, _SplashPermit permit) {
     permit.remove?.call();
-    run.requests.remove(permit);
-    permit.done.complete();
+    if (!run.requests.remove(permit)) return;
+    if (!permit.done.isCompleted) permit.done.complete();
     _publish();
   }
 
@@ -1200,11 +1252,29 @@ class SplashEngine
           kind: DecisionFailureKind.notReady,
         );
       }
+      if (error is SocketException || error is HttpException) {
+        // Transient transport hiccup while the process is still ours; do not
+        // poison a healthy instance or leave an unowned process alive.
+        throw SplashRequestException(
+          run.safe('Splash瞬时连接失败，请稍后重试：$error'),
+          kind: DecisionFailureKind.notReady,
+        );
+      }
       if (!run.cancellation.isCancelled) {
         run.status = RuntimeInstanceStatus.failed;
         run.error = run.safe('Splash Ready身份失效：$error');
         run.cancellation.cancel();
         _publish();
+        unawaited(
+          _serial(() async {
+            try {
+              await _stopRun(run);
+            } catch (cleanup) {
+              run.error = run.safe('${run.error}；收尾：$cleanup');
+            }
+            _publish();
+          }),
+        );
       }
       throw SplashRequestException(
         run.safe('Splash Ready身份失效：$error'),
@@ -1543,6 +1613,7 @@ class SplashEngine
     }
     run.cancellation.cancel();
     return _serial(() async {
+      await _startupById[instanceId];
       if (run.status == RuntimeInstanceStatus.stopped) return;
       run.status = RuntimeInstanceStatus.stopping;
       _publish();
@@ -1550,6 +1621,7 @@ class SplashEngine
         run.status = RuntimeInstanceStatus.stopping;
         await _stopRun(run);
         run.status = RuntimeInstanceStatus.stopped;
+        if (run.temporaryTest) _runs.remove(run.id);
       } catch (error) {
         run.status = RuntimeInstanceStatus.failed;
         run.error = run.safe('$error');
@@ -1583,20 +1655,31 @@ class SplashEngine
 
   Future<void> _drainRuns() async {
     Object? first;
-    for (final run in _runs.values) {
-      if (run.status == RuntimeInstanceStatus.stopped) continue;
-      try {
-        run.status = RuntimeInstanceStatus.stopping;
-        await _stopRun(run);
-        run.status = RuntimeInstanceStatus.stopped;
-      } catch (error) {
-        run.status = RuntimeInstanceStatus.failed;
-        run.error = run.safe('$error');
-        first ??= error;
-      }
-    }
+    final targets = _runs.values
+        .where((run) => run.status != RuntimeInstanceStatus.stopped)
+        .toList();
+    await Future.wait(
+      targets.map((run) async {
+        try {
+          run.status = RuntimeInstanceStatus.stopping;
+          await _stopRun(run);
+          run.status = RuntimeInstanceStatus.stopped;
+          if (run.temporaryTest) _runs.remove(run.id);
+        } catch (error) {
+          run.status = RuntimeInstanceStatus.failed;
+          run.error = run.safe('$error');
+          first ??= error;
+        }
+      }),
+    );
     _publish();
-    if (first != null) throw first;
+    if (first != null) throw first!;
+  }
+
+  void _cancelActivePreparations() {
+    for (final shared in _modelPreparations.values.toList()) {
+      shared.cancellation.cancel();
+    }
   }
 
   @override
@@ -1606,6 +1689,7 @@ class SplashEngine
     for (final run in _runs.values) {
       run.cancellation.cancel();
     }
+    _cancelActivePreparations();
     return _serial(() async {
       await _awaitStartupJobs();
       await _awaitPreparationJobs();
@@ -1616,6 +1700,7 @@ class SplashEngine
   @override
   Future<void> shutdown() {
     beginShutdown();
+    _cancelActivePreparations();
     return _serial(() async {
       await _awaitStartupJobs();
       await _awaitPreparationJobs();
@@ -1684,12 +1769,13 @@ class SplashEngine
     final clock =
         budget ??
         _SplashBudget(const Duration(seconds: 5), DecisionCancellation());
-    final client = HttpClient()..connectionTimeout = clock.remaining;
+    final client = HttpClient();
     final remove = run.cancellation.listen(() => client.close(force: true));
     final removeRequest = clock.cancellation.listen(
       () => client.close(force: true),
     );
     try {
+      client.connectionTimeout = clock.remaining;
       final request = await clock.wait(
         () => client.getUrl(run.endpoint.resolve(path)),
       );
@@ -1808,10 +1894,11 @@ class SplashEngine
     final clock =
         budget ??
         _SplashBudget(timeout, cancellation ?? DecisionCancellation());
-    final client = HttpClient()..connectionTimeout = clock.remaining;
+    final client = HttpClient();
     final remove = clock.cancellation.listen(() => client.close(force: true));
     final removeStop = run.cancellation.listen(() => client.close(force: true));
     try {
+      client.connectionTimeout = clock.remaining;
       if (clock.cancellation.isCancelled || run.cancellation.isCancelled) {
         throw const SplashEngineException('Splash请求已取消');
       }
@@ -1874,14 +1961,25 @@ class SplashEngine
     return true;
   }
 
-  Future<void> _stopRun(_SplashRun run) async {
+  Future<void> _stopRun(_SplashRun run) {
+    final active = run.stopping;
+    if (active != null) return active;
+    late final Future<void> attempt;
+    attempt = _stopRunNow(run).whenComplete(() {
+      if (identical(run.stopping, attempt)) run.stopping = null;
+    });
+    return run.stopping = attempt;
+  }
+
+  Future<void> _stopRunNow(_SplashRun run) async {
     run.cancellation.cancel();
-    for (final permit in run.requests) {
+    for (final permit in run.requests.toList()) {
       permit.cancellation.cancel();
     }
-    await Future.wait(run.requests.map((permit) => permit.done.future));
+    await Future.wait(
+      run.requests.toList().map((permit) => permit.done.future),
+    );
     final child = run.child;
-    Object? failure;
     if (child != null && run.groupLive) {
       // A dead Python cannot run its native close handler. Reclaim its group.
       if (run.exit != null && run.status == RuntimeInstanceStatus.failed) {
@@ -1896,32 +1994,29 @@ class SplashEngine
         child.kill(ProcessSignal.sigterm);
       }
       try {
-        await child.exitCode.timeout(const Duration(seconds: 20));
+        await child.exitCode.timeout(const Duration(seconds: 5));
       } catch (error) {
-        failure = 'Splash父进程停止失败：$error';
         if (await io.groupAlive(child.pid)) {
           await io.signalOwnedGroup(child.pid, ProcessSignal.sigterm);
         } else {
           run.groupLive = false;
           await _syncUses();
-          throw SplashEngineException('$failure');
+          throw SplashEngineException('Splash父进程停止失败：$error');
         }
       }
-      if (!await _groupGone(child.pid, const Duration(seconds: 20))) {
-        failure ??= 'Splash子进程组未正常退出';
+      if (!await _groupGone(child.pid, const Duration(seconds: 5))) {
         await io.signalOwnedGroup(child.pid, ProcessSignal.sigterm);
-        if (!await _groupGone(child.pid, const Duration(seconds: 20))) {
+        if (!await _groupGone(child.pid, const Duration(seconds: 5))) {
           await io.signalOwnedGroup(child.pid, ProcessSignal.sigkill);
           if (!await _groupGone(child.pid, const Duration(seconds: 5))) {
-            throw SplashEngineException('$failure；强制回收后组状态仍不完整');
+            throw const SplashEngineException('Splash子进程组未正常退出；强制回收后组状态仍不完整');
           }
-          failure = '$failure；使用了SIGKILL强制回收';
+          // Process group is verified gone after SIGKILL; resources are freed.
         }
       }
     }
     run.groupLive = false;
     await _syncUses();
-    if (failure != null) throw SplashEngineException('$failure');
   }
 
   Future<void> _syncUses() => useRegistry.update(this, [
@@ -2108,19 +2203,45 @@ class SplashEngine
       hint?.path,
       projectors,
     ]);
-    final pending = _modelPreparations.putIfAbsent(
-      key,
-      () => _prepareModelBinding(artifactId, hint, selected, projectors),
-    );
+    final shared = _modelPreparations.putIfAbsent(key, () {
+      final token = DecisionCancellation();
+      late final Future<SplashModelBinding> work;
+      work = _prepareModelBinding(
+        artifactId,
+        hint,
+        selected,
+        projectors,
+        cancellation: token,
+      );
+      return _SharedSplashPreparation(work, token);
+    });
+    shared.waiters++;
+    var released = false;
+    void releaseWaiter() {
+      if (released) return;
+      released = true;
+      if (--shared.waiters <= 0) shared.cancellation.cancel();
+    }
+
+    final remove = cancellation?.listen(releaseWaiter);
     try {
-      final binding = await pending;
+      final binding = await shared.future;
       if (cancellation?.isCancelled ?? false) {
         throw const SplashEngineException('Splash 模型准备已取消');
       }
       // Concurrent starts share metadata work, but own separate file-use leases.
       return SplashModelBinding.fromJson(binding.toJson());
+    } catch (error) {
+      if (error is SplashEngineException) rethrow;
+      if (error is StateError &&
+          (_shuttingDown || (cancellation?.isCancelled ?? false))) {
+        throw const SplashEngineException('Splash 模型准备已取消');
+      }
+      rethrow;
     } finally {
-      if (identical(_modelPreparations[key], pending)) {
+      remove?.call();
+      releaseWaiter();
+      if (identical(_modelPreparations[key], shared)) {
         _modelPreparations.remove(key);
       }
     }
@@ -2130,8 +2251,9 @@ class SplashEngine
     String artifactId,
     Directory? previous,
     EngineLaunchConfiguration configuration,
-    List<String> projectors,
-  ) async {
+    List<String> projectors, {
+    DecisionCancellation? cancellation,
+  }) async {
     final key = _drafterKey(artifactId, configuration);
     _drafterChecks[key] = const DrafterCheck();
     _publish();
@@ -2165,6 +2287,9 @@ class SplashEngine
         configuration: configuration,
         recognition: _installation.recognition,
         projectors: projectors,
+        cancellation: cancellation,
+        startForCancellation: io is NativeSplashProcessIO,
+        signalGroup: io.signalOwnedGroup,
       );
       final binding = await _readBinding(artifactId, directory);
       if (binding.hasVision != configuration.splashVision.enabled) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -156,13 +157,15 @@ Future<Directory> prepareSplashModel({
   EngineParameterRecognition? recognition,
   List<String> projectors = const [],
   DecisionCancellation? cancellation,
+  bool startForCancellation = false,
+  Future<void> Function(int pid, ProcessSignal signal)? signalGroup,
 }) async {
   void checkCancellation() {
     if (cancellation?.isCancelled ?? false) throw StateError('Splash 模型准备已取消');
   }
 
   checkCancellation();
-  final result = await io.run(python.path, [
+  final arguments = <String>[
     '-B',
     '-P',
     '-c',
@@ -201,7 +204,24 @@ Future<Directory> prepareSplashModel({
       },
       'native': nativeBinary?.path ?? '${engine.path}/build/splash',
     }),
-  ], timeout: const Duration(seconds: 60));
+  ];
+  final EngineCommandResult result;
+  if (startForCancellation && cancellation != null) {
+    result = await _runCancellablePreparation(
+      io,
+      python.path,
+      arguments,
+      timeout: const Duration(seconds: 60),
+      cancellation: cancellation,
+      signalGroup: signalGroup,
+    );
+  } else {
+    result = await io.run(
+      python.path,
+      arguments,
+      timeout: const Duration(seconds: 60),
+    );
+  }
   checkCancellation();
   if (result.exitCode != 0) {
     throw StateError('Splash 模型准备失败：${result.stderr.trim()}');
@@ -546,3 +566,81 @@ except Exception as error:
     print(str(error), file=sys.stderr)
     sys.exit(1)
 ''';
+
+Future<EngineCommandResult> _runCancellablePreparation(
+  EngineProcessIO io,
+  String executable,
+  List<String> arguments, {
+  required Duration timeout,
+  required DecisionCancellation cancellation,
+  Future<void> Function(int pid, ProcessSignal signal)? signalGroup,
+}) async {
+  final child = await io.start(executable, arguments);
+  final stdoutFuture = child.stdout
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .join();
+  final stderrFuture = child.stderr
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .join();
+  stdoutFuture.ignore();
+  stderrFuture.ignore();
+
+  var killed = false;
+  Future<void> terminate() async {
+    if (killed) return;
+    killed = true;
+    try {
+      if (signalGroup != null) {
+        await signalGroup(child.pid, ProcessSignal.sigterm);
+      } else {
+        child.kill(ProcessSignal.sigterm);
+      }
+      await child.exitCode.timeout(const Duration(seconds: 2));
+    } catch (_) {
+      try {
+        if (signalGroup != null) {
+          await signalGroup(child.pid, ProcessSignal.sigkill);
+        } else {
+          child.kill(ProcessSignal.sigkill);
+        }
+        await child.exitCode.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => -1,
+        );
+      } catch (_) {
+        child.kill(ProcessSignal.sigkill);
+      }
+    }
+  }
+
+  final unlisten = cancellation.listen(() => unawaited(terminate()));
+  try {
+    if (cancellation.isCancelled) {
+      await terminate();
+      throw StateError('Splash 模型准备已取消');
+    }
+    final code = await Future.any<int>([
+      child.exitCode.timeout(timeout),
+      cancellation.whenCancelled.then<int>(
+        (_) => throw StateError('Splash 模型准备已取消'),
+      ),
+    ]);
+    final out = await stdoutFuture.timeout(
+      const Duration(seconds: 1),
+      onTimeout: () => '',
+    );
+    final err = await stderrFuture.timeout(
+      const Duration(seconds: 1),
+      onTimeout: () => '',
+    );
+    return EngineCommandResult(code, out, err);
+  } on TimeoutException {
+    await terminate();
+    throw StateError('Splash 模型准备超时');
+  } on StateError {
+    await terminate();
+    rethrow;
+  } finally {
+    unlisten();
+  }
+}

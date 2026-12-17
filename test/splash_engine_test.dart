@@ -2140,6 +2140,49 @@ void main() {
       },
     );
   }
+
+  test('stop during startup waits for startup cleanup without group ownership error', () async {
+    final fixture = await SplashRuntimeFixture.create();
+    addTearDown(fixture.close);
+    final engine = fixture.engine();
+    await engine.bindModel(fixture.asset.id, fixture.assembly);
+    fixture.io.readyStatus = 503;
+
+    final starting = engine
+        .startRuntime(fixture.asset.id)
+        .then<Object>((run) => run, onError: (Object error) => error);
+    await fixture.io.startEntered.future.timeout(const Duration(seconds: 5));
+    final id = engine.runtimeInstances.single.id;
+
+    await engine.stop(id).timeout(const Duration(seconds: 5));
+    expect(await starting, isA<SplashEngineException>());
+    expect(
+      engine.runtimeInstances.single.status,
+      RuntimeInstanceStatus.stopped,
+    );
+    expect(engine.runtimeInstances.single.hasLiveProcess, isFalse);
+    await engine.shutdown();
+    await engine.close();
+  });
+
+  test('SIGKILL fallback that clears the process group completes stop without throwing', () async {
+    final fixture = await SplashRuntimeFixture.create();
+    addTearDown(fixture.close);
+    final engine = fixture.engine();
+    await engine.bindModel(fixture.asset.id, fixture.assembly);
+    final run = await engine.startRuntime(fixture.asset.id);
+    fixture.io.children.single.ignoreSigterm = true;
+
+    await engine.stop(run.id).timeout(const Duration(seconds: 25));
+
+    expect(
+      engine.runtimeInstances.single.status,
+      RuntimeInstanceStatus.stopped,
+    );
+    expect(engine.runtimeInstances.single.hasLiveProcess, isFalse);
+    await engine.shutdown();
+    await engine.close();
+  }, timeout: const Timeout(Duration(seconds: 45)));
 }
 
 Future<({LibraryArtifact target, LibraryArtifact draft, Directory directory})>
@@ -2337,8 +2380,13 @@ class SplashTestProcessIO implements SplashProcessIO {
   final calls = <List<String>>[];
   final httpPaths = <String>[];
   Future<void> Function(HttpRequest request, String alias)? nativeText;
-  Future<void> Function(HttpRequest request, String alias, String model, int pid)?
-      trackedOperation;
+  Future<void> Function(
+    HttpRequest request,
+    String alias,
+    String model,
+    int pid,
+  )?
+  trackedOperation;
   final chatModels = <String>[];
   final chatBodies = <Map>[];
   final rawChatBodies = <String>[];
@@ -2406,7 +2454,11 @@ class SplashTestProcessIO implements SplashProcessIO {
       final request = jsonDecode(arguments.last) as Map;
       await beforePreparation?.call(Map<String, dynamic>.from(request));
       if (request['probe_projector'] != null) {
-        return EngineCommandResult(0, jsonEncode((request['projectors'] as List).single), '');
+        return EngineCommandResult(
+          0,
+          jsonEncode((request['projectors'] as List).single),
+          '',
+        );
       }
       if (preparationFailure) {
         return const EngineCommandResult(70, '', 'native preparation failed');
@@ -2590,9 +2642,13 @@ class SplashTestProcessIO implements SplashProcessIO {
           await request.response.close();
           return;
         }
-        if (nativeText != null && {
-          '/v1/chat/completions', '/v1/responses', '/v1/messages', '/v1/messages/count_tokens',
-        }.contains(request.uri.path)) {
+        if (nativeText != null &&
+            {
+              '/v1/chat/completions',
+              '/v1/responses',
+              '/v1/messages',
+              '/v1/messages/count_tokens',
+            }.contains(request.uri.path)) {
           await nativeText!(request, alias);
           return;
         }
@@ -2879,6 +2935,7 @@ class SplashTestChild implements EngineChild {
   final int pid;
   final done = Completer<int>();
   bool orphanLive = false;
+  bool ignoreSigterm = false;
   bool closing = false;
   void crash() {
     orphanLive = true;
@@ -2895,6 +2952,10 @@ class SplashTestChild implements EngineChild {
       : Stream.value(utf8.encode(diagnostic!));
   @override
   bool kill(ProcessSignal signal) {
+    if (ignoreSigterm && signal == ProcessSignal.sigterm) {
+      orphanLive = true;
+      return true;
+    }
     if (!closing) {
       closing = true;
       orphanLive = false;

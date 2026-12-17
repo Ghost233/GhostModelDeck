@@ -685,7 +685,52 @@ void main() {
       expect(await keep.readAsString(), 'keep');
     },
   );
+
+  test(
+    'stale prepare-lock from a dead process of the same owner is reclaimed',
+    () async {
+      final root = await _temp();
+      final cache = Directory('${root.path}/runtime');
+      await _receiptFixture(cache, File('${root.path}/calls'));
+      final lock = File('${cache.path}.prepare-lock');
+      await lock.writeAsString(
+        jsonEncode({'owner': StartluxRuntime.owner, 'pid': 99999999}),
+      );
+      final runtime = StartluxRuntime(
+        cache,
+        assets: _asset,
+        createHttpClient: () => throw StateError('reuse must not download'),
+      );
+      addTearDown(runtime.close);
+
+      final result = await runtime.prepare(DecisionCancellation());
+      expect(result.reused, isTrue);
+      expect(await lock.exists(), isFalse);
+    },
+  );
+
+  test('incomplete cache directory marked by owner-in-progress is cleaned instead of wedging', () async {
+    final root = await _temp();
+    final cache = Directory('${root.path}/runtime');
+    await cache.create(recursive: true);
+    await File('${cache.path}/.owner-in-progress.json')
+        .writeAsString(jsonEncode({'owner': StartluxRuntime.owner}));
+    final runtime = StartluxRuntime(
+      cache,
+      assets: _asset,
+      createHttpClient: () => throw _ProbeDownloadReached(),
+    );
+    addTearDown(runtime.close);
+
+    await expectLater(
+      runtime.prepare(DecisionCancellation()),
+      throwsA(isA<_ProbeDownloadReached>()),
+    );
+    expect(await cache.exists(), isFalse);
+  });
 }
+
+class _ProbeDownloadReached implements Exception {}
 
 Future<Directory> _temp() async {
   final temporary = await Directory.systemTemp.createTemp(
