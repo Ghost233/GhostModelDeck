@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'engine_redownload.dart';
 
@@ -519,6 +520,14 @@ class OmlxEngine
     return result;
   }
 
+  Future<bool> _isEmptyDirectory(Directory directory) async {
+    try {
+      return await directory.list(followLinks: false).isEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<Map<String, Object?>> _plist(String input) async {
     final result = await _run('/usr/bin/plutil', [
       '-convert',
@@ -845,7 +854,14 @@ class OmlxEngine
                 previous: previousReceipt?.parameterRecognition,
               )
             : (previousReceipt?.parameterRecognition ??
-                      receipt.parameterRecognition)!
+                      receipt.parameterRecognition ??
+                      metadata.parameterRecognition ??
+                      EngineParameterRecognition.builtIn(
+                        family: EngineFamily.omlx,
+                        version: receipt.releaseLabel,
+                        executablePath: '${app.path}/Contents/MacOS/omlx-cli',
+                        contentFingerprint: receipt.bundleManifestSha256,
+                      ))
                   .withReadFailure(
                     version: receipt.releaseLabel,
                     notice: '本次帮助读取失败；保留原配置，由实际启动报告结果。',
@@ -1019,16 +1035,25 @@ class OmlxEngine
       );
       final mount = await Directory('${work.path}/readonly-mount').create();
       attachAttempted = true;
-      final attach = await _run('/usr/bin/hdiutil', [
-        'attach',
-        '-readonly',
-        '-nobrowse',
-        '-noautoopen',
-        '-plist',
-        '-mountpoint',
-        mount.path,
-        artifact.path,
-      ]);
+      final ProcessResult attach;
+      try {
+        attach = await _run('/usr/bin/hdiutil', [
+          'attach',
+          '-readonly',
+          '-nobrowse',
+          '-noautoopen',
+          '-plist',
+          '-mountpoint',
+          mount.path,
+          artifact.path,
+        ]);
+      } on OmlxException {
+        // A command that failed cleanly with nothing mounted leaves no
+        // ownership to prove, so the work directory can be removed normally.
+        // A timeout or any other failure keeps the conservative residue path.
+        if (await _isEmptyDirectory(mount)) attachAttempted = false;
+        rethrow;
+      }
       final attachment = await _plist(attach.stdout.toString());
       final entities = attachment['system-entities'];
       if (entities is! List) throw const OmlxException('oMLX 挂载所有权不明确，保留现场');
@@ -1777,6 +1802,10 @@ class OmlxEngine
       } catch (cleanup) {
         throw OmlxException('$error；运行资源收尾失败：$cleanup');
       }
+      // A child that never ran has nothing left to show or to clean up.
+      if (!child.hasLiveInstances) {
+        await _disposeConfigured(launchInstanceId, child);
+      }
       rethrow;
     } finally {
       removeCancellation?.call();
@@ -1868,6 +1897,7 @@ class OmlxEngine
     var loaded = false;
     try {
       await _pin(pool, modelId, true);
+      _checkRuntimeStart(epoch);
       await _load(pool, modelId);
       loaded = true;
       await _checkPhysicalRow(pool, run);
@@ -1956,6 +1986,7 @@ class OmlxEngine
       modelRoot = root.path;
     }
     OmlxPoolChild? child;
+    _OmlxPool? spawned;
     try {
       final apiKey = _poolSecret('k');
       final signingSecret = _poolSecret('s');
@@ -2015,10 +2046,16 @@ class OmlxEngine
         port: port,
         apiKey: apiKey,
         signingSecret: signingSecret,
-        client: HttpClient(),
+        client: HttpClient()..connectionTimeout = const Duration(seconds: 15),
       );
+      spawned = pool;
       // Bind redaction to this pool's credentials before consuming any output.
-      unawaited(child.exitCode.then((code) => _onPoolExit(pool, code)));
+      unawaited(
+        child.exitCode.then(
+          (code) => _onPoolExit(pool, code),
+          onError: (Object _) {},
+        ),
+      );
       for (final output in [
         (child.stdout, 'stdout'),
         (child.stderr, 'stderr'),
@@ -2049,8 +2086,15 @@ class OmlxEngine
       return pool;
     } catch (_) {
       _startingPool = null;
+      spawned?.client.close(force: true);
       child?.kill(ProcessSignal.sigkill);
-      if (child != null) await child.exitCode.timeout(_poolStopTimeout);
+      if (child != null) {
+        try {
+          await child.exitCode.timeout(_poolStopTimeout);
+        } catch (_) {
+          // The base below is still removed; the original failure is reported.
+        }
+      }
       try {
         await base.delete(recursive: true);
       } catch (_) {
@@ -2165,19 +2209,30 @@ class OmlxEngine
     String path,
     Map<String, Object?>? body, {
     Duration? timeout,
+    Set<HttpClientRequest>? track,
   }) async {
     final request = await pool.client.openUrl(method, pool.uri(path));
-    request.headers.set('authorization', 'Bearer ${pool.apiKey}');
-    if (body != null) {
-      request.headers.contentType = ContentType.json;
-      request.write(jsonEncode(body));
+    // A tracked request can be aborted on its own (shutdown / recycle) without
+    // closing the shared client that the unload of other models still needs.
+    track?.add(request);
+    try {
+      if (track != null && (_closed || _held)) request.abort();
+      request.headers.set('authorization', 'Bearer ${pool.apiKey}');
+      if (body != null) {
+        request.headers.contentType = ContentType.json;
+        request.write(jsonEncode(body));
+      }
+      final response = await request.close().timeout(
+        timeout ?? _poolLoadTimeout,
+      );
+      final text = await utf8.decoder.bind(response).join();
+      if (response.statusCode != 200) {
+        throw OmlxException('oMLX 服务请求失败：${pool.redact(text)}');
+      }
+      return text;
+    } finally {
+      track?.remove(request);
     }
-    final response = await request.close().timeout(timeout ?? _poolLoadTimeout);
-    final text = await utf8.decoder.bind(response).join();
-    if (response.statusCode != 200) {
-      throw OmlxException('oMLX 服务请求失败：${pool.redact(text)}');
-    }
-    return text;
   }
 
   Future<void> _pin(_OmlxPool pool, String modelId, bool pinned) async {
@@ -2239,7 +2294,13 @@ class OmlxEngine
 
   Future<void> _load(_OmlxPool pool, String modelId) async {
     try {
-      await _bearer(pool, 'POST', '/v1/models/$modelId/load', const {});
+      await _bearer(
+        pool,
+        'POST',
+        '/v1/models/$modelId/load',
+        const {},
+        track: pool.loadRequests,
+      );
     } on OmlxException catch (error) {
       throw OmlxException('oMLX 模型物理装载失败：${pool.redact(error.message)}');
     }
@@ -2423,6 +2484,31 @@ class OmlxEngine
     }
   }
 
+  static const _maxResponseBytes = 16 * 1024 * 1024;
+  static const _maxStreamBufferChars = 4 * 1024 * 1024;
+
+  /// Reads a response body under a total deadline and a size cap; either
+  /// limit ends the read with the matching request failure.
+  Future<String> _readBounded(
+    Stream<List<int>> response,
+    Duration remaining,
+  ) async {
+    final bytes = BytesBuilder(copy: false);
+    final read = () async {
+      await for (final chunk in response) {
+        bytes.add(chunk);
+        if (bytes.length > _maxResponseBytes) {
+          throw const OmlxRequestException(
+            OmlxRequestKind.invalidResponse,
+            'oMLX 响应超过大小上限',
+          );
+        }
+      }
+      return utf8.decode(bytes.takeBytes(), allowMalformed: true);
+    }();
+    return read.timeout(remaining);
+  }
+
   Future<String> _inFlightCall(
     _OmlxPool pool,
     _OmlxInFlight op,
@@ -2431,6 +2517,7 @@ class OmlxEngine
     Duration timeout,
   ) async {
     HttpClientRequest? request;
+    final watch = Stopwatch()..start();
     try {
       request = await pool.client.postUrl(pool.uri(path));
       request.headers.set('authorization', 'Bearer ${pool.apiKey}');
@@ -2439,7 +2526,9 @@ class OmlxEngine
       if (op.cancelled) request.abort();
       request.write(body);
       final response = await request.close().timeout(timeout);
-      final text = await utf8.decoder.bind(response).join();
+      final remaining = timeout - watch.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('oMLX response');
+      final text = await _readBounded(response, remaining);
       if (op.cancelled) throw op.terminal!;
       if (response.statusCode != 200) {
         throw OmlxRequestException(
@@ -2464,58 +2553,129 @@ class OmlxEngine
 
   /// Real SSE over the same fenced path: genuine finish/usage/[DONE], abort
   /// on cancellation, never a fabricated terminal frame.
+  ///
+  /// The stream is controller-backed so that cancelling the subscription
+  /// aborts the upstream request at once and releases the admitted request,
+  /// and every wait on the response is bounded by [timeout].
   @override
   Stream<TextStreamEvent> streamText(
     String instanceId,
     TextRequest request, {
     Duration timeout = const Duration(seconds: 30),
     DecisionCancellation? cancellation,
-  }) async* {
+  }) {
     final owner = _configuredOwner(instanceId);
     if (owner != null && !_closed) {
-      yield* owner.streamText(
+      return owner.streamText(
         instanceId,
         request,
         timeout: timeout,
         cancellation: cancellation,
       );
-      return;
     }
-    final run = _admitRun(instanceId);
-    final pool = run.pool;
-    final op = _OmlxInFlight();
-    run.inFlight.add(op);
-    final unlisten = cancellation?.listen(
-      () => op.cancel(
-        const OmlxRequestException(OmlxRequestKind.cancelled, '请求已取消'),
+    late final StreamController<TextStreamEvent> controller;
+    _OmlxInFlight? op;
+    var listenerCancelled = false;
+    controller = StreamController<TextStreamEvent>(
+      onListen: () => unawaited(
+        _pumpTextStream(
+          controller,
+          instanceId,
+          request,
+          timeout,
+          cancellation,
+          (admitted) => op = admitted,
+          () => listenerCancelled,
+        ),
       ),
+      onCancel: () {
+        listenerCancelled = true;
+        op?.cancel(
+          const OmlxRequestException(OmlxRequestKind.cancelled, '请求已取消'),
+        );
+        return op?.done.future ?? Future<void>.value();
+      },
     );
+    return controller.stream;
+  }
+
+  Future<void> _pumpTextStream(
+    StreamController<TextStreamEvent> controller,
+    String instanceId,
+    TextRequest request,
+    Duration timeout,
+    DecisionCancellation? cancellation,
+    void Function(_OmlxInFlight op) admitted,
+    bool Function() isListenerCancelled,
+  ) async {
+    _OmlxRun? run;
+    _OmlxInFlight? op;
+    void Function()? unlisten;
     HttpClientRequest? nativeRequest;
+    void fail(Object error) {
+      if (!controller.isClosed && !isListenerCancelled()) {
+        controller.addError(error);
+      }
+    }
+
     try {
+      final admittedRun = _admitRun(instanceId);
+      run = admittedRun;
+      final pool = admittedRun.pool;
+      final inFlight = _OmlxInFlight();
+      op = inFlight;
+      admitted(inFlight);
+      admittedRun.inFlight.add(inFlight);
+      unlisten = cancellation?.listen(
+        () => inFlight.cancel(
+          const OmlxRequestException(OmlxRequestKind.cancelled, '请求已取消'),
+        ),
+      );
       nativeRequest = await pool.client.postUrl(
         pool.uri('/v1/chat/completions'),
       );
       nativeRequest.headers.set('authorization', 'Bearer ${pool.apiKey}');
       nativeRequest.headers.contentType = ContentType.json;
-      op.abort = () => nativeRequest?.abort();
-      if (op.cancelled) nativeRequest.abort();
+      inFlight.abort = () => nativeRequest?.abort();
+      if (inFlight.cancelled) nativeRequest.abort();
       nativeRequest.write(
-        jsonEncode(request.toChat(model: run.modelId, stream: true)),
+        jsonEncode(request.toChat(model: admittedRun.modelId, stream: true)),
       );
       final response = await nativeRequest.close().timeout(timeout);
-      if (op.cancelled) throw op.terminal!;
+      if (inFlight.cancelled) throw inFlight.terminal!;
       if (response.statusCode != 200) {
-        final text = await utf8.decoder.bind(response).join();
+        final text = await _readBounded(response, timeout);
         throw OmlxRequestException(
           OmlxRequestKind.serviceFailed,
           'oMLX 服务拒绝请求：${pool.redact(text)}',
         );
       }
-      final decoder = TextStreamDecoder(expectedModel: run.modelId);
+      final decoder = TextStreamDecoder(expectedModel: admittedRun.modelId);
       var done = false;
       var buffer = '';
-      await for (final chunk in utf8.decoder.bind(response)) {
+      // The timeout is an idle limit between chunks, so a stalled stream ends
+      // while a long but live generation continues.
+      await for (final chunk
+          in utf8.decoder
+              .bind(response)
+              .timeout(
+                timeout,
+                onTimeout: (sink) {
+                  // Abort the stalled socket so cancelling the iterator never
+                  // hangs waiting for a peer that stopped sending.
+                  nativeRequest?.abort();
+                  sink.addError(TimeoutException('oMLX stream idle'));
+                  sink.close();
+                },
+              )) {
+        if (inFlight.cancelled) break;
         buffer += chunk;
+        if (buffer.length > _maxStreamBufferChars) {
+          throw const OmlxRequestException(
+            OmlxRequestKind.invalidResponse,
+            'oMLX 流事件超过大小上限',
+          );
+        }
         int boundary;
         while ((boundary = buffer.indexOf('\n\n')) >= 0) {
           final block = buffer.substring(0, boundary);
@@ -2535,35 +2695,43 @@ class OmlxEngine
             }
             if (data == '[DONE]') {
               done = true;
-            } else if (event != null) {
-              yield event;
+            } else if (event != null && !controller.isClosed) {
+              controller.add(event);
             }
           }
         }
       }
-      if (op.cancelled) throw op.terminal!;
+      if (inFlight.cancelled) throw inFlight.terminal!;
       if (!done) {
         throw const OmlxRequestException(
           OmlxRequestKind.invalidResponse,
           'oMLX 流缺少终止帧',
         );
       }
-      yield TextStreamEvent.complete(decoder.finish());
-    } on OmlxRequestException {
-      rethrow;
+      if (!controller.isClosed) {
+        controller.add(TextStreamEvent.complete(decoder.finish()));
+      }
+    } on OmlxRequestException catch (error) {
+      fail(error);
     } on TimeoutException {
-      if (op.cancelled) throw op.terminal!;
-      throw const OmlxRequestException(OmlxRequestKind.timeout, 'oMLX 请求超时');
+      nativeRequest?.abort();
+      fail(
+        op?.terminal ??
+            const OmlxRequestException(OmlxRequestKind.timeout, 'oMLX 请求超时'),
+      );
     } catch (_) {
-      if (op.cancelled) throw op.terminal!;
-      throw const OmlxRequestException(
-        OmlxRequestKind.serviceFailed,
-        'oMLX 流连接失败',
+      fail(
+        op?.terminal ??
+            const OmlxRequestException(
+              OmlxRequestKind.serviceFailed,
+              'oMLX 流连接失败',
+            ),
       );
     } finally {
-      op.abort = null;
+      op?.abort = null;
       unlisten?.call();
-      _release(run, op);
+      if (run != null && op != null) _release(run, op);
+      if (!controller.isClosed) unawaited(controller.close());
     }
   }
 
@@ -2590,8 +2758,32 @@ class OmlxEngine
   }
 
   Future<void> _stopConfigured(OmlxEngine owner, String instanceId) async {
-    await owner.stop(instanceId);
-    await owner.shutdown();
+    // The owned process must end even when the model refuses to unload: the
+    // child shutdown always runs, and the first failure is the one reported.
+    Object? failure;
+    StackTrace? trace;
+    try {
+      await owner.stop(instanceId);
+    } catch (error, stack) {
+      failure = error;
+      trace = stack;
+    }
+    try {
+      await owner.shutdown();
+    } catch (error, stack) {
+      if (failure == null) {
+        failure = error;
+        trace = stack;
+      }
+    }
+    if (owner._temporaryTest && !owner.hasLiveInstances) {
+      for (final entry in _configured.entries.toList()) {
+        if (identical(entry.value, owner)) {
+          await _disposeConfigured(entry.key, owner);
+        }
+      }
+    }
+    if (failure != null) Error.throwWithStackTrace(failure, trace!);
   }
 
   Future<void> _stopRun(_OmlxRun run) async {
@@ -2676,14 +2868,14 @@ class OmlxEngine
       await _syncUseRegistration();
       return;
     }
-    var failed = false;
     if (!pool.dead) {
       for (final run in live) {
         if (!identical(run.pool, pool)) continue;
         try {
           await _unload(pool, run.modelId);
         } catch (_) {
-          failed = true;
+          // The unload is best effort here: the process is ended below, which
+          // releases whatever the model still held.
           run.status = RuntimeInstanceStatus.failed;
           run.hasLiveProcess = true;
           run.unloadPending = true;
@@ -2700,7 +2892,6 @@ class OmlxEngine
         exited = await _awaitExit(pool, _poolStopTimeout);
       }
     }
-    if (!exited) failed = true;
     if (!exited) {
       // Failed-live residue stays visible and retryable; the owned process
       // and its base are kept as evidence for the next stopManaged.
@@ -2722,9 +2913,6 @@ class OmlxEngine
       run.unloadPending = false;
     }
     await _syncUseRegistration();
-    if (failed) {
-      throw const OmlxException('oMLX 卸载接口失败；所属进程已退出，运行资源已释放');
-    }
   }
 
   Future<bool> _awaitExit(_OmlxPool pool, Duration timeout) async {
@@ -2769,17 +2957,36 @@ class OmlxEngine
     for (final child in _configured.values) {
       child.beginShutdown();
     }
-    _startingPool?.client.close(force: true);
-    if (_runs.any((run) => run.status == RuntimeInstanceStatus.starting)) {
-      _pool?.client.close(force: true);
-    }
     cancelInstallation();
     _closed = true;
     _epoch++;
+    _abortPendingStarts();
   }
 
+  /// Interrupts pool spawns and model loads that are still in flight. A live
+  /// pool keeps its shared client: the recycle that follows still needs it
+  /// to unload the models that are already resident.
+  void _abortPendingStarts() {
+    _startingPool?.client.close(force: true);
+    _pool?.abortLoads();
+  }
+
+  Future<void>? _shutdownOperation;
+  Future<void>? _stopOperation;
+
   @override
-  Future<void> shutdown() async {
+  Future<void> shutdown() {
+    final running = _shutdownOperation;
+    if (running != null) return running;
+    late final Future<void> attempt;
+    attempt = _shutdownNow().whenComplete(() {
+      // Only an in-flight call is shared; a later call retries any residue.
+      if (identical(_shutdownOperation, attempt)) _shutdownOperation = null;
+    });
+    return _shutdownOperation = attempt;
+  }
+
+  Future<void> _shutdownNow() async {
     beginShutdown();
     try {
       await Future.wait(
@@ -2787,8 +2994,11 @@ class OmlxEngine
           (start) => start.then<void>((_) {}, onError: (Object _) {}),
         ),
       );
-      await Future.wait(_configured.values.map((child) => child.shutdown()));
+      await Future.wait(
+        _configured.values.toList().map((child) => child.shutdown()),
+      );
       await _recyclePool();
+      await _disposeFinishedTests();
     } finally {
       await _operations;
       await _retryResidualCleanup();
@@ -2796,13 +3006,22 @@ class OmlxEngine
   }
 
   @override
-  Future<void> stopManaged() async {
+  Future<void> stopManaged() {
+    final running = _stopOperation;
+    if (running != null) return running;
+    late final Future<void> attempt;
+    attempt = _stopManagedNow().whenComplete(() {
+      if (identical(_stopOperation, attempt)) _stopOperation = null;
+    });
+    return _stopOperation = attempt;
+  }
+
+  Future<void> _stopManagedNow() async {
     _held = true;
     _epoch++;
-    _startingPool?.client.close(force: true);
-    if (_runs.any((run) => run.status == RuntimeInstanceStatus.starting)) {
-      _pool?.client.close(force: true);
-    }
+    _abortPendingStarts();
+    Object? failure;
+    StackTrace? trace;
     try {
       for (final child in _configured.values) {
         child.beginShutdown();
@@ -2812,12 +3031,45 @@ class OmlxEngine
           (start) => start.then<void>((_) {}, onError: (Object _) {}),
         ),
       );
-      await Future.wait(_configured.values.map((child) => child.shutdown()));
+      await Future.wait(
+        _configured.values.toList().map((child) => child.shutdown()),
+      );
       await _recyclePool();
+      await _disposeFinishedTests();
+    } catch (error, stack) {
+      failure = error;
+      trace = stack;
+    }
+    try {
       await _operations;
       await _retryResidualCleanup();
+    } catch (error, stack) {
+      if (failure == null) {
+        failure = error;
+        trace = stack;
+      }
     } finally {
       _held = false;
+    }
+    if (failure != null) Error.throwWithStackTrace(failure, trace!);
+  }
+
+  Future<void> _disposeConfigured(String key, OmlxEngine child) async {
+    if (!identical(_configured[key], child)) return;
+    _configured.remove(key);
+    await _configuredSubscriptions.remove(key)?.cancel();
+    child.close();
+  }
+
+  /// Temporary launch checks have a unique id each time, so their finished
+  /// children are released here. Ordinary configured instances stay listed as
+  /// stopped until the same instance is started again.
+  Future<void> _disposeFinishedTests() async {
+    for (final entry in _configured.entries.toList()) {
+      final child = entry.value;
+      if (child._temporaryTest && !child.hasLiveInstances) {
+        await _disposeConfigured(entry.key, child);
+      }
     }
   }
 
@@ -2905,9 +3157,22 @@ final class _OmlxPool {
   final String apiKey;
   final String signingSecret;
   final HttpClient client;
+  final Set<HttpClientRequest> loadRequests = <HttpClientRequest>{};
   String? cookie;
   bool dead = false;
   bool retired = false;
+
+  /// Aborts only the model loads in flight; the client stays usable for the
+  /// unloads that the recycle performs next.
+  void abortLoads() {
+    for (final request in loadRequests.toList()) {
+      try {
+        request.abort();
+      } catch (_) {
+        // Aborting an already finished request is harmless.
+      }
+    }
+  }
 
   Uri uri(String path) => Uri.parse('http://127.0.0.1:$port$path');
 

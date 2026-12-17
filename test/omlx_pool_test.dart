@@ -2194,4 +2194,139 @@ void main() {
       expect(fixture.poolIo.launches, hasLength(2));
     },
   );
+
+  test('shutdown while a model is still loading completes without an unload failure', () async {
+    final fixture = await _PoolFixture.create();
+    addTearDown(fixture.dispose);
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    final created = Completer<_FakeServer>();
+    fixture.poolIo.onServerCreated = (server) {
+      server.loadGate = release;
+      created.complete(server);
+    };
+    final starting = fixture.engine
+        .startRuntime(fixture.artifact('model-a').id)
+        .then<Object>((run) => run, onError: (Object error) => error);
+    final server = await created.future.timeout(const Duration(seconds: 5));
+    await server.loadStarted.future.timeout(const Duration(seconds: 5));
+
+    await fixture.engine.shutdown().timeout(const Duration(seconds: 5));
+
+    expect(await starting, isA<OmlxException>());
+    expect(
+      fixture.engine.runtimeInstances.where((run) => run.hasLiveProcess),
+      isEmpty,
+    );
+    expect(
+      fixture.poolIo.children.every((child) => child._exit.isCompleted),
+      isTrue,
+    );
+  });
+
+  test('stopManaged with one ready and one still-loading model unloads the ready one without failing', () async {
+    final fixture = await _PoolFixture.create();
+    addTearDown(fixture.dispose);
+    await fixture.engine.startRuntime(fixture.artifact('model-a').id);
+    final server = fixture.server;
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    server.loadGate = release;
+    server.loadStarted = Completer<void>();
+    final starting = fixture.engine
+        .startRuntime(fixture.artifact('model-b').id)
+        .then<Object>((run) => run, onError: (Object error) => error);
+    await server.loadStarted.future.timeout(const Duration(seconds: 5));
+
+    await fixture.engine.stopManaged().timeout(const Duration(seconds: 5));
+
+    expect(await starting, isA<OmlxException>());
+    expect(
+      fixture.engine.runtimeInstances.where((run) => run.hasLiveProcess),
+      isEmpty,
+    );
+    expect(
+      fixture.poolIo.children.every((child) => child._exit.isCompleted),
+      isTrue,
+    );
+  });
+
+  test('stopping a configured instance still ends its owned process when unload fails', () async {
+    final fixture = await _PoolFixture.create();
+    addTearDown(fixture.dispose);
+    final instance = await fixture.engine.startWithConfiguration(
+      fixture.artifact('model-a').id,
+      EngineLaunchConfiguration(family: EngineFamily.omlx),
+      launchInstanceId: 'owned',
+      launchRevision: 1,
+    );
+    final child = fixture.poolIo.children.last;
+    fixture.server.unloadFailures['model-a'] = 8;
+
+    await expectLater(
+      fixture.engine.stop(instance.id),
+      throwsA(isA<OmlxException>()),
+    );
+
+    expect(child._exit.isCompleted, isTrue);
+    expect(
+      fixture.engine.runtimeInstances.where((run) => run.hasLiveProcess),
+      isEmpty,
+    );
+  });
+
+  test(
+    'cancelling a streaming subscription aborts the upstream request promptly',
+    () async {
+      final fixture = await _PoolFixture.create();
+      addTearDown(fixture.dispose);
+      final instance = await fixture.engine.startRuntime(
+        fixture.artifact('model-a').id,
+      );
+      final server = fixture.server;
+      server.streamMode = 'held';
+      server.streamGate = Completer<void>();
+      server.streamStarted = Completer<void>();
+      addTearDown(() {
+        if (!server.streamGate!.isCompleted) server.streamGate!.complete();
+      });
+      final subscription = fixture.engine
+          .streamText(instance.id, TextRequest(prompt: 'Hi', maxTokens: 8))
+          .listen((_) {}, onError: (Object _) {});
+      await server.streamStarted.future.timeout(const Duration(seconds: 5));
+
+      await subscription.cancel().timeout(const Duration(seconds: 3));
+
+      expect(fixture.engine.runtimeInstances.single.activeRequests, 0);
+    },
+  );
+
+  test(
+    'a stream that stalls after its headers times out instead of hanging',
+    () async {
+      final fixture = await _PoolFixture.create();
+      addTearDown(fixture.dispose);
+      final instance = await fixture.engine.startRuntime(
+        fixture.artifact('model-a').id,
+      );
+      fixture.server.streamMode = 'held';
+
+      await expectLater(
+        fixture.engine
+            .streamText(
+              instance.id,
+              TextRequest(prompt: 'Hi', maxTokens: 8),
+              timeout: const Duration(milliseconds: 300),
+            )
+            .toList()
+            .timeout(const Duration(seconds: 5)),
+        throwsA(_requestKind(OmlxRequestKind.timeout)),
+      );
+      expect(fixture.engine.runtimeInstances.single.activeRequests, 0);
+    },
+  );
 }
