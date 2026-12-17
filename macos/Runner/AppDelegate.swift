@@ -7,6 +7,7 @@ class AppDelegate: FlutterAppDelegate {
   private var terminating = false
   private var statusItem: NSStatusItem?
   private var entryManaged = false
+  private static let quitTimeout: TimeInterval = 20
 
   func configureWindow(_ window: NSWindow) {
     mainFlutterWindow = window
@@ -35,13 +36,16 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   func setEntryManaged(_ managed: Bool) -> Bool {
-    entryManaged = managed
     guard let item = statusItem else { return false }
+    entryManaged = managed
     item.isVisible = !managed
     return item.isVisible == !managed
   }
 
   @objc private func mainWindowWillClose(_ notification: Notification) {
+    // 状态栏入口被启动器接管（隐藏）时保持 Dock 与菜单栏：否则启动器断开后
+    // 应用没有任何可见入口，成为无法退出的幽灵进程。
+    guard statusItem?.isVisible == true else { return }
     NSApp.setActivationPolicy(.accessory)
   }
 
@@ -57,20 +61,36 @@ class AppDelegate: FlutterAppDelegate {
     guard let channel = shutdownChannel else { return .terminateNow }
     if terminating { return .terminateLater }
     terminating = true
-    channel.invokeMethod("prepareToQuit", arguments: nil) { [weak self] result in
+    var replied = false
+    // 每次退出尝试只回复一次：Dart 正常回复、没有处理器或超时都走这里。
+    let finish: (Bool, String?) -> Void = { [weak self] finished, message in
       DispatchQueue.main.async {
-        guard let self = self else { return }
-        let finished = result as? Bool == true
+        guard let self = self, !replied else { return }
+        replied = true
+        self.terminating = false
+        var terminate = finished
         if !finished {
-          self.terminating = false
           NSApp.activate(ignoringOtherApps: true)
           let alert = NSAlert()
           alert.messageText = "退出未完成"
-          alert.informativeText = (result as? FlutterError)?.message ?? "受管服务尚未完成收尾。"
-          alert.runModal()
+          alert.informativeText = (message ?? "受管服务尚未完成收尾。") + "\n可以取消后再次退出重试；仍然无法完成时选择强制退出，运行中的引擎进程可能残留。"
+          alert.addButton(withTitle: "取消")
+          alert.addButton(withTitle: "强制退出")
+          terminate = alert.runModal() == .alertSecondButtonReturn
         }
-        sender.reply(toApplicationShouldTerminate: finished)
+        sender.reply(toApplicationShouldTerminate: terminate)
       }
+    }
+    let timeout = DispatchWorkItem { finish(false, "收尾超过 \(Int(AppDelegate.quitTimeout)) 秒仍未完成。") }
+    DispatchQueue.main.asyncAfter(deadline: .now() + AppDelegate.quitTimeout, execute: timeout)
+    channel.invokeMethod("prepareToQuit", arguments: nil) { result in
+      timeout.cancel()
+      // Dart 侧尚未注册退出处理器（例如启动早期）时没有受管服务需要收尾。
+      if let object = result as AnyObject?, object === FlutterMethodNotImplemented as AnyObject {
+        finish(true, nil)
+        return
+      }
+      finish(result as? Bool == true, (result as? FlutterError)?.message)
     }
     return .terminateLater
   }

@@ -119,6 +119,12 @@ class _ManagerShellState extends State<_ManagerShell>
   List<String> _libraryPaths = [];
   String? _settingsError;
   String? _appVersion;
+  // _loadSettings 的重入护栏：重试按钮重复点击不并发执行，退出开始后不再
+  // 拉起 MCP、公开 API、启动器连接或自启动。
+  bool _loadingSettings = false;
+  bool _shuttingDown = false;
+  bool _launcherConnected = false;
+  final _signalSubscriptions = <StreamSubscription<ProcessSignal>>[];
   int _page = 0;
   int _enginePage = 0;
   int _playgroundPage = 8;
@@ -269,10 +275,12 @@ class _ManagerShellState extends State<_ManagerShell>
       onSetEntryManaged: (managed) async =>
           await _native.invokeMethod<bool>('setEntryManaged', managed) ?? false,
       onVersionStatus: _versionStatusBridge.query,
+      prepareResources: _prepareInstanceResources,
     );
     _lifecycle = ManagerLifecycle(
       instances: _instances,
       modelRouters: _modelRouters,
+      startupSet: _startupSet,
       council: _council,
       mcp: _mcp,
       engines: _engines,
@@ -285,18 +293,7 @@ class _ManagerShellState extends State<_ManagerShell>
     );
     _native.setMethodCallHandler((call) async {
       if (call.method != 'prepareToQuit') throw MissingPluginException();
-      _startluxRuntime.cancelPreparation();
-      final failures = <String>[];
-      try {
-        await _lifecycle.shutdown();
-      } catch (error) {
-        failures.add('服务收尾：$error');
-      }
-      try {
-        await _startluxRuntime.close();
-      } catch (error) {
-        failures.add('StartLux 运行时收尾：$error');
-      }
+      final failures = await _shutDownServices();
       if (failures.isNotEmpty) {
         throw PlatformException(
           code: 'shutdown_failed',
@@ -305,8 +302,46 @@ class _ManagerShellState extends State<_ManagerShell>
       }
       return true;
     });
+    _watchTerminationSignals();
     unawaited(_loadSettings());
     _loadAppVersion();
+  }
+
+  /// 明确退出的完整收尾；失败可由下一次退出重试，已完成的步骤不重复执行。
+  Future<List<String>> _shutDownServices() async {
+    _shuttingDown = true;
+    _startluxRuntime.cancelPreparation();
+    final failures = <String>[];
+    try {
+      await _lifecycle.shutdown();
+    } catch (error) {
+      failures.add('服务收尾：$error');
+    }
+    try {
+      await _startluxRuntime.close();
+    } catch (error) {
+      failures.add('StartLux 运行时收尾：$error');
+    }
+    return failures;
+  }
+
+  /// 被 SIGTERM / SIGINT 终止时走同一收尾，避免遗留受管引擎进程。
+  void _watchTerminationSignals() {
+    for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigint]) {
+      try {
+        _signalSubscriptions.add(
+          signal.watch().listen((_) => unawaited(_quitForSignal())),
+        );
+      } on Object {
+        // 当前平台或测试环境不支持监听该信号。
+      }
+    }
+  }
+
+  Future<void> _quitForSignal() async {
+    if (_shuttingDown) return;
+    final failures = await _shutDownServices();
+    exit(failures.isEmpty ? 0 : 1);
   }
 
   Future<StartluxReadout?> _startStartluxReadout(
@@ -382,6 +417,8 @@ class _ManagerShellState extends State<_ManagerShell>
   }
 
   Future<void> _loadSettings() async {
+    if (_loadingSettings || _shuttingDown) return;
+    _loadingSettings = true;
     try {
       await ApplicationConfiguration(directory: _settings.file.parent)
           .prepare();
@@ -390,11 +427,14 @@ class _ManagerShellState extends State<_ManagerShell>
       await _preferences.load();
       await _startupSet.load();
       await _instances.load();
-      if (!mounted) return;
+      if (!mounted || _shuttingDown) return;
       unawaited(_mcp.start().catchError((Object _) {}));
       // Public and SDK discovery must not read the previous configuration.
       unawaited(_publicGateway.start().catchError((Object _) {}));
-      _launcherService.connect();
+      if (!_launcherConnected) {
+        _launcherConnected = true;
+        _launcherService.connect();
+      }
       if (mounted) {
         setState(() {
           _libraryPath = path;
@@ -408,6 +448,8 @@ class _ManagerShellState extends State<_ManagerShell>
       );
     } catch (error) {
       if (mounted) setState(() => _settingsError = '设置读取失败：$error');
+    } finally {
+      _loadingSettings = false;
     }
   }
 
@@ -487,6 +529,10 @@ class _ManagerShellState extends State<_ManagerShell>
 
   @override
   void dispose() {
+    for (final subscription in _signalSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _signalSubscriptions.clear();
     _capabilityTabs.dispose();
     _workspaceTabs.dispose();
     _native.setMethodCallHandler(null);
@@ -594,6 +640,19 @@ class _ManagerShellState extends State<_ManagerShell>
       body: SafeArea(
         child: Column(
           children: [
+            if (_settingsError != null)
+              MaterialBanner(
+                key: const Key('settings-error-banner'),
+                backgroundColor: scheme.errorContainer,
+                leading: Icon(Icons.error_outline, color: scheme.error),
+                content: Text(_settingsError!),
+                actions: [
+                  TextButton(
+                    onPressed: () => setState(() => _settingsError = null),
+                    child: const Text('关闭'),
+                  ),
+                ],
+              ),
             TabBar(
               key: const Key('workspace-tabs'),
               controller: _workspaceTabs,

@@ -14,6 +14,7 @@ import 'package:ghost_model_deck/manager_lifecycle.dart';
 import 'package:ghost_model_deck/llama_engine.dart';
 import 'package:ghost_model_deck/model_downloader.dart';
 import 'package:ghost_model_deck/model_package.dart';
+import 'package:ghost_model_deck/sdk_service.dart';
 import 'package:mcp_dart/mcp_dart.dart';
 
 import 'fixtures/council_runtime.dart';
@@ -538,8 +539,53 @@ void main() {
     expect(runtime.engine.hasLiveInstances, isTrue);
     expect(mcp.state.status, CouncilMcpStatus.stopped);
     expect(council.state.busy, isFalse);
-    expect(identical(manager.shutdown(), attempt), isTrue);
-    await expectLater(manager.shutdown(), throwsStateError);
+    // While the OS still refuses, a later quit retries and reports again.
+    final retry = manager.shutdown();
+    expect(identical(retry, attempt), isFalse);
+    await expectLater(retry, throwsStateError);
+    expect(manager.state, ManagerLifecycleState.failed);
+    expect(runtime.engine.hasLiveInstances, isTrue);
+
+    // Once the cause is gone, the same manager completes the exit.
+    io.failKills = false;
+    final recovered = manager.shutdown();
+    await recovered;
+    expect(manager.state, ManagerLifecycleState.stopped);
+    expect(manager.error, isNull);
+    expect(runtime.engine.hasLiveInstances, isFalse);
+    expect(runtime.io.killedChildren, 2);
+    // A completed exit is cached and shared.
+    expect(identical(manager.shutdown(), recovered), isTrue);
+  });
+
+  test('exit closes the startup model set it owns', () async {
+    final runtime = await CouncilRuntime.create(modelCount: 0);
+    addTearDown(runtime.close);
+    final council = CouncilController(catalog: runtime.catalog);
+    addTearDown(council.close);
+    final mcp = CouncilMcpServer(controller: council, port: 0);
+    addTearDown(mcp.close);
+    final startupSet = StartupModelSet(
+      file: File('${runtime.root.path}/startup-models.json'),
+    );
+    await startupSet.load();
+    var changesDone = false;
+    final subscription = startupSet.changes.listen(
+      (_) {},
+      onDone: () => changesDone = true,
+    );
+    addTearDown(subscription.cancel);
+    final manager = ManagerLifecycle(
+      council: council,
+      mcp: mcp,
+      engines: runtime.catalog,
+      downloader: ModelDownloader(),
+      startupSet: startupSet,
+    );
+    await manager.shutdown();
+    await Future<void>.delayed(Duration.zero);
+    expect(changesDone, isTrue);
+    expect(manager.state, ManagerLifecycleState.stopped);
   });
 
   test('exit after startup admission cancels pending work without rescanning models or creating a new child', () async {

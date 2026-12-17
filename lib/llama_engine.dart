@@ -2438,7 +2438,13 @@ class LlamaEngine
   Future<void> shutdown() {
     if (_shutdown != null) return _shutdown!;
     beginShutdown();
-    return _shutdown = _drainAndStop();
+    late final Future<void> attempt;
+    attempt = _drainAndStop().catchError((Object error, StackTrace stack) {
+      // A failed attempt must not make every later quit return the same error.
+      if (identical(_shutdown, attempt)) _shutdown = null;
+      Error.throwWithStackTrace(error, stack);
+    });
+    return _shutdown = attempt;
   }
 
   Future<void> _drainAndStop() async {

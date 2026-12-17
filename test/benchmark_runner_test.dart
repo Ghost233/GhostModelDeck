@@ -1577,6 +1577,9 @@ void main() {
       } catch (error) {
         quitError = error;
       }
+      expect(quitError is FileSystemException, isTrue);
+      // The failure is reported once; a later quit can finish the close.
+      await runner.close();
       expect(
         {
           'status': runner.current!.status.name,
@@ -1615,6 +1618,77 @@ void main() {
       await fixture.close();
     }
   });
+
+  test('an ordinary execution failure seals its record and blocks neither a later run nor app quit', () async {
+    final fixture = await PlaygroundRuntime.create();
+    addTearDown(fixture.close);
+    final suite = await DecideBenchSuite.load(
+      Directory('benchmarks/sources/decidebench'),
+    );
+    final store = BenchmarkRunStore(
+      directory: Directory(
+        '${fixture.runtime.root.path}/ordinary-failure-history',
+      ),
+    );
+    addTearDown(store.close);
+    final client = _SwitchablePlayground(fixture.playground);
+    final runner = BenchmarkRunner(
+      client: client,
+      store: store,
+      models: fixture.council.models,
+    );
+    addTearDown(runner.close);
+
+    client.failRuns = true;
+    await expectLater(
+      runner.run(suite: suite, model: 'native-kev'),
+      throwsStateError,
+    );
+    final failedId = runner.current!.id;
+    expect(runner.current!.status, BenchmarkRunStatus.failed);
+    expect((await store.load(failedId)).status, BenchmarkRunStatus.failed);
+    expect(fixture.council.models.isEvaluationLocked('native-kev'), isFalse);
+
+    // The failure belonged to that run: a new run is admitted and executes.
+    client.failRuns = false;
+    final subscription = runner.changes.listen((record) {
+      if (record.items.isNotEmpty) runner.cancel();
+    });
+    addTearDown(subscription.cancel);
+    final later = await runner.run(suite: suite, model: 'native-kev');
+    expect(later.id, isNot(failedId));
+    expect(later.status, BenchmarkRunStatus.cancelled);
+    expect(later.items, isNotEmpty);
+
+    // Quit is not poisoned by the earlier ordinary failure.
+    await runner.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+}
+
+class _SwitchablePlayground extends JevPlayground {
+  _SwitchablePlayground(JevPlayground inner)
+    : super(gateway: inner.gateway, mcp: inner.mcp);
+  bool failRuns = false;
+
+  @override
+  Future<JevPlaygroundResult> run(
+    JevPlaygroundMode mode,
+    String document, {
+    DecisionCancellation? cancellation,
+    Duration timeout = const Duration(seconds: 60),
+    bool validateBeforeSend = true,
+  }) {
+    if (failRuns) {
+      return Future.error(StateError('simulated execution failure'));
+    }
+    return super.run(
+      mode,
+      document,
+      cancellation: cancellation,
+      timeout: timeout,
+      validateBeforeSend: validateBeforeSend,
+    );
+  }
 }
 
 void _originalGoldReplies(

@@ -189,10 +189,9 @@ class BenchmarkRunner {
   }) {
     if (_closed) throw StateError('评测执行器已关闭');
     requireRuntimeEnabled?.call();
-    final previousFailure = _terminalFailure;
-    if (previousFailure != null) {
-      Error.throwWithStackTrace(previousFailure.error, previousFailure.stack);
-    }
+    // A settled earlier run (including one whose record could not be saved)
+    // does not block new runs; an unreported storage failure stays available
+    // to interrupt() and close().
     if (_operation != null) throw StateError('已有评测批次在运行');
     final names = List<String>.unmodifiable(
       modelNames ?? (model == null ? const <String>[] : [model]),
@@ -523,14 +522,14 @@ class BenchmarkRunner {
             evaluation.failure = '执行或保存评测记录失败：$error';
           }
         }
-        if (!preparing) _terminalFailure ??= (error: error, stack: stack);
         current = snapshot();
-        if (preparing && _terminalFailure == null) {
+        if (_terminalFailure == null) {
+          // Seal the failed record. An ordinary execution error is reported to
+          // the caller of this run only; a failure to save it is a separate
+          // storage failure that shutdown reports.
           try {
             await store.save(current!);
           } catch (saveError, saveStack) {
-            // Retain the original admission error; shutdown also reports
-            // the separate persistence failure instead of calling it sealed.
             _terminalFailure = (error: saveError, stack: saveStack);
           }
         }
@@ -580,7 +579,14 @@ class BenchmarkRunner {
     // Seal and cancel synchronously, before shutdown waits for persistence.
     _closed = true;
     _requestInterruption();
-    return _closing = _finishClosing(_operation);
+    late final Future<void> attempt;
+    attempt = _finishClosing(_operation)
+        .catchError((Object error, StackTrace stack) {
+          // A failed close is reported once; a later quit may retry it.
+          if (identical(_closing, attempt)) _closing = null;
+          Error.throwWithStackTrace(error, stack);
+        });
+    return _closing = attempt;
   }
 
   Future<void> _finishClosing(Future<BenchmarkRun>? operation) async {
@@ -588,11 +594,12 @@ class BenchmarkRunner {
       if (operation != null) await _settleOwnedOperation(operation);
       final failure = _terminalFailure;
       if (failure != null) {
+        _terminalFailure = null;
         Error.throwWithStackTrace(failure.error, failure.stack);
       }
     } finally {
       store.releaseEncodedSnapshots();
-      await _changes.close();
+      if (!_changes.isClosed) await _changes.close();
     }
   }
 }

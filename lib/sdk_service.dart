@@ -161,6 +161,7 @@ class LauncherInferenceService {
     this.onOpenWindow,
     this.onSetEntryManaged,
     this.onVersionStatus,
+    this.prepareResources,
     String? socketPath,
   }) : _socketPath = socketPath ?? MacLauncherSdk.defaultSocketPath();
 
@@ -193,6 +194,10 @@ class LauncherInferenceService {
   /// 未配置时不声明该能力；若启动器仍查询，SDK 自动应答「不支持更新」。
   /// 回调抛异常由 SDK 兜底为 failure，桥本身也不抛。
   final Future<VersionStatus> Function()? onVersionStatus;
+
+  /// 启动前准备实例所需资源（扫描模型库、刷新引擎）。由应用壳注入；
+  /// 未配置时沿用已有的库与引擎状态。
+  final Future<void> Function()? prepareResources;
 
   final String _socketPath;
   final _logBuffer = <LogEntry>[];
@@ -308,6 +313,9 @@ class LauncherInferenceService {
     try {
       // 配置损坏在此真实失败，不静默按空集合启动。
       await startupSet.load();
+      // 总开关由用户掌控：启动器受理不绕过它。仅在入场已开启时才能真实加载
+      // 启动集合，关闭时由 _loadStartupSet 记录「总开关已关闭」并如实报告未就绪。
+      await prepareResources?.call();
       await _ensureGateway();
       await _ensureMcp();
       await _loadStartupSet();
@@ -320,8 +328,17 @@ class LauncherInferenceService {
     }
   }
 
+  /// 独立启动（非启动器受理）也会拉起公开 API、MCP 与受管引擎；回收必须
+  /// 按这些服务的实际运行态执行，而不是只看启动器受理状态。
+  bool get _hasActiveServices =>
+      gateway.state != PublicGatewayState.stopped ||
+      mcp.state.status != CouncilMcpStatus.stopped ||
+      engines.runtimes.any(
+        (runtime) => runtime.runtimeInstances.any((run) => run.hasLiveProcess),
+      );
+
   Future<void> _recycle() async {
-    if (_state == LauncherServiceState.stopped) {
+    if (_state == LauncherServiceState.stopped && !_hasActiveServices) {
       _log('推理服务回收受理：已停止，幂等完成');
       return;
     }
@@ -441,16 +458,29 @@ class LauncherInferenceService {
     while (gateway.state == PublicGatewayState.starting ||
         gateway.state == PublicGatewayState.stopping) {
       final settled = Completer<void>();
+      var notificationsClosed = false;
       late final StreamSubscription<PublicGatewayState> subscription;
-      subscription = gateway.changes.listen((_) {
-        if (!settled.isCompleted) settled.complete();
-      });
+      subscription = gateway.changes.listen(
+        (_) {
+          if (!settled.isCompleted) settled.complete();
+        },
+        onDone: () {
+          // 网关已关闭通知流：不再有状态变化，别永远等下去。
+          notificationsClosed = true;
+          if (!settled.isCompleted) settled.complete();
+        },
+      );
       final current = gateway.state;
       if (current == PublicGatewayState.starting ||
           current == PublicGatewayState.stopping) {
         await settled.future;
       }
       await subscription.cancel();
+      if (notificationsClosed &&
+          (gateway.state == PublicGatewayState.starting ||
+              gateway.state == PublicGatewayState.stopping)) {
+        throw StateError('公开 API 已关闭，无法等待其状态落定');
+      }
     }
     if (gateway.state == PublicGatewayState.running) return;
     await gateway.start();

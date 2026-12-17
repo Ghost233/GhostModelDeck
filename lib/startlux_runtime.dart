@@ -88,13 +88,26 @@ class StartluxRuntime {
 
   void cancelPreparation() => _active?.cancel();
 
-  Future<void> close() => _closing ??= _close();
+  Future<void> close() {
+    if (_closing != null) return _closing!;
+    late final Future<void> attempt;
+    attempt = _close().catchError((Object error, StackTrace stack) {
+      if (identical(_closing, attempt)) _closing = null;
+      Error.throwWithStackTrace(error, stack);
+    });
+    return _closing = attempt;
+  }
+
   Future<void> _close() async {
     _closed = true;
     cancelPreparation();
     await _preparing?.future;
     final cleanupFailure = _lastCleanupFailure;
-    if (cleanupFailure != null) throw cleanupFailure;
+    if (cleanupFailure != null) {
+      // Reported once; a retry after the failure is addressed may succeed.
+      _lastCleanupFailure = null;
+      throw cleanupFailure;
+    }
   }
 
   Future<StartluxPreparedRuntime> prepare(

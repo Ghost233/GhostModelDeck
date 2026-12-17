@@ -81,9 +81,7 @@ class MainFlutterWindow: NSWindow {
     self.center()
 
     super.awakeFromNib()
-    DispatchQueue.main.async { [weak self] in
-      guard let window = self, let delegate = NSApp.delegate as? AppDelegate else { return }
-      delegate.configureWindow(window)
-    }
+    // 同步配置：异步推迟会让早到的 setEntryManaged 在状态栏项存在之前被处理。
+    (NSApp.delegate as? AppDelegate)?.configureWindow(self)
   }
 }

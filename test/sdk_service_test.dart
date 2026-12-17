@@ -648,6 +648,57 @@ void main() {
     });
   });
 
+  group('LauncherInferenceService 独立运行态与总开关', () {
+    _realNet('总开关关闭时启动器受理准备资源但不绕过总开关，开启后再启动才加载启动集合', () async {
+      var prepared = 0;
+      final fixture = await _SdkFixture.create(
+        useAssetEntry: true,
+        runtimeEnabled: false,
+        prepareResources: () async => prepared++,
+      );
+      addTearDown(fixture.close);
+      await fixture.connect();
+
+      await fixture.peer.call('start');
+
+      expect(prepared, 1);
+      expect(fixture.catalog.runtimeEnabled, isFalse);
+      expect(fixture.liveInstances, isEmpty);
+      expect(fixture.gateway.state, PublicGatewayState.running);
+      expect(fixture.mcp.state.status, CouncilMcpStatus.running);
+
+      await fixture.catalog.setRuntimeEnabled(true);
+      await fixture.peer.call('start');
+
+      expect(prepared, 2);
+      expect(fixture.liveInstances, hasLength(1));
+      final status = await fixture.peer.call('status');
+      final result = (status['result'] as Map).cast<String, Object?>();
+      expect(result['state'], 'running');
+      expect(result['ready'], isTrue);
+    });
+
+    _realNet('应用独立拉起服务后，启动器回收仍真实停止网关、MCP 与引擎，且不改变总开关', () async {
+      final fixture = await _SdkFixture.create(useAssetEntry: true);
+      addTearDown(fixture.close);
+      await fixture.connect();
+      await fixture.gateway.start();
+      await fixture.mcp.start();
+      await fixture.instances.start(fixture.definition.id);
+      expect(fixture.service.state, LauncherServiceState.stopped);
+      expect(fixture.liveInstances, hasLength(1));
+
+      final recycle = await fixture.peer.call('recycle');
+
+      expect(recycle['result'], isA<Map>());
+      expect(fixture.liveInstances, isEmpty);
+      expect(fixture.mcp.state.status, CouncilMcpStatus.stopped);
+      expect(fixture.gateway.state, PublicGatewayState.stopped);
+      expect(fixture.catalog.runtimeEnabled, isTrue);
+      expect(fixture.service.state, LauncherServiceState.stopped);
+    });
+  });
+
   group('LauncherInferenceService 请求互斥与按 id 去重', () {
     _realNet('start 在途时 recycle 收到 busy，不抢占', () async {
       final fixture = await _SdkFixture.create(useAssetEntry: true);
@@ -1708,6 +1759,8 @@ class _SdkFixture {
     bool useAssetEntry = false,
     bool extraMissingEntry = false,
     bool corruptStartupSet = false,
+    bool runtimeEnabled = true,
+    Future<void> Function()? prepareResources,
     Future<bool> Function(bool managed)? onSetEntryManaged,
     Future<sdk.VersionStatus> Function()? onVersionStatus,
   }) async {
@@ -1737,6 +1790,7 @@ class _SdkFixture {
       loadTimeout: const Duration(seconds: 3),
     );
     final catalog = EngineCatalog(
+      runtimeEnabled: runtimeEnabled,
       library: library,
       officialEngine: engine,
       useRegistry: useRegistry,
@@ -1815,6 +1869,7 @@ class _SdkFixture {
         onOpenWindow: openWindowSeam ? openWindowCounter.increment : null,
         onSetEntryManaged: onSetEntryManaged,
         onVersionStatus: onVersionStatus,
+        prepareResources: prepareResources,
         socketPath: socketPath,
       ),
       events: events,
