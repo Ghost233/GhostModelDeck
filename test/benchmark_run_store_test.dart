@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/benchmark_run_store.dart';
 import 'package:ghost_model_deck/decidebench.dart';
+import 'package:ghost_model_deck/jeval.dart';
 import 'package:ghost_model_deck/jev_playground.dart';
 
 import 'fixtures/playground_runtime.dart';
@@ -500,6 +501,134 @@ void main() {
     expect(
       () => BenchmarkRun.fromJson(record),
       throwsA(isA<FormatException>()),
+    );
+  });
+
+  test('list isolates corrupt records, deleteCorrupt deletes only safe files, cleanOrphanPartFiles & recoverLeadingJournal work', () async {
+    final root = await Directory.systemTemp.createTemp('gmd-t12-store-');
+    addTearDown(() => root.delete(recursive: true));
+    final store = BenchmarkRunStore(directory: root);
+    addTearDown(store.close);
+
+    final valid = _interruptedRun('run-valid-t12');
+    await store.save(valid);
+    final corruptJson = File('${root.path}/run-corrupt-t12.json');
+    await corruptJson.writeAsString('{"schema_version": 1, "broken":');
+    final corruptJournal = File('${root.path}/run-corrupt-t12-0.items.jsonl');
+    await corruptJournal.writeAsString('partial-line\n');
+    final orphanPart = File('${root.path}/run-orphan.json.1234.part');
+    await orphanPart.writeAsString('stale');
+    await orphanPart.setLastModified(
+      DateTime.now().subtract(const Duration(minutes: 5)),
+    );
+
+    final listed = await store.list();
+    expect(await orphanPart.exists(), isFalse);
+    expect(listed.map((r) => r.id).toSet(), {
+      'run-valid-t12',
+      'run-corrupt-t12',
+    });
+    final corruptEntry = listed.singleWhere((r) => r.id == 'run-corrupt-t12');
+    expect(corruptEntry.isCorrupt, isTrue);
+    await expectLater(
+      store.delete('run-corrupt-t12'),
+      throwsA(isA<FormatException>()),
+    );
+
+    await store.deleteCorrupt('run-corrupt-t12');
+    expect(await corruptJson.exists(), isFalse);
+    expect(await corruptJournal.exists(), isFalse);
+    expect(await File('${root.path}/run-valid-t12.json').exists(), isTrue);
+
+    // recoverLeadingJournal truncates uncommitted trailing bytes from a journal.
+    final fixture = await PlaygroundRuntime.create();
+    addTearDown(fixture.close);
+    final suite = JevalSuite.load(Directory('benchmarks/sources/jeval'));
+    final s = await suite;
+    final task = s.tasks.first;
+    final reply = JevPlaygroundResult(
+      JevPlaygroundStatus.cancelled,
+      'cancelled',
+      mode: JevPlaygroundMode.http,
+      timeout: const Duration(seconds: 30),
+      elapsed: const Duration(microseconds: 1),
+      request: task.request('native-kev'),
+      requestBody: task.requestDocument('native-kev'),
+    );
+    final acc = s.createAccumulator();
+    final sr = acc.record(task, reply);
+    final sc = acc.snapshot(complete: false);
+    final jRun = BenchmarkRun.fromJson({
+      'schema_version': 3,
+      'id': 'run-recover-t12',
+      'created_at': '2026-10-10T00:00:00.000Z',
+      'finished_at': '2026-10-10T00:00:01.000Z',
+      'status': 'interrupted',
+      'model': 'native-kev',
+      'source': 'native',
+      'channel': 'http',
+      'timeout_us': 30000000,
+      'suite': s.identity,
+      'identity': {'fixture': 'test'},
+      'source_summary': sc.summary,
+      'groups': sc.groups,
+      'summary': {
+        'expected': 11257,
+        'attempted': 1,
+        'missing': 11256,
+        'complete': false,
+        'valid': 0,
+        'failures': 1,
+        'client_timeouts': 0,
+        'server_timeouts': 0,
+        'timeouts': 0,
+        'latency_success_p50_ms': null,
+        'latency_success_p95_ms': null,
+        'error': null,
+      },
+      'items': [
+        {
+          'id': task.id,
+          'metadata': task.metadata,
+          'source_result': sr,
+          'status': 'cancelled',
+          'elapsed_us': 1,
+          'request': task.request('native-kev'),
+          'request_json': task.requestDocument('native-kev'),
+          'original_request_json': task.requestDocument('native-kev'),
+          'request_representation': 'original-json',
+          'dispatched': null,
+          'result': reply.toJson(),
+          'error': reply.message,
+        },
+      ],
+    });
+    await store.save(jRun);
+    final jFile = File('${root.path}/run-recover-t12-0.items.jsonl');
+    await jFile.writeAsString('{"uncommitted":true}\n', mode: FileMode.append);
+    await expectLater(store.load('run-recover-t12'), throwsA(isA<Exception>()));
+    expect(await store.recoverLeadingJournal('run-recover-t12'), isTrue);
+    final recovered = await store.load('run-recover-t12');
+    expect(recovered.items, hasLength(1));
+
+    // BenchmarkHistorySession reads indexed pages cleanly and exports directly to file.
+    final session = store.openHistory('run-recover-t12');
+    await session.ready;
+    expect(session.itemCount('run-recover-t12'), 1);
+    final page = await session.items(
+      evaluationId: 'run-recover-t12',
+      offset: 0,
+      limit: 20,
+    );
+    expect(page, hasLength(1));
+    await session.close();
+
+    final exported = File('${root.path}/exported-t12.json');
+    await store.exportTo('run-recover-t12', exported);
+    expect(await exported.exists(), isTrue);
+    expect(
+      (jsonDecode(await exported.readAsString()) as Map)['id'],
+      'run-recover-t12',
     );
   });
 }

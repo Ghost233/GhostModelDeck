@@ -63,6 +63,13 @@ class _LibraryPageState extends State<LibraryPage> {
   StreamSubscription<LibraryState>? _libraryChanges;
   StreamSubscription<EngineCatalogState>? _engineChanges;
   StreamSubscription<void>? _routeChanges;
+  final _dialogTick = ValueNotifier<int>(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _dialogTick.value++;
+  }
 
   @override
   void initState() {
@@ -240,6 +247,7 @@ class _LibraryPageState extends State<LibraryPage> {
     _libraryChanges?.cancel();
     _engineChanges?.cancel();
     _routeChanges?.cancel();
+    _dialogTick.dispose();
     super.dispose();
   }
 
@@ -354,40 +362,45 @@ class _LibraryPageState extends State<LibraryPage> {
       content: SizedBox(
         width: MediaQuery.sizeOf(context).width,
         height: MediaQuery.sizeOf(context).height * .6,
-        child: StreamBuilder<EngineCatalogState>(
-          stream: widget.engines?.changes,
-          initialData: widget.engines?.state,
-          builder: (context, _) => StreamBuilder<void>(
-            stream: widget.publicRoutes?.changes,
-            builder: (context, _) => ListView(
-              children: [
-                Text('${row.variant.label} · ${_size(row.variant.sizeBytes)}'),
-                const SizedBox(height: 12),
-                for (final file in row.variant.files.take(20))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: SelectableText(
-                      '${file.path} · ${_size(file.sizeBytes)}',
-                    ),
+        child: ValueListenableBuilder<int>(
+          valueListenable: _dialogTick,
+          builder: (context, _, _) => StreamBuilder<EngineCatalogState>(
+            stream: widget.engines?.changes,
+            initialData: widget.engines?.state,
+            builder: (context, _) => StreamBuilder<void>(
+              stream: widget.publicRoutes?.changes,
+              builder: (context, _) => ListView(
+                children: [
+                  Text(
+                    '${row.variant.label} · ${_size(row.variant.sizeBytes)}',
                   ),
-                if (row.variant.files.length > 20)
-                  Text('共 ${row.variant.files.length} 个文件；完整目录可在 Finder 查看。'),
-                if (widget.onCreateInstance == null) ...[
-                  for (final run
-                      in widget.engines
-                              ?.runsFor(row.variant.artifactIds)
-                              .take(20) ??
-                          <EngineRun>[])
-                    _runRow(run, _deleting),
-                  if (widget.publicRoutes != null &&
-                      row.variant.artifacts.length == 1 &&
-                      [
-                        'GGUF',
-                        'Safetensors',
-                      ].contains(row.variant.artifacts.single.format))
-                    _publicApiRow(row.variant.artifacts.single),
+                  const SizedBox(height: 12),
+                  for (final file in row.variant.files.take(20))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: SelectableText(
+                        '${file.path} · ${_size(file.sizeBytes)}',
+                      ),
+                    ),
+                  if (row.variant.files.length > 20)
+                    Text('共 ${row.variant.files.length} 个文件；完整目录可在 Finder 查看。'),
+                  if (widget.onCreateInstance == null) ...[
+                    for (final run
+                        in widget.engines
+                                ?.runsFor(row.variant.artifactIds)
+                                .take(20) ??
+                            <EngineRun>[])
+                      _runRow(run, _deleting),
+                    if (widget.publicRoutes != null &&
+                        row.variant.artifacts.length == 1 &&
+                        [
+                          'GGUF',
+                          'Safetensors',
+                        ].contains(row.variant.artifacts.single.format))
+                      _publicApiRow(row.variant.artifacts.single),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),

@@ -232,6 +232,27 @@ class LlmPlayground {
       if (parsedBody['stream'] == true) {
         final decoder = TextStreamDecoder(requireUsage: false);
         final data = <String>[];
+        Timer? progressTimer;
+        DateTime? lastEmit;
+        var hasPendingProgress = false;
+
+        void emitProgress() {
+          if (settled || onProgress == null) return;
+          hasPendingProgress = false;
+          lastEmit = DateTime.now();
+          onProgress(
+            LlmPlaygroundResult(
+              request: requestBody,
+              rawResponse: raw.toString(),
+              elapsed: watch.elapsed,
+              statusCode: status,
+              requestBody: sentBody,
+              partialText: text.toString(),
+              timeout: timeout,
+            ),
+          );
+        }
+
         void dispatch() {
           if (settled) return;
           if (data.isEmpty) return;
@@ -239,30 +260,40 @@ class LlmPlayground {
           data.clear();
           if (event != null) {
             text.write(event.delta);
-            onProgress?.call(
-              LlmPlaygroundResult(
-                request: requestBody,
-                rawResponse: raw.toString(),
-                elapsed: watch.elapsed,
-                statusCode: status,
-                requestBody: sentBody,
-                partialText: text.toString(),
-                timeout: timeout,
-              ),
-            );
+            if (onProgress == null) return;
+            final now = DateTime.now();
+            if (lastEmit == null ||
+                now.difference(lastEmit!) >= const Duration(milliseconds: 50)) {
+              progressTimer?.cancel();
+              progressTimer = null;
+              emitProgress();
+            } else {
+              hasPendingProgress = true;
+              final remaining =
+                  const Duration(milliseconds: 50) - now.difference(lastEmit!);
+              progressTimer ??= Timer(remaining, () {
+                progressTimer = null;
+                if (hasPendingProgress) emitProgress();
+              });
+            }
           }
         }
 
-        await for (final line in body.transform(const LineSplitter())) {
-          if (line.isEmpty) {
-            dispatch();
-          } else if (line.startsWith('data:')) {
-            var value = line.substring(5);
-            if (value.startsWith(' ')) value = value.substring(1);
-            data.add(value);
+        try {
+          await for (final line in body.transform(const LineSplitter())) {
+            if (line.isEmpty) {
+              dispatch();
+            } else if (line.startsWith('data:')) {
+              var value = line.substring(5);
+              if (value.startsWith(' ')) value = value.substring(1);
+              data.add(value);
+            }
           }
+          dispatch();
+          if (hasPendingProgress) emitProgress();
+        } finally {
+          progressTimer?.cancel();
         }
-        dispatch();
         final complete = decoder.finish();
         if (!settled) result = complete;
       } else {

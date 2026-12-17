@@ -101,6 +101,12 @@ class _InstancesPageState extends State<InstancesPage> {
   @override
   void didUpdateWidget(InstancesPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.startupSet != widget.startupSet) {
+      unawaited(_startupChanges?.cancel());
+      _startupChanges = widget.startupSet?.changes.listen((_) {
+        if (mounted) setState(() {});
+      });
+    }
     if (widget.initialArtifactId != null &&
         oldWidget.initialArtifactId != widget.initialArtifactId) {
       final artifact = widget.initialArtifactId;

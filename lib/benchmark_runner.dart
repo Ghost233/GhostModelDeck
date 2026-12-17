@@ -17,11 +17,13 @@ class BenchmarkRunner {
     required this.store,
     required this.models,
     this.requireRuntimeEnabled,
+    this.payloadRetainLimit = 256,
   });
   final JevPlayground client;
   final BenchmarkRunStore store;
   final JevModels models;
   final void Function()? requireRuntimeEnabled;
+  final int payloadRetainLimit;
   final _changes = StreamController<BenchmarkRun>.broadcast();
   BenchmarkRun? current;
   List<String> _selectedSuiteIds = const [];
@@ -367,6 +369,9 @@ class BenchmarkRunner {
           }
         }
         current = record;
+        for (final evaluation in evaluations) {
+          evaluation.releasePersistedPayloads(retainLimit: payloadRetainLimit);
+        }
         _changes.add(record);
       }
 
@@ -506,6 +511,10 @@ class BenchmarkRunner {
                   (entry) => entry.status == BenchmarkRunStatus.completed,
                 )
                 ? BenchmarkRunStatus.completed
+                : evaluations.any(
+                    (entry) => entry.status == BenchmarkRunStatus.failed,
+                  )
+                ? BenchmarkRunStatus.failed
                 : BenchmarkRunStatus.targetUnavailable);
         await persist();
         return current!;
@@ -537,6 +546,8 @@ class BenchmarkRunner {
         Error.throwWithStackTrace(error, stack);
       }
     } finally {
+      store.releaseJournal(id);
+      store.releaseEncodedSnapshots();
       for (final selection in selections.values) {
         selection.release();
       }
@@ -631,6 +642,7 @@ abstract class _Evaluation {
   String requestDocument(Object task);
   void record(Object task, JevPlaygroundResult reply);
   Future<void> prepareTerminalScore() async {}
+  void releasePersistedPayloads({required int retainLimit}) {}
   BenchmarkRun snapshot();
 }
 
@@ -815,8 +827,27 @@ class _QuestionEvaluation extends _Evaluation {
   final results = <Map<String, Object?>>[];
   final _latencies = <int>[];
   int _valid = 0, _clientTimeouts = 0, _serverTimeouts = 0;
+  int _compactedCount = 0;
   FrozenQuestionScore? _score;
   BenchmarkRunStatus? _scoreStatus;
+
+  @override
+  void releasePersistedPayloads({required int retainLimit}) {
+    if (retainLimit < 0 || results.length <= retainLimit) return;
+    final limit = results.length - retainLimit;
+    for (var i = _compactedCount; i < limit; i++) {
+      final row = results[i];
+      results[i] = Map<String, Object?>.unmodifiable({
+        'id': row['id'],
+        'status': row['status'],
+        'elapsed_us': row['elapsed_us'],
+        'error': row['error'],
+        'dispatched': row['dispatched'],
+      });
+    }
+    _compactedCount = limit;
+  }
+
   @override
   Iterable<Object> get tasks => suite.tasks;
   @override

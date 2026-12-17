@@ -274,6 +274,54 @@ void main() {
       task,
     );
   });
+
+  test('streaming SSE throttles onProgress callbacks while preserving complete text', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      request.response.bufferOutput = false;
+      request.response.headers.contentType = ContentType(
+        'text',
+        'event-stream',
+      );
+      for (var i = 0; i < 30; i++) {
+        request.response.write(
+          'data: ${jsonEncode({
+            'model': 'm',
+            'choices': [
+              {
+                'index': 0,
+                'delta': {'content': 'a'},
+                'finish_reason': null,
+              },
+            ],
+          })}\n\n',
+        );
+      }
+      request.response.write(
+        'data: ${jsonEncode({
+          'model': 'm',
+          'choices': [
+            {'index': 0, 'delta': <String, Object?>{}, 'finish_reason': 'stop'},
+          ],
+        })}\n\n',
+      );
+      request.response.write('data: [DONE]\n\n');
+      await request.response.close();
+    });
+    var updates = 0;
+    final result =
+        await LlmPlayground(
+          baseUrl: () => Uri.parse('http://127.0.0.1:${server.port}'),
+        ).run(
+          jsonEncode(llmDocument('m', stream: true)),
+          onProgress: (_) => updates++,
+        );
+    expect(result.completed, isTrue);
+    expect(result.text, 'a' * 30);
+    expect(updates, greaterThanOrEqualTo(1));
+    expect(updates, lessThan(30));
+  });
 }
 
 Map<String, Object?> llmDocument(String model, {bool stream = false}) => {

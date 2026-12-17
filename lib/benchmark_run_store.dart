@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
@@ -667,7 +669,39 @@ class BenchmarkRun {
   }
 
   const BenchmarkRun._(this._json);
+
+  factory BenchmarkRun.corrupt({
+    required String id,
+    required DateTime modifiedAt,
+    required String message,
+  }) => BenchmarkRun._(
+    Map<String, Object?>.unmodifiable({
+      'schema_version': 0,
+      'id': id,
+      'created_at': modifiedAt.toUtc().toIso8601String(),
+      'status': BenchmarkRunStatus.failed.name,
+      'model': '已损坏记录',
+      'source': 'native',
+      'channel': 'http',
+      'timeout_us': 1000000,
+      'suite': const <String, Object?>{'id': 'corrupt'},
+      'identity': const <String, Object?>{},
+      'items': const <Object?>[],
+      'groups': const <Object?>[],
+      'summary': <String, Object?>{
+        'attempted': 0,
+        'expected': 0,
+        'complete': false,
+        'error': message,
+      },
+      '_corrupt': true,
+      '_corruption_message': message,
+    }),
+  );
+
   final Map<String, Object?> _json;
+  bool get isCorrupt => _json['_corrupt'] == true;
+  String? get corruptionMessage => _json['_corruption_message'] as String?;
   bool get isBatch =>
       _json['schema_version'] == 2 ||
       _json['schema_version'] == 4 ||
@@ -905,10 +939,17 @@ class BenchmarkRunStore {
     return reader;
   }
 
-  Future<void> close() => _historyClosing ??= Future.wait([
-    for (final reader in _historyReaders.toList()) reader.close(),
-    ..._historyOperations,
-  ]).then((_) {}).whenComplete(releaseEncodedSnapshots);
+  void releaseJournal(String id) =>
+      _journals.removeWhere((key, _) => key.startsWith('$id/'));
+
+  Future<void> close() => _historyClosing ??=
+      Future.wait([
+        for (final reader in _historyReaders.toList()) reader.close(),
+        ..._historyOperations,
+      ]).then((_) {}).whenComplete(() {
+        _journals.clear();
+        releaseEncodedSnapshots();
+      });
 
   Future<T> _ownHistoryOperation<T>(Future<T> operation) {
     final settled = operation.then<void>((_) {}, onError: (Object _) {});
@@ -947,7 +988,10 @@ class BenchmarkRunStore {
         FileSystemEntityType.link) {
       throw FileSystemException('评测记录不能是符号链接', target.path);
     }
-    final temporary = await File('${target.path}.part').create(exclusive: true);
+    final nonce =
+        '${DateTime.now().microsecondsSinceEpoch}.${Random.secure().nextInt(1 << 20)}';
+    final temporary = await File('${target.path}.$nonce.part')
+        .create(exclusive: true);
     try {
       await temporary.writeAsString(_encodeDocument(document), flush: true);
       await temporary.rename(target.path);
@@ -1004,20 +1048,60 @@ class BenchmarkRunStore {
     return List<String>.unmodifiable(paths);
   }
 
+  Future<int> cleanOrphanPartFiles({
+    Duration minAge = const Duration(minutes: 1),
+  }) async {
+    if (!await directory.exists()) return 0;
+    var removed = 0;
+    final now = DateTime.now();
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is! File) continue;
+      final name = entry.uri.pathSegments.last;
+      if (!name.endsWith('.part') || !name.contains('.json.')) continue;
+      try {
+        if (await FileSystemEntity.type(entry.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
+        final stat = await entry.stat();
+        if (now.difference(stat.modified) >= minAge) {
+          await entry.delete();
+          removed++;
+        }
+      } on FileSystemException {
+        // Ignore racing or locked files during orphan cleanup.
+      }
+    }
+    return removed;
+  }
+
   Future<List<BenchmarkRun>> _listSummaries() async {
     if (!await directory.exists()) return const [];
+    await cleanOrphanPartFiles();
     final records = <BenchmarkRun>[];
     await for (final entry in directory.list(followLinks: false)) {
       if (entry is File && entry.path.endsWith('.json')) {
         final filename = entry.uri.pathSegments.last;
-        records.add(
-          _historyLightRecord(
-            await _load(
-              filename.substring(0, filename.length - 5),
-              details: false,
+        final id = filename.substring(0, filename.length - 5);
+        if (!BenchmarkRun._validId(id)) continue;
+        try {
+          records.add(_historyLightRecord(await _load(id, details: false)));
+        } catch (error) {
+          DateTime modified;
+          try {
+            modified = (await entry.stat()).modified.toUtc();
+          } on FileSystemException {
+            modified = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+          }
+          final safe = _historySafeFailure(error, {'file': entry.path});
+          records.add(
+            BenchmarkRun.corrupt(
+              id: id,
+              modifiedAt: modified,
+              message: safe.toString(),
             ),
-          ),
-        );
+          );
+        }
       }
     }
     records.sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -1031,21 +1115,111 @@ class BenchmarkRunStore {
   }
 
   Future<void> _exportVerifiedHistory(String id, File destination) async {
-    final bytes = await _historyExportBytes((directory.absolute.path, id));
-    await destination.create(exclusive: true);
-    try {
-      await destination.writeAsBytes(bytes, flush: true);
-    } catch (error) {
-      try {
-        await destination.delete();
-      } catch (cleanupError) {
-        throw FileSystemException(
-          '导出失败：$error；清理失败：$cleanupError',
-          destination.path,
-        );
-      }
-      rethrow;
+    await _historyExportToFile((directory.absolute.path, id, destination.path));
+  }
+
+  Future<void> deleteCorrupt(String id) async {
+    _requireHistoryOpen();
+    _file(id);
+    await _ownHistoryOperation(_deleteCorruptFiles(id));
+  }
+
+  Future<void> _deleteCorruptFiles(String id) async {
+    final target = _file(id);
+    if (await FileSystemEntity.type(target.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw FileSystemException('只能删除本批普通记录文件', target.path);
     }
+    await target.delete();
+    final journalPattern = RegExp(
+      '^${RegExp.escape(id)}-\\d+\\.items\\.jsonl\$',
+    );
+    if (await directory.exists()) {
+      await for (final entry in directory.list(followLinks: false)) {
+        if (entry is! File) continue;
+        final name = entry.uri.pathSegments.last;
+        if (!journalPattern.hasMatch(name)) continue;
+        if (await FileSystemEntity.type(entry.path, followLinks: false) ==
+            FileSystemEntityType.file) {
+          await entry.delete();
+        }
+      }
+    }
+    releaseJournal(id);
+  }
+
+  Future<bool> recoverLeadingJournal(String id) async {
+    _requireHistoryOpen();
+    final document = await _readDocument(id);
+    if (!const {3, 4, 5, 6, 7}.contains(document['schema_version'])) {
+      return false;
+    }
+    final entries = _questionEntries(document);
+    var recovered = false;
+    for (var index = 0; index < entries.length; index++) {
+      final entry = entries[index];
+      if (entry['schema_version'] == 1) continue;
+      final descriptor = entry['journal'];
+      final file = _journalFile(id, index);
+      if (descriptor is! Map ||
+          descriptor['file'] != file.uri.pathSegments.last ||
+          descriptor['bytes'] is! int ||
+          descriptor['count'] is! int ||
+          descriptor['sha256'] is! String) {
+        continue;
+      }
+      if (await FileSystemEntity.type(file.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        continue;
+      }
+      final declaredBytes = descriptor['bytes'] as int;
+      final declaredCount = descriptor['count'] as int;
+      final declaredSha = descriptor['sha256'] as String;
+      final actualBytes = await file.length();
+      if (declaredBytes < 0 || actualBytes <= declaredBytes) continue;
+
+      final raf = await file.open(mode: FileMode.read);
+      var count = 0;
+      var head = _QuestionJournal.emptyHead;
+      try {
+        final prefix = await raf.read(declaredBytes);
+        if (prefix.length != declaredBytes) {
+          throw const FormatException('原题日志前缀读取不完整');
+        }
+        for (final line in const LineSplitter().convert(utf8.decode(prefix))) {
+          if (line.isEmpty) continue;
+          final envelope = jsonDecode(line);
+          if (envelope is! Map ||
+              envelope['previous'] != head ||
+              envelope['item'] is! Map) {
+            throw const FormatException('原题日志已提交前缀损坏');
+          }
+          final row = Map<String, Object?>.from(envelope['item'] as Map);
+          final digest = sha256.convert([
+            ...utf8.encode(head),
+            ...utf8.encode(jsonEncode(row)),
+          ]).toString();
+          if (envelope['sha256'] != digest) {
+            throw const FormatException('原题日志已提交前缀摘要不符');
+          }
+          head = digest;
+          count++;
+        }
+      } finally {
+        await raf.close();
+      }
+      if (count != declaredCount || head != declaredSha) {
+        throw const FormatException('原题日志已提交前缀与头文档不一致');
+      }
+      final writeHandle = await file.open(mode: FileMode.append);
+      try {
+        await writeHandle.truncate(declaredBytes);
+      } finally {
+        await writeHandle.close();
+      }
+      recovered = true;
+    }
+    return recovered;
   }
 
   Future<void> delete(String id) async {
@@ -1225,6 +1399,7 @@ class BenchmarkRunStore {
     String id, {
     required bool details,
     void Function(Map<String, Object?>)? onProgress,
+    Map<String, _JournalLineIndex>? lineIndexes,
   }) async {
     final document = await _readDocument(id);
     if (!const {3, 4, 5, 6, 7}.contains(document['schema_version'])) {
@@ -1293,9 +1468,17 @@ class BenchmarkRunStore {
         );
         continue;
       }
-      final rows = <Map<String, Object?>>[];
+      final rows = lineIndexes == null ? <Map<String, Object?>>[] : null;
+      final indexedLines = lineIndexes == null
+          ? null
+          : <({int offset, int length})>[];
+      final gameIds = lineIndexes == null ? null : <String, int>{};
       var head = _QuestionJournal.emptyHead;
       final ids = <String>{};
+      var lineCount = 0;
+      var validCount = 0;
+      var clientTimeouts = 0;
+      var serverTimeouts = 0;
       onProgress?.call({
         'phase': 'validating',
         'validated_items': validated,
@@ -1303,11 +1486,9 @@ class BenchmarkRunStore {
         'file': file.absolute.path,
         'line': 1,
       });
-      await for (final line
-          in file
-              .openRead()
-              .transform(utf8.decoder)
-              .transform(const LineSplitter())) {
+
+      void processLine(List<int> lineBytes, int offset, int length) {
+        final line = utf8.decode(lineBytes);
         final envelope = jsonDecode(line);
         if (envelope is! Map ||
             envelope['previous'] != head ||
@@ -1336,20 +1517,85 @@ class BenchmarkRunStore {
             model: entry['model'] as String,
             channel: entry['channel'] as String,
           );
+          if (row['status'] == JevPlaygroundStatus.success.name) {
+            validCount++;
+          } else if (row['status'] == JevPlaygroundStatus.timedOut.name) {
+            clientTimeouts++;
+          } else if (row['status'] == JevPlaygroundStatus.businessError.name) {
+            final output = (row['result'] as Map)['output'];
+            if (output is Map &&
+                output['error'] is Map &&
+                (output['error'] as Map)['code'] == 'timed_out') {
+              serverTimeouts++;
+            }
+          }
         }
-        rows.add(row);
+        if (rows != null) {
+          rows.add(row);
+        } else {
+          if (entry['schema_version'] == 5) {
+            gameIds![row['id'] as String] = indexedLines!.length;
+          }
+          indexedLines!.add((offset: offset, length: length));
+        }
+        lineCount++;
         validated++;
         onProgress?.call({
           'phase': 'validating',
           'validated_items': validated,
           'total_items': total,
           'file': file.absolute.path,
-          'line': rows.length + 1,
+          'line': lineCount + 1,
         });
         head = digest;
       }
-      if (rows.length != descriptor['count'] || head != descriptor['sha256']) {
+
+      var lineOffset = 0;
+      var cursor = 0;
+      final lineBuffer = BytesBuilder(copy: false);
+      await for (final chunk in file.openRead()) {
+        for (final byte in chunk) {
+          if (byte == 0x0a) {
+            var bytes = lineBuffer.takeBytes();
+            var length = bytes.length;
+            if (length > 0 && bytes[length - 1] == 0x0d) {
+              length--;
+              bytes = Uint8List.sublistView(bytes, 0, length);
+            }
+            if (length > 0) {
+              processLine(bytes, lineOffset, length);
+            }
+            cursor++;
+            lineOffset = cursor;
+          } else {
+            lineBuffer.addByte(byte);
+            cursor++;
+          }
+        }
+      }
+      if (lineBuffer.isNotEmpty) {
+        var bytes = lineBuffer.takeBytes();
+        var length = bytes.length;
+        if (length > 0 && bytes[length - 1] == 0x0d) {
+          length--;
+          bytes = Uint8List.sublistView(bytes, 0, length);
+        }
+        if (length > 0) {
+          processLine(bytes, lineOffset, length);
+        }
+      }
+      if (lineCount != descriptor['count'] || head != descriptor['sha256']) {
         throw const FormatException('原题日志未完整封存或含额外请求');
+      }
+      if (entry['schema_version'] != 5) {
+        final entrySummary = entry['summary'] as Map;
+        if (entrySummary['valid'] != validCount ||
+            entrySummary['failures'] != lineCount - validCount ||
+            entrySummary['client_timeouts'] != clientTimeouts ||
+            entrySummary['server_timeouts'] != serverTimeouts ||
+            entrySummary['timeouts'] != clientTimeouts + serverTimeouts) {
+          throw const FormatException('原题客户端覆盖与逐请求实际结果不一致');
+        }
       }
       onProgress?.call({
         'phase': 'final_validation',
@@ -1357,7 +1603,20 @@ class BenchmarkRunStore {
         'total_items': total,
         'file': file.absolute.path,
       });
-      evaluations.add(BenchmarkRun.fromJson({...header, 'items': rows}));
+      if (lineIndexes != null) {
+        lineIndexes[entry['id'] as String] = _JournalLineIndex(
+          file.path,
+          indexedLines!,
+          gameIds!,
+        );
+        evaluations.add(
+          entry['schema_version'] == 5
+              ? BenchmarkRun.gameSnapshot(header: header, items: const [])
+              : BenchmarkRun.questionSnapshot(header: header, items: const []),
+        );
+      } else {
+        evaluations.add(BenchmarkRun.fromJson({...header, 'items': rows!}));
+      }
     }
     if (document['schema_version'] == 3 || document['schema_version'] == 5) {
       return evaluations.single;
@@ -1442,4 +1701,11 @@ class _RowPrefix extends ListBase<Map<String, Object?>> {
   @override
   void operator []=(int index, Map<String, Object?> value) =>
       throw UnsupportedError('immutable benchmark rows');
+}
+
+class _JournalLineIndex {
+  _JournalLineIndex(this.path, this.lines, this.gameIds);
+  final String path;
+  final List<({int offset, int length})> lines;
+  final Map<String, int> gameIds;
 }

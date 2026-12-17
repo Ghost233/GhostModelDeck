@@ -21,8 +21,8 @@ class ModelRoutersPage extends StatefulWidget {
 }
 
 class _ModelRoutersPageState extends State<ModelRoutersPage> {
-  late final StreamSubscription<void> _routes;
-  late final StreamSubscription<void> _instances;
+  StreamSubscription<void>? _routes;
+  StreamSubscription<void>? _instances;
   bool _busy = true;
   Object? _error;
 
@@ -31,7 +31,20 @@ class _ModelRoutersPageState extends State<ModelRoutersPage> {
     super.initState();
     _routes = widget.routers.changes.listen((_) => _refresh());
     _instances = widget.routers.instances.changes.listen((_) => _refresh());
-    unawaited(_run(widget.routers.load));
+    unawaited(_run(widget.routers.load, notifyStart: false));
+  }
+
+  @override
+  void didUpdateWidget(ModelRoutersPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.routers != widget.routers) {
+      unawaited(_routes?.cancel());
+      _routes = widget.routers.changes.listen((_) => _refresh());
+    }
+    if (oldWidget.routers.instances != widget.routers.instances) {
+      unawaited(_instances?.cancel());
+      _instances = widget.routers.instances.changes.listen((_) => _refresh());
+    }
   }
 
   void _refresh() {
@@ -40,16 +53,24 @@ class _ModelRoutersPageState extends State<ModelRoutersPage> {
 
   @override
   void dispose() {
-    unawaited(_routes.cancel());
-    unawaited(_instances.cancel());
+    unawaited(_routes?.cancel());
+    unawaited(_instances?.cancel());
     super.dispose();
   }
 
-  Future<void> _run(Future<void> Function() action) async {
-    setState(() {
+  Future<void> _run(
+    Future<void> Function() action, {
+    bool notifyStart = true,
+  }) async {
+    if (notifyStart && mounted) {
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+    } else {
       _busy = true;
       _error = null;
-    });
+    }
     try {
       await action();
     } catch (error) {

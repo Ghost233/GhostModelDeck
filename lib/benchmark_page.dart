@@ -11,6 +11,7 @@ import 'benchmark_runner.dart';
 import 'benchmark_run_store.dart';
 import 'jev_playground.dart';
 import 'jevman_viewer.dart';
+import 'timeout_parser.dart';
 
 /// The application owns resources and batches; this page only observes them.
 class BenchmarkPage extends StatefulWidget {
@@ -153,14 +154,7 @@ class _BenchmarkPageState extends State<BenchmarkPage> {
       widget.gameWork?.status == BenchmarkGamePreparationStatus.preparing;
   BenchmarkResourceProgress? get _progress => widget.resources.progress;
   bool get _busy => _starting || _preparing || widget.runner.running;
-  Duration? get _deadline {
-    final seconds = double.tryParse(_timeout.text);
-    final micros = seconds == null
-        ? null
-        : seconds * Duration.microsecondsPerSecond;
-    if (micros == null || !micros.isFinite || micros < 1) return null;
-    return Duration(microseconds: micros.round());
-  }
+  Duration? get _deadline => parseClientTimeoutSeconds(_timeout.text);
 
   @override
   void initState() {
@@ -369,10 +363,13 @@ class _BenchmarkPageState extends State<BenchmarkPage> {
   Future<void> _loadHistory() async {
     try {
       final history = await widget.runner.store.list();
+      final corrupt = history.where((r) => r.isCorrupt).toList();
       if (mounted) {
         setState(() {
           _history = history;
-          _historyListError = null;
+          _historyListError = corrupt.isEmpty
+              ? null
+              : '历史读取失败：发现 ${corrupt.length} 条损坏记录（${corrupt.first.corruptionMessage}）';
           final lastPage = history.isEmpty
               ? 0
               : (history.length - 1) ~/ _pageSize;
@@ -386,8 +383,44 @@ class _BenchmarkPageState extends State<BenchmarkPage> {
     }
   }
 
+  Future<void> _deleteCorrupt(String id) async {
+    if (_fileBusy) return;
+    setState(() {
+      _fileBusy = true;
+      _fileStatus = null;
+    });
+    try {
+      if (_historyOwnerId == id) {
+        await _closeHistory();
+      }
+      await widget.runner.store.deleteCorrupt(id);
+      if (mounted) {
+        setState(() {
+          _fileStatus = '已删除损坏记录：$id';
+        });
+      }
+      await _loadHistory();
+    } catch (error) {
+      if (mounted) setState(() => _fileStatus = '删除失败：$error');
+    } finally {
+      if (mounted) setState(() => _fileBusy = false);
+    }
+  }
+
   Future<void> _view(BenchmarkRun selected) async {
     final selection = ++_historySelection;
+    if (selected.isCorrupt) {
+      await _closeHistory();
+      if (mounted && selection == _historySelection) {
+        setState(() {
+          _viewingHistory = false;
+          _record = null;
+          _historyDetailsLoading = false;
+          _historyError = selected.corruptionMessage;
+        });
+      }
+      return;
+    }
     try {
       final closing = _closeHistory();
       if (mounted && selection == _historySelection) {
@@ -1702,6 +1735,22 @@ class _BenchmarkPageState extends State<BenchmarkPage> {
                 ),
                 itemBuilder: (context, index) {
                   final saved = _history[_historyPage * _pageSize + index];
+                  if (saved.isCorrupt) {
+                    return ListTile(
+                      key: Key('benchmark-history-${saved.id}'),
+                      title: Text('${saved.id} · 已损坏'),
+                      subtitle: const Text('记录已损坏，点击查看详情或删除'),
+                      trailing: IconButton(
+                        key: Key('benchmark-delete-corrupt-${saved.id}'),
+                        tooltip: '删除损坏记录',
+                        onPressed: _fileBusy
+                            ? null
+                            : () => _deleteCorrupt(saved.id),
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                      onTap: () => _view(saved),
+                    );
+                  }
                   return ListTile(
                     key: Key('benchmark-history-${saved.id}'),
                     title: Text('${saved.model} · ${_status(saved.status)}'),

@@ -40,7 +40,7 @@ class _EnginePageState extends State<EnginePage> {
   }
 
   Future<void> _run(Future<void> Function() operation) async {
-    if (_working) return;
+    if (_working || !mounted) return;
     setState(() {
       _working = true;
       _error = null;
@@ -56,11 +56,10 @@ class _EnginePageState extends State<EnginePage> {
 
   Future<void> _link() async {
     final path = await widget.pickEngineDirectory();
-    if (path != null) {
-      await _run(() async {
-        await widget.catalog.link(path);
-      });
-    }
+    if (!mounted || path == null) return;
+    await _run(() async {
+      await widget.catalog.link(path);
+    });
   }
 
   Future<void> _buildSource({EngineSourceBuildRequest? preset}) async {

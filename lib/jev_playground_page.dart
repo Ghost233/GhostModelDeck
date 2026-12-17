@@ -9,6 +9,7 @@ import 'council_mcp.dart';
 import 'jev_debug.dart';
 import 'jev_playground.dart';
 import 'public_gateway.dart';
+import 'timeout_parser.dart';
 
 class JevPlaygroundPage extends StatefulWidget {
   const JevPlaygroundPage({
@@ -109,15 +110,7 @@ class _JevPlaygroundPageState extends State<JevPlaygroundPage> {
     _changed();
   }
 
-  Duration? get _clientDeadline {
-    final seconds = double.tryParse(_timeout.text);
-    if (seconds == null || !seconds.isFinite || seconds <= 0) return null;
-    final micros = seconds * Duration.microsecondsPerSecond;
-    if (!micros.isFinite || micros < 1 || micros >= 9223372036854775807) {
-      return null;
-    }
-    return Duration(microseconds: micros.round());
-  }
+  Duration? get _clientDeadline => parseClientTimeoutSeconds(_timeout.text);
 
   void _changed() {
     if (mounted) setState(() {});

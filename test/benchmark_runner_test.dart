@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ghost_model_deck/benchmark_game_work.dart';
 import 'package:ghost_model_deck/benchmark_runner.dart';
 import 'package:ghost_model_deck/benchmark_run_store.dart';
 import 'package:ghost_model_deck/decidebench.dart';
+import 'package:ghost_model_deck/jeval.dart';
 import 'package:ghost_model_deck/jev_playground.dart';
 import 'package:ghost_model_deck/decision_protocol.dart';
 import 'package:ghost_model_deck/council.dart';
@@ -1663,6 +1665,105 @@ void main() {
     // Quit is not poisoned by the earlier ordinary failure.
     await runner.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test(
+    'payloadRetainLimit compacts persisted question items in runner memory',
+    () async {
+      final fixture = await PlaygroundRuntime.create();
+      addTearDown(fixture.close);
+      final store = BenchmarkRunStore(
+        directory: Directory('${fixture.runtime.root.path}/compact-history'),
+      );
+      addTearDown(store.close);
+      final runner = BenchmarkRunner(
+        client: fixture.playground,
+        store: store,
+        models: fixture.council.models,
+        payloadRetainLimit: 0,
+      );
+      addTearDown(runner.close);
+      final suite = await DecideBenchSuite.load(
+        Directory('benchmarks/sources/decidebench'),
+      );
+      final qSuite = await JevalSuite.load(
+        Directory('benchmarks/sources/jeval'),
+      );
+      expect(suite.items, isNotEmpty);
+      var seen = 0;
+      final sub = runner.changes.listen((r) {
+        seen = r.summary['attempted'] as int? ?? 0;
+        if (seen >= 2) runner.cancel();
+      });
+      addTearDown(sub.cancel);
+      final result = await runner.runQuestions(
+        suite: qSuite,
+        model: 'native-kev',
+      );
+      expect(result.status, BenchmarkRunStatus.cancelled);
+      expect(result.items.length, greaterThanOrEqualTo(2));
+      // Compacted items omit large request/response fields in memory while disk remains full.
+      expect(result.items.first.containsKey('request_json'), isFalse);
+      final disk = await store.load(result.id);
+      expect(disk.items.first.containsKey('request_json'), isTrue);
+    },
+  );
+
+  test('game evaluation failure reports BenchmarkRunStatus.failed instead of targetUnavailable', () async {
+    final fixture = await PlaygroundRuntime.create();
+    addTearDown(fixture.close);
+    final store = BenchmarkRunStore(
+      directory: Directory('${fixture.runtime.root.path}/game-fail-history'),
+    );
+    addTearDown(store.close);
+    final runner = BenchmarkRunner(
+      client: fixture.playground,
+      store: store,
+      models: fixture.council.models,
+    );
+    addTearDown(runner.close);
+    final work = _FailingGameWork(
+      Directory('${fixture.runtime.root.path}/game-cache'),
+    );
+    addTearDown(work.close);
+    final result = await runner.runJevman(work: work, model: 'native-kev');
+    expect(result.status, BenchmarkRunStatus.failed);
+    expect((await store.load(result.id)).status, BenchmarkRunStatus.failed);
+  });
+}
+
+class _FailingGameWork extends BenchmarkGameWork {
+  _FailingGameWork(super.cacheRoot);
+
+  @override
+  Map<String, Object?> get identity => const {
+    'id': 'jevman',
+    'name': 'Jevman',
+    'pin': BenchmarkGameWork.pin,
+    'games': 100,
+    'bundleSha256':
+        '0000000000000000000000000000000000000000000000000000000000000000',
+    'manifestSha256':
+        '0000000000000000000000000000000000000000000000000000000000000000',
+  };
+
+  @override
+  Future<Map<String, Object?>> play({
+    required JevPlayground client,
+    required String model,
+    required JevPlaygroundMode channel,
+    required DecisionCancellation cancellation,
+    required bool Function() isCurrent,
+    FutureOr<void> Function(Map<String, Object?> game)? onGameCommitted,
+  }) async => {
+    'status': 'failed',
+    'expectedGames': 100,
+    'games': const <Object?>[],
+    'model': model,
+    'channel': channel.name,
+    'calls': const <Object?>[],
+    'complete': false,
+    'error': 'simulated game failure',
+  };
 }
 
 class _SwitchablePlayground extends JevPlayground {

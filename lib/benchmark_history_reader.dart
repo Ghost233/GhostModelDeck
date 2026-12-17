@@ -38,7 +38,7 @@ Future<BenchmarkRun> _historyCompleteLoad((String, String) input) =>
       }
     });
 
-Future<List<int>> _historyExportBytes((String, String) input) =>
+Future<void> _historyExportToFile((String, String, String) input) =>
     Isolate.run(() async {
       Map<String, Object?> progress = {'file': '${input.$1}/${input.$2}.json'};
       try {
@@ -48,13 +48,50 @@ Future<List<int>> _historyExportBytes((String, String) input) =>
               details: true,
               onProgress: (value) => progress = value,
             );
-        return utf8.encode(
-          const JsonEncoder.withIndent('  ').convert(record.toJson()),
-        );
+        final destination = File(input.$3);
+        await destination.create(exclusive: true);
+        final sink = destination.openWrite();
+        try {
+          final byteSink = _DelegatingByteSink(sink);
+          final utf8Sink = utf8.encoder.startChunkedConversion(byteSink);
+          final jsonSink = const JsonEncoder.withIndent('  ')
+              .startChunkedConversion(utf8Sink);
+          jsonSink.add(record.toJson());
+          jsonSink.close();
+          await sink.flush();
+          await sink.close();
+        } catch (error) {
+          try {
+            await sink.close();
+          } catch (_) {}
+          try {
+            await destination.delete();
+          } catch (cleanupError) {
+            throw FileSystemException(
+              '导出失败：$error；清理失败：$cleanupError',
+              destination.path,
+            );
+          }
+          rethrow;
+        }
       } catch (error) {
+        if (error is FileSystemException && error.message.startsWith('导出失败：')) {
+          rethrow;
+        }
         throw _historySafeFailure(error, progress);
       }
     });
+
+class _DelegatingByteSink implements Sink<List<int>> {
+  _DelegatingByteSink(this._sink);
+  final IOSink _sink;
+
+  @override
+  void add(List<int> data) => _sink.add(data);
+
+  @override
+  void close() {}
+}
 
 Future<List<String>> _historyDeletionFiles((String, String) input) =>
     Isolate.run(() async {
@@ -311,27 +348,71 @@ Future<void> _historyReaderWorker(Map<String, Object?> arguments) async {
   );
   final id = arguments['id'] as String;
   Map<String, Object?> progress = const {'phase': 'opening'};
+  final lineIndexes = <String, _JournalLineIndex>{};
+  final progressWatch = Stopwatch()..start();
+  var lastProgressMs = -100;
+  Object? lastProgressPhase;
   try {
     // Use the complete existing external-data boundary. Hash raw rows before
     // validating and globally sealing; no per-row credential domain is lost.
     final record = await store._load(
       id,
       details: true,
+      lineIndexes: lineIndexes,
       onProgress: (value) {
         progress = value;
-        reply.send({'type': 'progress', 'value': value});
+        final elapsedMs = progressWatch.elapsedMilliseconds;
+        final phase = value['phase'];
+        final validated = value['validated_items'];
+        final total = value['total_items'];
+        if (phase != lastProgressPhase ||
+            validated == 0 ||
+            (total != null && validated == total) ||
+            elapsedMs - lastProgressMs >= 100) {
+          lastProgressPhase = phase;
+          lastProgressMs = elapsedMs;
+          reply.send({'type': 'progress', 'value': value});
+        }
       },
     );
     final evaluations = {
       for (final evaluation in record.evaluations) evaluation.id: evaluation,
     };
+    Map<String, Object?> readIndexedRow(
+      _JournalLineIndex index,
+      int lineIndex, {
+      required bool game,
+    }) {
+      final slice = index.lines[lineIndex];
+      final raf = File(index.path).openSync(mode: FileMode.read);
+      try {
+        raf.setPositionSync(slice.offset);
+        final bytes = raf.readSync(slice.length);
+        final envelope = jsonDecode(utf8.decode(bytes)) as Map;
+        final rawItem = Map<String, Object?>.from(envelope['item'] as Map);
+        final sealed = sealDebugJson(
+          {
+            'items': [rawItem],
+          },
+          projection: game
+              ? JevDebugProjection.benchmarkGameRun
+              : JevDebugProjection.benchmarkQuestionRun,
+        );
+        return (sealed['items'] as List).single as Map<String, Object?>;
+      } finally {
+        raf.closeSync();
+      }
+    }
+
     reply.send({
       'type': 'ready',
       'record': _historyLightRecord(record),
       'counts': {
         for (final evaluation in evaluations.values)
           evaluation.id: {
-            'items': evaluation.items.length,
+            'items':
+                lineIndexes[evaluation.id]?.lines.length ??
+                evaluation.items.length,
             'groups': evaluation.groups.length,
             'warmup': evaluation.isGameRun
                 ? (evaluation.toJson()['warmup_calls'] as List).length
@@ -355,24 +436,22 @@ Future<void> _historyReaderWorker(Map<String, Object?> arguments) async {
           throw StateError('历史对象不存在');
         }
         final operation = incoming['operation'];
+        final indexed = lineIndexes[evaluation.id];
         Object? value;
         if (operation == 'game') {
           if (!evaluation.isGameRun) {
             throw StateError('该对象不是游戏记录');
           }
-          value = evaluation.items.firstWhere(
-            (game) => game['id'] == incoming['gameId'],
-          );
+          if (indexed != null) {
+            final lineIdx = indexed.gameIds[incoming['gameId']];
+            if (lineIdx == null) throw StateError('历史游戏不存在');
+            value = readIndexedRow(indexed, lineIdx, game: true);
+          } else {
+            value = evaluation.items.firstWhere(
+              (game) => game['id'] == incoming['gameId'],
+            );
+          }
         } else {
-          final rows = switch (operation) {
-            'items' => evaluation.items,
-            'groups' => evaluation.groups,
-            'warmup' =>
-              evaluation.isGameRun
-                  ? evaluation.toJson()['warmup_calls'] as List
-                  : const [],
-            _ => throw StateError('历史摘要请求无效'),
-          };
           final offset = incoming['offset'];
           final limit = incoming['limit'];
           if (offset is! int ||
@@ -382,14 +461,35 @@ Future<void> _historyReaderWorker(Map<String, Object?> arguments) async {
               limit > 20) {
             throw RangeError('历史摘要页无效');
           }
-          value = [
-            for (final row in rows.skip(offset).take(limit))
-              _historyRowSummary(
-                Map<String, Object?>.from(row as Map),
-                operation as String,
-                game: evaluation.isGameRun,
-              ),
-          ];
+          if (operation == 'items' && indexed != null) {
+            final end = (offset + limit).clamp(0, indexed.lines.length);
+            value = [
+              for (var i = offset; i < end; i++)
+                _historyRowSummary(
+                  readIndexedRow(indexed, i, game: evaluation.isGameRun),
+                  'items',
+                  game: evaluation.isGameRun,
+                ),
+            ];
+          } else {
+            final rows = switch (operation) {
+              'items' => evaluation.items,
+              'groups' => evaluation.groups,
+              'warmup' =>
+                evaluation.isGameRun
+                    ? evaluation.toJson()['warmup_calls'] as List
+                    : const [],
+              _ => throw StateError('历史摘要请求无效'),
+            };
+            value = [
+              for (final row in rows.skip(offset).take(limit))
+                _historyRowSummary(
+                  Map<String, Object?>.from(row as Map),
+                  operation as String,
+                  game: evaluation.isGameRun,
+                ),
+            ];
+          }
         }
         reply.send({
           'type': 'response',
@@ -478,6 +578,7 @@ String? _historyErrorSummary(Object? error) {
 }
 
 BenchmarkRun _historyLightRecord(BenchmarkRun record) {
+  if (record.isCorrupt) return record;
   final value = record.toJson();
   final allowed = <String, Object?>{
     ..._historyPick(value, const [

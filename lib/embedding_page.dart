@@ -9,6 +9,7 @@ import 'embedding_playground.dart';
 import 'engine_runtime.dart';
 import 'jev_debug.dart';
 import 'public_gateway.dart';
+import 'timeout_parser.dart';
 
 class EmbeddingPage extends StatefulWidget {
   const EmbeddingPage({super.key, required this.gateway, this.active = true});
@@ -88,15 +89,7 @@ class _EmbeddingPageState extends State<EmbeddingPage> {
     }
   }
 
-  Duration? get _deadline {
-    final seconds = double.tryParse(_timeout);
-    final micros = seconds == null
-        ? null
-        : seconds * Duration.microsecondsPerSecond;
-    return micros == null || !micros.isFinite || micros < 1
-        ? null
-        : Duration(microseconds: micros.round());
-  }
+  Duration? get _deadline => parseClientTimeoutSeconds(_timeout);
 
   Future<void> _discover() async {
     final previous = _discoveryWork;

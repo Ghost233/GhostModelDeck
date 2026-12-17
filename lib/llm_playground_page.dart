@@ -12,6 +12,7 @@ import 'public_gateway.dart';
 import 'generation_configuration.dart';
 import 'generation_seed.dart';
 import 'parameter_editor.dart';
+import 'timeout_parser.dart';
 
 class LlmPlaygroundPage extends StatefulWidget {
   const LlmPlaygroundPage({
@@ -48,6 +49,11 @@ class _LlmPlaygroundPageState extends State<LlmPlaygroundPage> {
   bool _discovering = false;
   bool _discovered = false;
   int _discoveryGeneration = 0;
+  LlmPlaygroundResult? _cachedResult;
+  Map<String, Object?>? _cachedEvidence;
+  String? _cachedInputSource;
+  Object? _cachedInputSealed;
+  final _formattedCache = <String, (Object?, bool, String)>{};
   int _formRevision = 0;
   String? _discoveryError;
   String _timeout = '120';
@@ -170,15 +176,7 @@ class _LlmPlaygroundPageState extends State<LlmPlaygroundPage> {
     }
   }
 
-  Duration? get _deadline {
-    final seconds = double.tryParse(_timeout);
-    final micros = seconds == null
-        ? null
-        : seconds * Duration.microsecondsPerSecond;
-    return micros == null || !micros.isFinite || micros < 1
-        ? null
-        : Duration(microseconds: micros.round());
-  }
+  Duration? get _deadline => parseClientTimeoutSeconds(_timeout);
 
   Future<void> _run() async {
     final deadline = _deadline;
@@ -388,9 +386,16 @@ class _LlmPlaygroundPageState extends State<LlmPlaygroundPage> {
     Object? value, {
     bool sealed = false,
   }) {
-    final text = sealed
-        ? (value is String ? value : _encoder.convert(value))
-        : _safeText(value);
+    final cached = _formattedCache[key];
+    final String text;
+    if (cached != null && identical(cached.$1, value) && cached.$2 == sealed) {
+      text = cached.$3;
+    } else {
+      text = sealed
+          ? (value is String ? value : _encoder.convert(value))
+          : _safeText(value);
+      _formattedCache[key] = (value, sealed, text);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -424,10 +429,18 @@ class _LlmPlaygroundPageState extends State<LlmPlaygroundPage> {
     final model = document?['model'];
     final selected = _models.contains(model) ? model as String : null;
     final result = _result;
-    final evidence = result?.toJson();
-    final input = sealDebugJson({
-      'input': _json.text,
-    }, projection: JevDebugProjection.llmEvidence)['input'];
+    if (!identical(result, _cachedResult)) {
+      _cachedResult = result;
+      _cachedEvidence = result?.toJson();
+    }
+    final evidence = _cachedEvidence;
+    if (_json.text != _cachedInputSource) {
+      _cachedInputSource = _json.text;
+      _cachedInputSealed = sealDebugJson({
+        'input': _json.text,
+      }, projection: JevDebugProjection.llmEvidence)['input'];
+    }
+    final input = _cachedInputSealed;
     return SingleChildScrollView(
       key: const Key('llm-scroll'),
       child: Column(

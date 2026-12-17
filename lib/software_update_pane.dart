@@ -51,29 +51,34 @@ class _SoftwareUpdatePaneState extends State<SoftwareUpdatePane> {
   @override
   void initState() {
     super.initState();
-    _autoCheckOnce();
+    _autoCheckOnce(notifyStart: false);
   }
 
   @override
   void didUpdateWidget(SoftwareUpdatePane oldWidget) {
     super.didUpdateWidget(oldWidget);
     // 版本号异步到达（package_info_plus）：面板首次拿到配置时自动检查一次。
-    _autoCheckOnce();
+    _autoCheckOnce(notifyStart: false);
   }
 
-  void _autoCheckOnce() {
+  void _autoCheckOnce({bool notifyStart = true}) {
     if (_autoChecked || widget.config == null) return;
     _autoChecked = true;
-    unawaited(_check());
+    unawaited(_check(notifyStart: notifyStart));
   }
 
-  Future<void> _check() async {
+  Future<void> _check({bool notifyStart = true}) async {
     final config = widget.config;
     if (config == null || _checking) return;
-    setState(() {
+    if (notifyStart && mounted) {
+      setState(() {
+        _checking = true;
+        _outcome = null;
+      });
+    } else {
       _checking = true;
       _outcome = null;
-    });
+    }
     final result = await config.checkForUpdates();
     if (!mounted) return;
     setState(() {
