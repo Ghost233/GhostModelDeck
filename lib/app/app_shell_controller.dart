@@ -5,10 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../storage/application_configuration.dart';
-import '../benchmarks/benchmark_game_work.dart';
-import '../benchmarks/benchmark_resources.dart';
-import '../benchmarks/benchmark_run_store.dart';
-import '../benchmarks/benchmark_runner.dart';
 import '../gateway/council.dart';
 import '../gateway/council_mcp.dart';
 import '../storage/download_preferences.dart';
@@ -16,7 +12,6 @@ import '../storage/download_task_controller.dart';
 import '../engines/engine_catalog.dart';
 import '../engines/engine_source_build.dart';
 import '../storage/hf_model_browser.dart';
-import '../gateway/jev_playground.dart';
 import '../engines/launch_instances.dart';
 import '../storage/library_directory_settings.dart';
 import '../engines/llama_engine.dart';
@@ -49,10 +44,6 @@ enum AppPage {
   settings,
   council,
   mcp,
-  jevPlayground,
-  llmPlayground,
-  benchmark,
-  embedding,
   instances,
   runtimeMonitor,
   modelConnections,
@@ -98,7 +89,6 @@ class AppShellController extends ChangeNotifier {
     _engines = EngineCatalog(
       runtimeEnabled: false,
       onRuntimeOpened: () => _autostart.startSelected(),
-      onRuntimeClosing: () => _benchmarks.cancel(),
       library: _library,
       officialEngine: _officialEngine,
       releaseClient: ManagedEngineReleaseClient(),
@@ -169,20 +159,6 @@ class AppShellController extends ChangeNotifier {
         }
       },
     );
-    _benchmarkResources = BenchmarkResources(
-      Directory('${_settings.file.parent.path}/benchmark-cache'),
-    );
-    _benchmarkGameWork = BenchmarkGameWork(
-      Directory('${_settings.file.parent.path}/benchmark-game-cache'),
-    );
-    _benchmarks = BenchmarkRunner(
-      requireRuntimeEnabled: _engines.requireRuntimeEnabled,
-      client: JevPlayground(gateway: _publicGateway, mcp: _mcp),
-      store: BenchmarkRunStore(
-        directory: Directory('${_settings.file.parent.path}/benchmark-runs'),
-      ),
-      models: _council.models,
-    );
     // #28 版本状况桥：与设置页共用 UpdateChecker 查询；当前版本读取包信息
     // 缓存值，未就绪时桥如实按查询失败回报。
     _versionStatusBridge = VersionStatusBridge(
@@ -214,9 +190,6 @@ class AppShellController extends ChangeNotifier {
       downloader: _downloader,
       gateway: _publicGateway,
       launcher: _launcherService,
-      benchmarks: _benchmarks,
-      benchmarkResources: _benchmarkResources,
-      benchmarkGameWork: _benchmarkGameWork,
     );
   }
 
@@ -239,9 +212,6 @@ class AppShellController extends ChangeNotifier {
   late final CouncilMcpServer _mcp;
   late final PublicModelRoutes _publicRoutes;
   late final PublicGatewayServer _publicGateway;
-  late final BenchmarkResources _benchmarkResources;
-  late final BenchmarkGameWork _benchmarkGameWork;
-  late final BenchmarkRunner _benchmarks;
   final StartupModelSet _startupSet;
   final void Function(int code) _onExit;
   late final RuntimeAutostart _autostart;
@@ -260,11 +230,6 @@ class AppShellController extends ChangeNotifier {
   final _signalSubscriptions = <StreamSubscription<ProcessSignal>>[];
 
   AppPage _page = AppPage.modelSearch;
-  AppPage _enginePage = AppPage.modelSearch;
-  AppPage _playgroundPage = AppPage.llmPlayground;
-  AppPage _jevPage = AppPage.jevPlayground;
-  int _workspaceTabIndex = 0;
-  int _capabilityTabIndex = 0;
   final _openedPages = <AppPage>{AppPage.modelSearch};
 
   DownloadPreferences get preferences => _preferences;
@@ -278,9 +243,6 @@ class AppShellController extends ChangeNotifier {
   CouncilMcpServer get mcp => _mcp;
   PublicModelRoutes get publicRoutes => _publicRoutes;
   PublicGatewayServer get publicGateway => _publicGateway;
-  BenchmarkResources get benchmarkResources => _benchmarkResources;
-  BenchmarkGameWork get benchmarkGameWork => _benchmarkGameWork;
-  BenchmarkRunner get benchmarks => _benchmarks;
   StartupModelSet get startupSet => _startupSet;
 
   String? get libraryPath => _libraryPath;
@@ -288,8 +250,6 @@ class AppShellController extends ChangeNotifier {
   String? get settingsError => _settingsError;
   String? get instanceArtifact => _instanceArtifact;
   AppPage get page => _page;
-  int get workspaceTabIndex => _workspaceTabIndex;
-  int get capabilityTabIndex => _capabilityTabIndex;
 
   bool isPageOpened(AppPage target) => _openedPages.contains(target);
 
@@ -454,41 +414,6 @@ class AppShellController extends ChangeNotifier {
   void navigate(AppPage target) {
     _page = target;
     _openedPages.add(target);
-    if ((target.index <= AppPage.mcp.index ||
-            target.index >= AppPage.instances.index) &&
-        target != AppPage.settings) {
-      _enginePage = target;
-      _workspaceTabIndex = 0;
-    } else if (target.index >= AppPage.jevPlayground.index) {
-      _playgroundPage = target;
-      _capabilityTabIndex = switch (target) {
-        AppPage.llmPlayground => 0,
-        AppPage.embedding => 2,
-        _ => 1,
-      };
-      if (target == AppPage.jevPlayground || target == AppPage.benchmark) {
-        _jevPage = target;
-      }
-    }
-    _notify();
-  }
-
-  void selectWorkspace(int index) {
-    _workspaceTabIndex = index;
-    _page = index == 0 ? _enginePage : _playgroundPage;
-    _openedPages.add(_page);
-    _notify();
-  }
-
-  void selectCapability(int index) {
-    _capabilityTabIndex = index;
-    _playgroundPage = switch (index) {
-      0 => AppPage.llmPlayground,
-      1 => _jevPage,
-      _ => AppPage.embedding,
-    };
-    _page = _playgroundPage;
-    _openedPages.add(_page);
     _notify();
   }
 
@@ -514,10 +439,6 @@ class AppShellController extends ChangeNotifier {
     // 只关闭 SDK 通信，不回收业务；明确退出的完整收尾走 ManagerLifecycle。
     unawaited(_launcherService.dispose().catchError((Object _) {}));
     _browser.close();
-    unawaited(_benchmarks.close().catchError((Object _) {}));
-    unawaited(_benchmarks.store.close().catchError((Object _) {}));
-    unawaited(_benchmarkResources.close().catchError((Object _) {}));
-    unawaited(_benchmarkGameWork.close().catchError((Object _) {}));
     // Explicit native shutdown awaits the original failure via ManagerLifecycle.
     unawaited(_downloader.close().catchError((Object _) {}));
     _mcp.close();

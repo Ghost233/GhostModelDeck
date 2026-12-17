@@ -2,17 +2,13 @@ import 'package:flutter/material.dart';
 
 import 'app/app_shell_controller.dart';
 import 'ui/app_theme.dart';
-import 'ui/benchmark_page.dart';
 import 'ui/council_page.dart';
 import 'ui/desktop_home_route.dart';
 import 'ui/download_tasks_page.dart';
-import 'ui/embedding_page.dart';
 import 'ui/engine_page.dart';
 import 'ui/engine_runtime_switch.dart';
 import 'ui/instances_page.dart';
-import 'ui/jev_playground_page.dart';
 import 'ui/library_page.dart';
-import 'ui/llm_playground_page.dart';
 import 'ui/mcp_page.dart';
 import 'ui/model_connections_page.dart';
 import 'ui/model_routers_page.dart';
@@ -43,37 +39,18 @@ class _ManagerShell extends StatefulWidget {
   State<_ManagerShell> createState() => _ManagerShellState();
 }
 
-class _ManagerShellState extends State<_ManagerShell>
-    with TickerProviderStateMixin {
+class _ManagerShellState extends State<_ManagerShell> {
   late final AppShellController _controller;
-  late final TabController _workspaceTabs;
-  late final TabController _capabilityTabs;
 
   @override
   void initState() {
     super.initState();
-    _controller = AppShellController()..addListener(_syncTabs);
-    _workspaceTabs = TabController(length: 2, vsync: this);
-    _capabilityTabs = TabController(length: 3, vsync: this);
-    _controller.start();
-  }
-
-  void _syncTabs() {
-    if (_workspaceTabs.index != _controller.workspaceTabIndex) {
-      _workspaceTabs.index = _controller.workspaceTabIndex;
-    }
-    if (_capabilityTabs.index != _controller.capabilityTabIndex) {
-      _capabilityTabs.index = _controller.capabilityTabIndex;
-    }
+    _controller = AppShellController()..start();
   }
 
   @override
   void dispose() {
-    _controller
-      ..removeListener(_syncTabs)
-      ..dispose();
-    _capabilityTabs.dispose();
-    _workspaceTabs.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
@@ -164,26 +141,6 @@ class _ManagerShellState extends State<_ManagerShell>
                       ),
                     ],
                   ),
-                TabBar(
-                  key: const Key('workspace-tabs'),
-                  controller: _workspaceTabs,
-                  onTap: _controller.selectWorkspace,
-                  tabs: const [
-                    Tab(text: '引擎'),
-                    Tab(text: '测试场'),
-                  ],
-                ),
-                if (_controller.workspaceTabIndex == 1)
-                  TabBar.secondary(
-                    key: const Key('playground-capability-tabs'),
-                    controller: _capabilityTabs,
-                    onTap: _controller.selectCapability,
-                    tabs: const [
-                      Tab(text: '通用 LLM'),
-                      Tab(text: 'JEV'),
-                      Tab(text: '嵌入'),
-                    ],
-                  ),
                 Expanded(
                   child: Row(
                     children: [
@@ -235,80 +192,61 @@ class _ManagerShellState extends State<_ManagerShell>
                               child: ListView(
                                 padding: EdgeInsets.zero,
                                 children: [
-                                  if (_controller.workspaceTabIndex == 0) ...[
-                                    EngineRuntimeSwitch(
-                                      catalog: _controller.engines,
-                                    ),
-                                    _groupLabel('模型'),
-                                    _navigation(
-                                      '发现模型',
-                                      Icons.search_rounded,
-                                      AppPage.modelSearch,
-                                    ),
-                                    _navigation(
-                                      '模型库',
-                                      Icons.folder_outlined,
-                                      AppPage.library,
-                                    ),
-                                    _navigation(
-                                      '下载',
-                                      Icons.download_outlined,
-                                      AppPage.downloadTasks,
-                                    ),
-                                    _groupLabel('服务'),
-                                    _navigation(
-                                      '引擎管理',
-                                      Icons.memory_outlined,
-                                      AppPage.engines,
-                                    ),
-                                    _navigation(
-                                      '实例',
-                                      Icons.layers_outlined,
-                                      AppPage.instances,
-                                    ),
-                                    _navigation(
-                                      '模型连接',
-                                      Icons.link_rounded,
-                                      AppPage.modelConnections,
-                                    ),
-                                    _navigation(
-                                      '运行监控',
-                                      Icons.monitor_heart_outlined,
-                                      AppPage.runtimeMonitor,
-                                    ),
-                                    _navigation(
-                                      '委员会配置',
-                                      Icons.groups_outlined,
-                                      AppPage.council,
-                                    ),
-                                    _navigation(
-                                      '模型路由',
-                                      Icons.alt_route_outlined,
-                                      AppPage.modelRouters,
-                                    ),
-                                    _navigation(
-                                      'MCP',
-                                      Icons.cable_outlined,
-                                      AppPage.mcp,
-                                    ),
-                                  ] else ...[
-                                    _groupLabel('测试'),
-                                    _navigation(
-                                      '基础测试',
-                                      Icons.science_outlined,
-                                      switch (_controller.capabilityTabIndex) {
-                                        0 => AppPage.llmPlayground,
-                                        1 => AppPage.jevPlayground,
-                                        _ => AppPage.embedding,
-                                      },
-                                    ),
-                                    if (_controller.capabilityTabIndex == 1)
-                                      _navigation(
-                                        '基准评测',
-                                        Icons.assessment_outlined,
-                                        AppPage.benchmark,
-                                      ),
-                                  ],
+                                  EngineRuntimeSwitch(
+                                    catalog: _controller.engines,
+                                  ),
+                                  _groupLabel('模型'),
+                                  _navigation(
+                                    '发现模型',
+                                    Icons.search_rounded,
+                                    AppPage.modelSearch,
+                                  ),
+                                  _navigation(
+                                    '模型库',
+                                    Icons.folder_outlined,
+                                    AppPage.library,
+                                  ),
+                                  _navigation(
+                                    '下载',
+                                    Icons.download_outlined,
+                                    AppPage.downloadTasks,
+                                  ),
+                                  _groupLabel('服务'),
+                                  _navigation(
+                                    '引擎管理',
+                                    Icons.memory_outlined,
+                                    AppPage.engines,
+                                  ),
+                                  _navigation(
+                                    '实例',
+                                    Icons.layers_outlined,
+                                    AppPage.instances,
+                                  ),
+                                  _navigation(
+                                    '模型连接',
+                                    Icons.link_rounded,
+                                    AppPage.modelConnections,
+                                  ),
+                                  _navigation(
+                                    '运行监控',
+                                    Icons.monitor_heart_outlined,
+                                    AppPage.runtimeMonitor,
+                                  ),
+                                  _navigation(
+                                    '委员会配置',
+                                    Icons.groups_outlined,
+                                    AppPage.council,
+                                  ),
+                                  _navigation(
+                                    '模型路由',
+                                    Icons.alt_route_outlined,
+                                    AppPage.modelRouters,
+                                  ),
+                                  _navigation(
+                                    'MCP',
+                                    Icons.cable_outlined,
+                                    AppPage.mcp,
+                                  ),
                                 ],
                               ),
                             ),
@@ -405,46 +343,6 @@ class _ManagerShellState extends State<_ManagerShell>
                                 McpPage(server: _controller.mcp)
                               else
                                 const SizedBox.shrink(),
-                              if (_controller.isPageOpened(
-                                AppPage.jevPlayground,
-                              ))
-                                JevPlaygroundPage(
-                                  gateway: _controller.publicGateway,
-                                  mcp: _controller.mcp,
-                                  active:
-                                      _controller.workspaceTabIndex == 1 &&
-                                      page == AppPage.jevPlayground,
-                                )
-                              else
-                                const SizedBox.shrink(),
-                              if (_controller.isPageOpened(
-                                AppPage.llmPlayground,
-                              ))
-                                LlmPlaygroundPage(
-                                  gateway: _controller.publicGateway,
-                                  active:
-                                      _controller.workspaceTabIndex == 1 &&
-                                      page == AppPage.llmPlayground,
-                                )
-                              else
-                                const SizedBox.shrink(),
-                              if (_controller.isPageOpened(AppPage.benchmark))
-                                BenchmarkPage(
-                                  resources: _controller.benchmarkResources,
-                                  runner: _controller.benchmarks,
-                                  gameWork: _controller.benchmarkGameWork,
-                                )
-                              else
-                                const SizedBox.shrink(),
-                              if (_controller.isPageOpened(AppPage.embedding))
-                                EmbeddingPage(
-                                  gateway: _controller.publicGateway,
-                                  active:
-                                      _controller.workspaceTabIndex == 1 &&
-                                      page == AppPage.embedding,
-                                )
-                              else
-                                const SizedBox.shrink(),
                               if (_controller.isPageOpened(AppPage.instances))
                                 InstancesPage(
                                   instances: _controller.instances,
@@ -463,9 +361,7 @@ class _ManagerShellState extends State<_ManagerShell>
                               ))
                                 RuntimeMonitorPage(
                                   instances: _controller.instances,
-                                  active:
-                                      _controller.workspaceTabIndex == 0 &&
-                                      page == AppPage.runtimeMonitor,
+                                  active: page == AppPage.runtimeMonitor,
                                 )
                               else
                                 const SizedBox.shrink(),

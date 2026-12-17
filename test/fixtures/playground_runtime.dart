@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:ghost_model_deck/gateway/council.dart';
 import 'package:ghost_model_deck/gateway/council_mcp.dart';
 import 'package:ghost_model_deck/gateway/jev_models.dart';
-import 'package:ghost_model_deck/gateway/jev_playground.dart';
+
+import 'jev_playground_client.dart';
+
 import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
 import 'council_runtime.dart';

@@ -57,7 +57,7 @@ trap release_lock EXIT
 run_dir="$(mktemp -d "$task_root/.tooling/container-tests/run-XXXXXX")"
 remote_dir="/workspace/checks/$(basename "$run_dir")"
 if [[ $# == 0 ]]; then set -- test; fi
-COPYFILE_DISABLE=1 tar --no-xattrs -czf "$run_dir/source.tar.gz" pubspec.yaml pubspec.lock analysis_options.yaml lib test benchmarks
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$run_dir/source.tar.gz" pubspec.yaml pubspec.lock analysis_options.yaml lib test
 container exec "$container_name" mkdir -p "$remote_dir/project"
 upload_verified "$run_dir/source.tar.gz" "$remote_dir/source.tar.gz"
 cat > "$run_dir/job.sh" <<'JOB'

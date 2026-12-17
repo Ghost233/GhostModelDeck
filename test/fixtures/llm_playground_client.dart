@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'chat_protocol.dart';
-import '../engines/generation_seed.dart';
-import '../engines/engine_runtime.dart';
-import 'jev_debug.dart';
+import 'package:ghost_model_deck/gateway/chat_protocol.dart';
+import 'package:ghost_model_deck/engines/generation_seed.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/gateway/jev_debug.dart';
 
 class LlmPlaygroundResult {
   const LlmPlaygroundResult({

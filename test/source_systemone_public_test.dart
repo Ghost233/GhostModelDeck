@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/gateway/jev_playground.dart';
+
+import 'fixtures/jev_playground_client.dart';
+
 import 'package:ghost_model_deck/engines/llama_engine.dart';
 
 import 'fixtures/playground_runtime.dart';

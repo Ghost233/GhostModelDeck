@@ -47,7 +47,7 @@ import hashlib, json, pathlib, sys
 run = pathlib.Path(sys.argv[1])
 before = json.loads((run / 'input.json').read_text())['source_files']
 after = {name: hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() if pathlib.Path(name).is_file() else None for name in before}
-for directory in ('lib', 'test', 'benchmarks', 'assets'):
+for directory in ('lib', 'test', 'assets'):
     for path in pathlib.Path(directory).rglob('*'):
         if path.is_file() and '.git' not in path.parts and '__pycache__' not in path.parts and path.name != '.DS_Store' and str(path) not in after:
             after[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -112,7 +112,7 @@ else:
     assert all(saved.get(key) == value for key, value in identity.items()), 'The prepared SDK/font/Python/dependency inputs changed; run prepare again online'
     identity = saved
 source = {}
-for directory in ('lib', 'test', 'benchmarks', 'assets'):
+for directory in ('lib', 'test', 'assets'):
     for path in sorted((root / directory).rglob('*')):
         if path.is_file() and '.git' not in path.parts and '__pycache__' not in path.parts and path.name != '.DS_Store':
             source[str(path.relative_to(root))] = digest(path)
@@ -150,7 +150,7 @@ candidate['ready'] = True
 pathlib.Path(sys.argv[2]).write_text(json.dumps(candidate, indent=2) + '\n')
 PY
 elif [[ "$host_mode" == check ]]; then
-  run_check format "$GMD_FLUTTER_SDK/bin/cache/dart-sdk/bin/dart" format --output=none --set-exit-if-changed lib test benchmarks
+  run_check format "$GMD_FLUTTER_SDK/bin/cache/dart-sdk/bin/dart" format --output=none --set-exit-if-changed lib test
   run_check analyze "$GMD_FLUTTER_SDK/bin/flutter" --suppress-analytics analyze --no-pub
   run_check test "$GMD_FLUTTER_SDK/bin/flutter" --suppress-analytics test --no-pub --concurrency=1
 elif [[ "$host_mode" == format ]]; then

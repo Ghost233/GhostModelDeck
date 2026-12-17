@@ -1,6 +1,3 @@
-import '../benchmarks/benchmark_game_work.dart';
-import '../benchmarks/benchmark_resources.dart';
-import '../benchmarks/benchmark_runner.dart';
 import '../gateway/council.dart';
 import '../gateway/council_mcp.dart';
 import '../engines/engine_catalog.dart';
@@ -20,9 +17,6 @@ class ManagerLifecycle {
     required this.downloader,
     this.gateway,
     this.launcher,
-    this.benchmarks,
-    this.benchmarkResources,
-    this.benchmarkGameWork,
     this.instances,
     this.modelRouters,
     this.startupSet,
@@ -32,9 +26,6 @@ class ManagerLifecycle {
   final EngineCatalog engines;
   final ModelDownloader downloader;
   final PublicGatewayServer? gateway;
-  final BenchmarkRunner? benchmarks;
-  final BenchmarkResources? benchmarkResources;
-  final BenchmarkGameWork? benchmarkGameWork;
   final LaunchInstances? instances;
   final ModelRouters? modelRouters;
   final StartupModelSet? startupSet;
@@ -59,11 +50,6 @@ class ManagerLifecycle {
     error = null;
     if (!_begun) {
       _begun = true;
-      for (final step in _earlySteps) {
-        final started = step.$2();
-        started.ignore();
-        _early[step.$1] = started;
-      }
       council.beginShutdown();
       instances?.beginShutdown();
       engines.beginShutdown();
@@ -81,17 +67,9 @@ class ManagerLifecycle {
     return _shutdown = attempt;
   }
 
-  List<(String, Future<void> Function())> get _earlySteps => [
-    ('基准记录', () => benchmarks?.close() ?? Future<void>.value()),
-    ('历史读取', () => benchmarks?.store.close() ?? Future<void>.value()),
-    ('基准资源', () => benchmarkResources?.close() ?? Future<void>.value()),
-    ('游戏资源', () => benchmarkGameWork?.close() ?? Future<void>.value()),
-  ];
-
   Future<void> _finish() async {
     final failures = <String>[];
     final steps = <(String, Future<void> Function())>[
-      ..._earlySteps,
       ('MCP', mcp.stop),
       ('公开 API', () => gateway?.stop() ?? Future<void>.value()),
       ('模型路由', () => modelRouters?.close() ?? Future<void>.value()),

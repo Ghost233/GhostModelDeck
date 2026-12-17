@@ -6,7 +6,7 @@ import 'package:ghost_model_deck/engines/generation_configuration.dart';
 import 'package:ghost_model_deck/engines/launch_instances.dart';
 
 import 'fixtures/generation_runtime.dart';
-import 'llm_playground_test.dart' show LlmTestRuntime, writeLlmStream;
+import 'fixtures/llm_test_runtime.dart' show LlmTestRuntime, writeLlmStream;
 
 const _disabled = <String, Object?>{
   'top_k': null,

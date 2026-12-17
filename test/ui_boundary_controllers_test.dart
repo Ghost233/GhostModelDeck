@@ -185,20 +185,15 @@ void main() {
 
       controller.navigate(AppPage.settings);
       expect(controller.page, AppPage.settings);
-      expect(controller.workspaceTabIndex, 0);
       expect(controller.isPageOpened(AppPage.settings), isTrue);
 
-      controller.selectWorkspace(1);
-      expect(controller.workspaceTabIndex, 1);
-      expect(controller.page, AppPage.llmPlayground);
+      controller.navigate(AppPage.instances);
+      expect(controller.page, AppPage.instances);
+      expect(controller.isPageOpened(AppPage.instances), isTrue);
 
-      controller.selectCapability(1);
-      expect(controller.capabilityTabIndex, 1);
-      expect(controller.page, AppPage.jevPlayground);
-
-      controller.navigate(AppPage.benchmark);
-      expect(controller.capabilityTabIndex, 1);
-      expect(controller.page, AppPage.benchmark);
+      controller.navigate(AppPage.runtimeMonitor);
+      expect(controller.page, AppPage.runtimeMonitor);
+      expect(controller.isPageOpened(AppPage.runtimeMonitor), isTrue);
 
       final profileMarker = File(
         '${Platform.environment['HOME']}/Library/Application Support/GhostModelDeck/configuration-profile.json',

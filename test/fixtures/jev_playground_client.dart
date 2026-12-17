@@ -4,14 +4,16 @@ import 'dart:io';
 
 import 'package:mcp_dart/mcp_dart.dart';
 
-import 'council_mcp.dart';
-import 'decision_protocol.dart';
-import '../engines/engine_runtime.dart' show DecisionCancellation;
-import 'jev_debug.dart';
-import 'jev_models.dart';
-import 'public_gateway.dart';
+import 'package:ghost_model_deck/gateway/council_mcp.dart';
+import 'package:ghost_model_deck/gateway/decision_protocol.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart'
+    show DecisionCancellation;
+import 'package:ghost_model_deck/gateway/jev_debug.dart';
+import 'package:ghost_model_deck/gateway/jev_models.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
-export '../engines/engine_runtime.dart' show DecisionCancellation;
+export 'package:ghost_model_deck/engines/engine_runtime.dart'
+    show DecisionCancellation;
 
 enum JevPlaygroundMode { http, mcp }
 

@@ -9,7 +9,8 @@ import 'package:ghost_model_deck/engines/engine_runtime.dart';
 import 'package:ghost_model_deck/engines/launch_instances.dart';
 import 'package:ghost_model_deck/engines/llama_engine.dart';
 import 'package:ghost_model_deck/engines/model_launch_test.dart';
-import 'package:ghost_model_deck/gateway/jev_playground.dart';
+
+import 'fixtures/jev_playground_client.dart';
 
 import 'fixtures/council_runtime.dart';
 import 'fixtures/playground_runtime.dart';

@@ -9,7 +9,9 @@ import 'package:ghost_model_deck/engines/engine_runtime.dart';
 import 'package:ghost_model_deck/engines/generation_configuration.dart';
 import 'package:ghost_model_deck/engines/launch_instances.dart';
 import 'package:ghost_model_deck/engines/llama_engine.dart';
-import 'package:ghost_model_deck/gateway/llm_playground.dart';
+
+import 'fixtures/llm_playground_client.dart';
+
 import 'package:ghost_model_deck/gateway/model_routers.dart';
 import 'package:ghost_model_deck/storage/model_use_registry.dart';
 import 'package:ghost_model_deck/gateway/prefill_operation_id.dart';

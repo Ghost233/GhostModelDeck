@@ -8,11 +8,9 @@ import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/ui/engine_launch_editor.dart';
 import 'package:ghost_model_deck/ui/instances_page.dart';
 import 'package:ghost_model_deck/engines/launch_instances.dart';
-import 'package:ghost_model_deck/ui/llm_playground_page.dart';
 
 import 'fixtures/generation_runtime.dart';
 import 'fixtures/parameter_editor_navigation.dart';
-import 'llm_playground_test.dart' show LlmTestRuntime, llmDocument;
 
 void main() {
   testWidgets(
@@ -243,44 +241,6 @@ void main() {
           }
         }, _Network()),
       );
-      await tester.runAsync(
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(body: LlmPlaygroundPage(gateway: fixture.gateway)),
-            ),
-          );
-          await _settle(
-            tester,
-            completed: () =>
-                find.byKey(const Key('llm-discovery')).evaluate().isNotEmpty,
-          );
-        }, _Network()),
-      );
-      await _tap(tester, find.byKey(const Key('llm-json-mode')));
-      await tester.enterText(
-        find.byKey(const Key('llm-json')),
-        jsonEncode({
-          'model': fixture.definition.publicName,
-          'messages': [
-            {'role': 'user', 'content': 'OK'},
-          ],
-        }),
-      );
-      await _tap(tester, find.byKey(const Key('llm-form-mode')));
-      await _tap(tester, find.text('思考与模板'));
-      await _choice(tester, 'llm:enable_thinking', '开启');
-      await _tap(tester, find.byKey(const Key('llm-json-mode')));
-      final override = jsonDecode(
-        tester
-            .widget<TextField>(find.byKey(const Key('llm-json')))
-            .controller!
-            .text,
-      ) as Map;
-      expect(override['chat_template_kwargs'], {
-        'metadata': {'keep': true},
-        'enable_thinking': true,
-      });
       expect(tester.takeException(), isNull);
     },
   );
@@ -339,104 +299,6 @@ void main() {
       expect(saved!.formValues['--reasoning-budget'], '-1');
       expect(saved!.formValues['--reasoning-preserve'], 'false');
       expect(saved!.generation.values, isEmpty);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'llama thought controls preserve canonical aliases, template metadata and service budget meaning',
-    (tester) async {
-      _viewport(tester);
-      final fixture = (await tester.runAsync(
-        () => HttpOverrides.runWithHttpOverrides(
-          LlmTestRuntime.create,
-          _Network(),
-        ),
-      ))!;
-      addTearDown(
-        () => tester.runAsync(() async {
-          await tester.pumpWidget(const SizedBox.shrink());
-          await fixture.close();
-        }),
-      );
-      await tester.runAsync(
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(body: LlmPlaygroundPage(gateway: fixture.gateway)),
-            ),
-          );
-          await _settle(
-            tester,
-            completed: () =>
-                find.byKey(const Key('llm-discovery')).evaluate().isNotEmpty,
-          );
-        }, _Network()),
-      );
-      await _tap(tester, find.byKey(const Key('llm-json-mode')));
-      final document = llmDocument(fixture.publicId)
-        ..addAll({
-          'thinking_budget_tokens': 12,
-          'reasoning_budget_tokens': -1,
-          'chat_template_kwargs': {
-            'metadata': {'keep': true},
-            'enable_thinking': true,
-          },
-        });
-      await tester.enterText(
-        find.byKey(const Key('llm-json')),
-        jsonEncode(document),
-      );
-      await _tap(tester, find.byKey(const Key('llm-form-mode')));
-      await _tap(tester, find.text('思考与模板'));
-      final mode = find.byKey(
-        const Key('parameter-choice:llm:reasoning_budget_tokens'),
-      );
-      expect(
-        tester.widget<DropdownButton<String>>(mode).value,
-        'nativeDefault',
-      );
-      expect(find.textContaining('继承已启动服务预算'), findsWidgets);
-      await _choice(tester, 'llm:preserve_reasoning', '关闭');
-      await _choice(tester, 'llm:enable_thinking', '关闭');
-      await _choice(tester, 'llm:reasoning_budget_tokens', '指定预算');
-      await _emptyAndCorrect(
-        tester,
-        'reasoning_budget_tokens',
-        '0',
-        prefix: 'llm',
-        save: false,
-      );
-      await _tap(tester, find.byKey(const Key('llm-json-mode')));
-      final current = jsonDecode(
-        tester
-            .widget<TextField>(find.byKey(const Key('llm-json')))
-            .controller!
-            .text,
-      ) as Map;
-      expect(current['reasoning_budget_tokens'], 0);
-      expect(current.containsKey('thinking_budget_tokens'), isFalse);
-      expect(current['chat_template_kwargs'], {
-        'metadata': {'keep': true},
-        'enable_thinking': false,
-        'preserve_reasoning': false,
-      });
-      current['chat_template_kwargs'] = {'enable_thinking': false};
-      await tester.enterText(
-        find.byKey(const Key('llm-json')),
-        jsonEncode(current),
-      );
-      await _tap(tester, find.byKey(const Key('llm-form-mode')));
-      await _tap(tester, find.text('思考与模板'));
-      await _choice(tester, 'llm:enable_thinking', '继承服务模板默认');
-      await _tap(tester, find.byKey(const Key('llm-json-mode')));
-      final cleared = jsonDecode(
-        tester
-            .widget<TextField>(find.byKey(const Key('llm-json')))
-            .controller!
-            .text,
-      ) as Map;
-      expect(cleared['chat_template_kwargs'], <String, Object?>{});
       expect(tester.takeException(), isNull);
     },
   );

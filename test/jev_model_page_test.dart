@@ -6,11 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/gateway/council.dart';
 import 'package:ghost_model_deck/ui/council_page.dart';
 import 'package:ghost_model_deck/gateway/jev_models.dart';
-import 'package:ghost_model_deck/ui/jev_playground_page.dart';
 import 'package:ghost_model_deck/gateway/public_gateway.dart';
 import 'package:ghost_model_deck/gateway/council_mcp.dart';
 
 import 'fixtures/council_runtime.dart';
+import 'fixtures/jev_playground_client.dart';
 
 void main() {
   testWidgets(
@@ -211,40 +211,8 @@ void main() {
       expect(council.models.definitions.single.name, 'quick');
       expect(find.textContaining('quick'), findsWidgets);
       // The configuration page creates the persistent identity; manual
-      // inference then traverses the actual playground's ordinary public HTTP.
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: JevPlaygroundPage(gateway: gateway, mcp: mcp),
-          ),
-        ),
-      );
-      await tester.ensureVisible(find.byKey(const Key('playground-discover')));
-      await tester.runAsync(
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          await tester.tap(find.byKey(const Key('playground-discover')));
-          await tester.pump();
-          await _waitForPage(
-            tester,
-            find.byKey(const Key('playground-discovery')),
-          );
-        }, _NetworkBoundary()),
-      );
-      await tester.pumpAndSettle();
-      final discovered = jsonDecode(
-        tester
-            .widget<SelectableText>(
-              find.byKey(const Key('playground-discovery')),
-            )
-            .data!,
-      ) as Map;
-      expect(
-        (discovered['data'] as List).map((entry) => entry['id']),
-        contains('quick'),
-      );
-      await tester.ensureVisible(find.byKey(const Key('playground-json-mode')));
-      await tester.tap(find.byKey(const Key('playground-json-mode')));
-      await tester.pump();
+      // inference then traverses the ordinary public HTTP endpoint.
+      final client = JevPlayground(gateway: gateway, mcp: mcp);
       final document = {
         'model': 'quick',
         'state': 'Check the saved council model through its public identity.',
@@ -256,33 +224,27 @@ void main() {
           },
         },
       };
-      await tester.enterText(
-        find.byKey(const Key('playground-json')),
-        jsonEncode(document),
-      );
-      await tester.pump();
-      await tester.ensureVisible(find.byKey(const Key('playground-submit')));
-      await tester.pumpAndSettle();
       final engineRequestsBefore = runtime.io.requests.length;
+      late Map<Object?, Object?> decoded;
       await tester.runAsync(
         () => HttpOverrides.runWithHttpOverrides(() async {
-          await tester.tap(find.byKey(const Key('playground-submit')));
-          await tester.pump();
-          await _waitForPage(
-            tester,
-            find.byKey(const Key('playground-output')),
+          final discovered = await client.discover(JevPlaygroundMode.http);
+          expect(
+            (discovered['data'] as List).map((entry) => (entry as Map)['id']),
+            contains('quick'),
           );
+          final result = await client.run(
+            JevPlaygroundMode.http,
+            jsonEncode(document),
+          );
+          expect(result.status, JevPlaygroundStatus.success);
+          decoded = jsonDecode(result.rawResponse!) as Map<Object?, Object?>;
         }, _NetworkBoundary()),
       );
-      await tester.pumpAndSettle();
-      final output = tester
-          .widget<SelectableText>(find.byKey(const Key('playground-output')))
-          .data!;
-      final decoded = jsonDecode(output) as Map;
       expect(decoded.keys, ['model', 'answers', 'usage']);
       expect(decoded['model'], 'quick');
-      expect(decoded['answers']['council_choice']['confidence'], 0.5);
-      expect(decoded['answers'].keys, ['council_choice']);
+      expect((decoded['answers'] as Map)['council_choice']['confidence'], 0.5);
+      expect((decoded['answers'] as Map).keys, ['council_choice']);
       expect(decoded['usage'], {'input_tokens': 10, 'output_tokens': 0});
       expect(runtime.io.requests.length, engineRequestsBefore + 1);
       expect(runtime.io.requests.last['questions'], document['questions']);
@@ -293,13 +255,6 @@ void main() {
             council.models.definitions.single.bindings.single.artifactId,
       );
       expect(runtime.io.requests.last['model'], nativeInstance.id);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: CouncilPage(controller: council, onOpenLibrary: () {}),
-          ),
-        ),
-      );
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const Key('edit-model-quick')));
       await tester.tap(find.byKey(const Key('edit-model-quick')));
@@ -333,17 +288,6 @@ void main() {
       expect(council.models.definitions, isEmpty);
     },
   );
-}
-
-Future<void> _waitForPage(WidgetTester tester, Finder finder) async {
-  final until = DateTime.now().add(const Duration(seconds: 5));
-  while (finder.evaluate().isEmpty) {
-    if (DateTime.now().isAfter(until)) {
-      fail('The actual public JEV playground action did not complete');
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-    await tester.pump();
-  }
 }
 
 class _NetworkBoundary extends HttpOverrides {}

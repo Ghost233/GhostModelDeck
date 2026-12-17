@@ -8,7 +8,7 @@ import 'package:ghost_model_deck/engines/launch_instances.dart';
 
 import 'fixtures/generation_runtime.dart';
 
-import 'llm_playground_test.dart' show LlmTestRuntime, writeLlmStream;
+import 'fixtures/llm_test_runtime.dart' show LlmTestRuntime, writeLlmStream;
 
 void main() {
   test('llama public thought budget keeps native fields, aliases and service-default semantics', () async {

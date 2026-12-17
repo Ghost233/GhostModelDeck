@@ -14,7 +14,7 @@ import 'package:ghost_model_deck/engines/splash_engine.dart';
 import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
 import 'splash_engine_test.dart' show SplashRuntimeFixture;
-import 'llm_playground_test.dart' show LlmTestRuntime;
+import 'fixtures/llm_test_runtime.dart' show LlmTestRuntime;
 
 void main() {
   test('public Splash launch test preserves exact integer seed and explicit short-test overrides', () async {

@@ -8,7 +8,6 @@ import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/engines/engine_runtime.dart';
 import 'package:ghost_model_deck/engines/launch_instances.dart';
 import 'package:ghost_model_deck/ui/instances_page.dart';
-import 'package:ghost_model_deck/ui/llm_playground_page.dart';
 import 'package:ghost_model_deck/engines/llama_engine.dart';
 import 'package:ghost_model_deck/storage/model_use_registry.dart';
 import 'package:ghost_model_deck/gateway/public_gateway.dart';
@@ -189,57 +188,8 @@ void main() {
               contains('"seed":18446744073709551615'),
             );
           }
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(body: LlmPlaygroundPage(gateway: fixture.gateway)),
-            ),
-          );
-          await _settle(tester, until: find.byKey(const Key('llm-discovery')));
         }, _Network()),
       );
-      await _tap(tester, find.byKey(const Key('llm-json-mode')));
-      final document =
-          '{"model":${jsonEncode(fixture.definition.publicName)},"messages":[{"role":"user","content":"Reply OK"}],"stream":false,"seed":18446744073709551615}';
-      await tester.enterText(find.byKey(const Key('llm-json')), document);
-      await _tap(tester, find.byKey(const Key('llm-form-mode')));
-      final overrideSeed = find.byKey(const Key('parameter-number:llm:seed'));
-      await tester.ensureVisible(overrideSeed);
-      expect(
-        tester.widget<TextField>(overrideSeed).controller!.text,
-        '18446744073709551615',
-      );
-      await tester.enterText(overrideSeed, '18446744073709551614');
-      await _tap(tester, find.byKey(const Key('llm-json-mode')));
-      final edited = tester
-          .widget<TextField>(find.byKey(const Key('llm-json')))
-          .controller!
-          .text;
-      expect(edited, contains('"seed": 18446744073709551614'));
-      for (final stream in [false, true]) {
-        await tester.enterText(
-          find.byKey(const Key('llm-json')),
-          edited.replaceFirst('"stream": false', '"stream": $stream'),
-        );
-        await tester.runAsync(
-          () => HttpOverrides.runWithHttpOverrides(() async {
-            await _tap(tester, find.byKey(const Key('llm-run')));
-            await _settle(
-              tester,
-              until: find.byKey(const Key('llm-completed')),
-            );
-          }, _Network()),
-        );
-        expect(
-          fixture.source.io.rawChatBodies.last,
-          contains('"seed": 18446744073709551614'),
-        );
-        final evidence = jsonDecode(
-          tester
-              .widget<SelectableText>(find.byKey(const Key('llm-result')))
-              .data!,
-        ) as Map;
-        expect(evidence['request']['seed'], '18446744073709551614');
-      }
       expect(tester.takeException(), isNull);
     },
   );
@@ -257,13 +207,6 @@ Future<void> _settle(WidgetTester tester, {Finder? until}) async {
     await Future<void>.delayed(const Duration(milliseconds: 5));
   } while (DateTime.now().isBefore(deadline));
   fail('Seed configuration GUI did not settle');
-}
-
-Future<void> _tap(WidgetTester tester, Finder finder) async {
-  await tester.ensureVisible(finder);
-  await tester.pumpAndSettle();
-  await tester.tap(finder);
-  await tester.pumpAndSettle();
 }
 
 class _Network extends HttpOverrides {}

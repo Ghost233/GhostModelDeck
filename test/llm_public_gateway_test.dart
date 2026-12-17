@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/gateway/chat_protocol.dart';
 
-import 'llm_playground_test.dart'
+import 'fixtures/llm_test_runtime.dart'
     show LlmTestRuntime, llmDocument, writeLlmStream, waitForLlmPermitRelease;
 
 void main() {

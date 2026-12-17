@@ -6,7 +6,6 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/app/timeout_parser.dart';
 import 'package:ghost_model_deck/ui/app_theme.dart';
 import 'package:ghost_model_deck/engines/engine_catalog.dart';
 import 'package:ghost_model_deck/ui/engine_page.dart';
@@ -600,19 +599,6 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-
-  test('parseClientTimeoutSeconds rejects non-positive, non-finite, and >24h values', () {
-    expect(parseClientTimeoutSeconds('0'), isNull);
-    expect(parseClientTimeoutSeconds('-5'), isNull);
-    expect(parseClientTimeoutSeconds('NaN'), isNull);
-    expect(parseClientTimeoutSeconds('Infinity'), isNull);
-    expect(parseClientTimeoutSeconds('86401'), isNull);
-    expect(parseClientTimeoutSeconds('86400'), const Duration(hours: 24));
-    expect(
-      parseClientTimeoutSeconds('1.5'),
-      const Duration(milliseconds: 1500),
-    );
-  });
 }
 
 class _NetworkBoundary extends HttpOverrides {}

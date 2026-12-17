@@ -30,8 +30,6 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - benchmarks/manifests/
-    - benchmarks/adapters/jevman/bridge.mjs
     - assets/startlux_runtime/
     - assets/startlux_readout/
     - assets/startlux_readout/author/
