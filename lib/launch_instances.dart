@@ -332,9 +332,6 @@ class LaunchInstances {
           .where((asset) => asset.id == definition.artifactId)
           .firstOrNull;
       if (asset == null) return '模型缺失';
-      if (asset.files.any((file) => !File(file.path).existsSync())) {
-        return '模型文件缺失';
-      }
     }
     return null;
   }
@@ -608,6 +605,18 @@ class LaunchInstances {
       }
       final reason = missingReason(definition);
       if (reason != null) throw StateError(reason);
+      if (!catalog.library.state.scanning) {
+        final asset = catalog.library.state.artifacts
+            .where((asset) => asset.id == definition.artifactId)
+            .firstOrNull;
+        if (asset != null) {
+          for (final file in asset.files) {
+            if (!await File(file.path).exists()) {
+              throw StateError('模型文件缺失');
+            }
+          }
+        }
+      }
       if (runsFor(id).any((r) => r.hasLiveProcess)) {
         throw StateError('实例已在运行，请先停止');
       }

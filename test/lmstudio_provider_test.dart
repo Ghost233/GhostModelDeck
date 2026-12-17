@@ -591,6 +591,55 @@ void main() {
       file.path,
     );
   });
+
+  test('ProcessLmStudioCli tolerates malformed UTF-8 and _discover skips malformed entries and close clears registry', () async {
+    final cliResult = await ProcessLmStudioCli(Platform.resolvedExecutable).run(
+      const ['--invalid-flag-or-echo'],
+      timeout: const Duration(seconds: 5),
+    );
+    expect(cliResult.exitCode, isNot(0));
+
+    // Direct stdout malformed UTF-8 test via /bin/sh printf.
+    final utf8Result = await ProcessLmStudioCli(
+      '/bin/sh',
+    ).run(['-c', 'printf "ok\\377bad"'], timeout: const Duration(seconds: 5));
+    expect(utf8Result.stdout, contains('ok'));
+
+    final root = await Directory.systemTemp.createTemp('lmstudio-t10-');
+    addTearDown(() => root.delete(recursive: true));
+    final library = ModelLibrary();
+    addTearDown(library.close);
+    final file = await _writeKev(root);
+    await library.scan(root);
+    final asset = library.state.artifacts.single;
+
+    final fakeCli = _Cli()
+      ..instances.add({
+        'identifier': 'valid-id',
+        'modelKey': 'author/kev',
+        'path': 'author/Kev/Kev-Q8.gguf',
+        'deviceIdentifier': null,
+      })
+      ..instances.add({
+        'identifier': 123, // malformed type
+        'modelKey': 'bad',
+        'path': 'bad',
+      });
+    final provider = LmStudioProvider(library: library, cli: fakeCli);
+    await provider.confirmModelLibrary(root.path);
+    await provider.refresh();
+    expect(provider.state.instances, hasLength(1));
+    await expectLater(
+      library.prepareDeletion([asset.id]),
+      throwsA(isA<LibraryException>()),
+    );
+    provider.close();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(
+      (await library.prepareDeletion([asset.id])).files.single.path,
+      file.path,
+    );
+  });
 }
 
 Map<String, dynamic> _answer(

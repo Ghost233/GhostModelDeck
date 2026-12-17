@@ -351,4 +351,58 @@ void main() {
       }
     });
   });
+
+  testWidgets(
+    'exits scanning spinner and shows error when scanDirectories throws',
+    (tester) async {
+      await tester.runAsync(() async {
+        final library = _FailingScanLibrary();
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: LibraryPage(
+                  library: library,
+                  libraryPath: '/nonexistent-t10-root',
+                ),
+              ),
+            ),
+          );
+          for (var frame = 0; frame < 10; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(find.byType(CircularProgressIndicator), findsNothing);
+          expect(
+            find.byKey(const Key('library-operation-error')),
+            findsOneWidget,
+          );
+          await tester.tap(find.byTooltip('扫描'));
+          await tester.pump();
+          for (var frame = 0; frame < 10; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(find.byType(CircularProgressIndicator), findsNothing);
+          expect(
+            find.byKey(const Key('library-operation-error')),
+            findsOneWidget,
+          );
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          library.close();
+        }
+      });
+    },
+  );
+}
+
+class _FailingScanLibrary extends ModelLibrary {
+  @override
+  Future<List<LibraryArtifact>> scanDirectories(
+    List<Directory> directories, {
+    bool verifyFiles = false,
+  }) async {
+    throw const LibraryException('模拟扫描异常');
+  }
 }

@@ -928,4 +928,70 @@ void main() {
       expect(ModelPackage.discover(projectorOnly), isEmpty);
     },
   );
+
+  test('prefers same-directory projector and allows selecting from multiple projectors', () {
+    final sameDirRepo = HfRepositoryFiles(
+      summary: const HfRepositorySummary(id: 'org/vlm-subdirs'),
+      revision: '26bab2c9369648924251c0ebb3dae012f5147707',
+      requestedRevision: 'main',
+      source: Uri.parse('https://huggingface.co'),
+      files: const [
+        HfModelFile(path: 'mmproj-root.gguf', sizeBytes: 100),
+        HfModelFile(path: 'q4/model-Q4_K_M.gguf', sizeBytes: 500),
+        HfModelFile(path: 'q4/mmproj-q4.gguf', sizeBytes: 200),
+      ],
+    );
+    final sameDirPkg = ModelPackage.discover(sameDirRepo).single;
+    final q4 = sameDirPkg.variants.single;
+    expect(q4.resolution, PackageResolution.resolved);
+    expect(q4.selectedProjectorPath, 'q4/mmproj-q4.gguf');
+    expect(q4.files.map((f) => f.path).toSet(), {
+      'q4/model-Q4_K_M.gguf',
+      'q4/mmproj-q4.gguf',
+    });
+
+    final multiRepo = HfRepositoryFiles(
+      summary: const HfRepositorySummary(id: 'org/vlm-multi'),
+      revision: '26bab2c9369648924251c0ebb3dae012f5147707',
+      requestedRevision: 'main',
+      source: Uri.parse('https://huggingface.co'),
+      files: const [
+        HfModelFile(path: 'model-Q8_0.gguf', sizeBytes: 800),
+        HfModelFile(path: 'mmproj-BF16.gguf', sizeBytes: 200),
+        HfModelFile(path: 'mmproj-F16.gguf', sizeBytes: 150),
+      ],
+    );
+    final multiPkg = ModelPackage.discover(multiRepo).single;
+    expect(multiPkg.variants.single.resolution, PackageResolution.ambiguous);
+    expect(multiPkg.variants.single.availableProjectors.map((f) => f.path), [
+      'mmproj-BF16.gguf',
+      'mmproj-F16.gguf',
+    ]);
+    final chosen = multiPkg.selectVariant(
+      multiPkg.variants.single.id,
+      projectorPath: 'mmproj-F16.gguf',
+    );
+    expect(chosen.variant.canDownload, isTrue);
+    expect(chosen.variant.selectedProjectorPath, 'mmproj-F16.gguf');
+    expect(chosen.variant.files.map((f) => f.path).toSet(), {
+      'model-Q8_0.gguf',
+      'mmproj-F16.gguf',
+    });
+    final noProj = multiPkg.selectVariant(
+      multiPkg.variants.single.id,
+      includeProjector: false,
+    );
+    expect(noProj.variant.canDownload, isTrue);
+    expect(noProj.variant.selectedProjectorPath, isNull);
+    expect(noProj.variant.files.map((f) => f.path).toSet(), {
+      'model-Q8_0.gguf',
+    });
+    expect(
+      () => multiPkg.selectVariant(
+        multiPkg.variants.single.id,
+        projectorPath: 'mmproj-missing.gguf',
+      ),
+      throwsArgumentError,
+    );
+  });
 }

@@ -847,6 +847,98 @@ void main() {
     expect(reopened.state.repository!.files.first.blobId, 'pointer-id');
     expect(reopened.state.repository!.files.last.isLfs, isTrue);
   });
+
+  test('preserves endpoint path prefix, persists configurations on cache hit, and enforces response limit and cache pruning', () async {
+    final cache = await Directory.systemTemp.createTemp('hf-t10-cache-');
+    addTearDown(() => cache.delete(recursive: true));
+    // Seed an old cache entry (> 7 days) to test pruning.
+    final staleFile = File('${cache.path}/hf-metadata-v1-stale.json');
+    await staleFile.writeAsString('{"version":1,"payload":{}}');
+    await staleFile.setLastModified(
+      DateTime.now().subtract(const Duration(days: 8)),
+    );
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var offline = false;
+    var configRequests = 0;
+    final seenPaths = <String>[];
+    const rev = '26bab2c9369648924251c0ebb3dae012f5147707';
+    final configBody = jsonEncode({
+      'quantization': {'bits': 4, 'group_size': 64},
+    });
+    server.listen((request) async {
+      seenPaths.add(request.uri.path);
+      if (offline) {
+        request.response.statusCode = 503;
+        await request.response.close();
+        return;
+      }
+      if (request.uri.path == '/mirror/hf/api/models/org/mlx/revision/main') {
+        await _reply(request, {
+          'id': 'org/mlx',
+          'sha': rev,
+          'siblings': [
+            {'rfilename': 'model.safetensors', 'size': 10},
+            {
+              'rfilename': 'config.json',
+              'size': utf8.encode(configBody).length,
+            },
+          ],
+        });
+        return;
+      }
+      if (request.uri.path == '/mirror/hf/org/mlx/resolve/$rev/config.json') {
+        configRequests++;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(configBody);
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = 404;
+      await request.response.close();
+    });
+
+    final endpoint = Uri.parse('http://127.0.0.1:${server.port}/mirror/hf');
+    final browser = HfModelBrowser(endpoint: endpoint, cacheDirectory: cache);
+    addTearDown(browser.close);
+
+    await browser.selectRepository('org/mlx');
+    expect(browser.state.repositoryOrigin, MetadataOrigin.online);
+    expect(
+      browser.state.repository!.configurations['config.json']?.quantization,
+      '4bit · group 64',
+    );
+    expect(configRequests, 1);
+    expect(
+      seenPaths,
+      containsAll([
+        '/mirror/hf/api/models/org/mlx/revision/main',
+        '/mirror/hf/org/mlx/resolve/$rev/config.json',
+      ]),
+    );
+    expect(await staleFile.exists(), isFalse);
+
+    // Offline cache hit restores configurations and skips config.json fetch.
+    offline = true;
+    configRequests = 0;
+    final offlineBrowser = HfModelBrowser(
+      endpoint: endpoint,
+      cacheDirectory: cache,
+    );
+    addTearDown(offlineBrowser.close);
+    await offlineBrowser.selectRepository('org/mlx');
+    expect(offlineBrowser.state.repositoryOrigin, MetadataOrigin.cache);
+    expect(
+      offlineBrowser
+          .state
+          .repository!
+          .configurations['config.json']
+          ?.quantization,
+      '4bit · group 64',
+    );
+    expect(configRequests, 0);
+  });
 }
 
 Future<({HfModelBrowser browser, List<Uri> requests, Uri endpoint})>

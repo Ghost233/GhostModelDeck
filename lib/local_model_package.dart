@@ -54,20 +54,28 @@ class LocalModelPackages {
     Directory root,
     Iterable<LibraryArtifact> artifacts,
   ) async {
-    final rootPath = await root.resolveSymbolicLinks();
+    final String rootPath;
+    try {
+      rootPath = await root.resolveSymbolicLinks();
+    } on FileSystemException {
+      return LocalModelPackages(
+        packages: const [],
+        residualArtifacts: artifacts.toList(),
+      );
+    }
     final source = artifacts.toList();
     final configCache = <String, bool>{};
     Future<bool> configured(String directory) async {
       if (configCache.containsKey(directory)) return configCache[directory]!;
       for (final name in ['config.json', 'manifest.json']) {
         final file = File('$directory/$name');
-        if (await FileSystemEntity.type(file.path, followLinks: false) !=
-                FileSystemEntityType.file ||
-            await file.resolveSymbolicLinks() != file.path ||
-            await file.length() > 1024 * 1024) {
-          continue;
-        }
         try {
+          if (await FileSystemEntity.type(file.path, followLinks: false) !=
+                  FileSystemEntityType.file ||
+              await file.resolveSymbolicLinks() != file.path ||
+              await file.length() > 1024 * 1024) {
+            continue;
+          }
           final value = jsonDecode(await file.readAsString());
           if (value is! Map) continue;
           final modelConfig =
@@ -91,6 +99,8 @@ class LocalModelPackages {
           // This proves a model directory declaration, not support for its binary format.
           if (modelConfig || manifest) return configCache[directory] = true;
         } on FormatException {
+          continue;
+        } on FileSystemException {
           continue;
         }
       }

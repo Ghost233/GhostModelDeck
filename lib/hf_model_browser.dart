@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
@@ -53,6 +54,10 @@ class NativeModelConfiguration {
   final int bits;
   final int groupSize;
   String get quantization => '${bits}bit · group $groupSize';
+
+  Map<String, dynamic> toJson() => {
+    'quantization': {'bits': bits, 'group_size': groupSize},
+  };
 
   static NativeModelConfiguration? fromJson(Map<String, dynamic> config) {
     final quant = config['quantization'];
@@ -147,15 +152,36 @@ class HfModelBrowser {
   HfBrowserState _state = HfBrowserState();
   int _searchGeneration = 0;
   int _repositoryGeneration = 0;
+  HttpClientRequest? _activeSearchRequest;
+  HttpClientRequest? _activeRepositoryRequest;
   bool _closed = false;
 
   HfBrowserState get state => _state;
   Stream<HfBrowserState> get changes => _changes.stream;
 
+  Uri _endpointUri(
+    List<String> segments, {
+    Map<String, String>? queryParameters,
+  }) => Uri(
+    scheme: _endpoint.scheme,
+    userInfo: _endpoint.userInfo,
+    host: _endpoint.host,
+    port: _endpoint.hasPort ? _endpoint.port : null,
+    pathSegments: [
+      ..._endpoint.pathSegments.where((part) => part.isNotEmpty),
+      ...segments,
+    ],
+    queryParameters: queryParameters,
+  );
+
   Future<void> search(String input) async {
     final query = input.trim();
     final generation = ++_searchGeneration;
     final repositoryGeneration = ++_repositoryGeneration;
+    _activeSearchRequest?.abort();
+    _activeSearchRequest = null;
+    _activeRepositoryRequest?.abort();
+    _activeRepositoryRequest = null;
     if (query.isEmpty) {
       _publish(HfBrowserState());
       return;
@@ -175,6 +201,7 @@ class HfModelBrowser {
           () =>
               generation == _searchGeneration &&
               repositoryGeneration == _repositoryGeneration,
+          bindRequest: (request) => _activeRepositoryRequest = request,
         );
         final repository = metadata.value;
         if (generation != _searchGeneration || _closed) return;
@@ -199,8 +226,8 @@ class HfModelBrowser {
         return;
       }
       final metadata = await _readMetadata<List<HfRepositorySummary>>(
-        _endpoint.replace(
-          pathSegments: ['api', 'models'],
+        _endpointUri(
+          ['api', 'models'],
           queryParameters: {'search': query, 'limit': '50'},
         ),
         (data) {
@@ -209,6 +236,7 @@ class HfModelBrowser {
         },
         (repositories) => repositories.map(_summaryJson).toList(),
         current: () => generation == _searchGeneration,
+        bindRequest: (request) => _activeSearchRequest = request,
       );
       final repositories = metadata.value;
       if (generation != _searchGeneration || _closed) return;
@@ -220,6 +248,8 @@ class HfModelBrowser {
         origin: metadata.origin,
         error: metadata.error,
       );
+    } on _HfAborted {
+      return;
     } catch (error) {
       if (generation != _searchGeneration || _closed) return;
       _updateSearch(
@@ -243,6 +273,8 @@ class HfModelBrowser {
         ? 'main'
         : revision.trim();
     final generation = ++_repositoryGeneration;
+    _activeRepositoryRequest?.abort();
+    _activeRepositoryRequest = null;
     _updateRepository(
       id: id,
       requestedRevision: requestedRevision,
@@ -253,6 +285,7 @@ class HfModelBrowser {
         id,
         requestedRevision,
         () => generation == _repositoryGeneration,
+        bindRequest: (request) => _activeRepositoryRequest = request,
       );
       final repository = metadata.value;
       if (generation != _repositoryGeneration || _closed) return;
@@ -266,6 +299,8 @@ class HfModelBrowser {
         origin: metadata.origin,
         error: metadata.error,
       );
+    } on _HfAborted {
+      return;
     } catch (error) {
       if (generation != _repositoryGeneration || _closed) return;
       _updateRepository(
@@ -363,19 +398,25 @@ class HfModelBrowser {
     );
   }
 
-  Uri _repositoryUri(String id, String revision) => _endpoint.replace(
-    pathSegments: ['api', 'models', ...id.split('/'), 'revision', revision],
+  Uri _repositoryUri(String id, String revision) => _endpointUri(
+    ['api', 'models', ...id.split('/'), 'revision', revision],
     queryParameters: {'blobs': 'true'},
   );
 
   Future<({HfRepositoryFiles value, MetadataOrigin origin, String? error})>
-  _readRepository(String id, String revision, bool Function() current) async {
+  _readRepository(
+    String id,
+    String revision,
+    bool Function() current, {
+    required void Function(HttpClientRequest?) bindRequest,
+  }) async {
     final metadata = await _readMetadata<HfRepositoryFiles>(
       _repositoryUri(id, revision),
       (data) => _parseRepository(data, revision),
       _repositoryJson,
       parseCached: (data) => _parseRepository(data, revision, cached: true),
       current: current,
+      bindRequest: bindRequest,
       aliases: (repository) => [
         _repositoryUri(repository.summary.id, repository.revision),
         if (id != repository.summary.id)
@@ -383,6 +424,13 @@ class HfModelBrowser {
       ],
     );
     final repository = metadata.value;
+    if (metadata.origin == MetadataOrigin.cache) {
+      return (
+        value: repository,
+        origin: metadata.origin,
+        error: metadata.error,
+      );
+    }
     final configurations = <String, NativeModelConfiguration>{};
     // Only read bounded native-model configs; preserve the existing JEV path.
     for (final file
@@ -409,8 +457,15 @@ class HfModelBrowser {
         continue;
       }
       try {
-        final config = await _readConfiguration(repository, file);
+        final config = await _readConfiguration(
+          repository,
+          file,
+          bindRequest: bindRequest,
+          current: current,
+        );
         if (config != null) configurations[file.path] = config;
+      } on _HfAborted {
+        break;
       } on IOException {
         // Discovery remains usable; unavailable evidence is not inferred.
       } on FormatException {
@@ -419,24 +474,37 @@ class HfModelBrowser {
         // Config evidence is optional, not a fabricated compatibility result.
       }
     }
-    return (
-      value: HfRepositoryFiles(
-        summary: repository.summary,
-        revision: repository.revision,
-        requestedRevision: repository.requestedRevision,
-        source: repository.source,
-        files: repository.files,
-        configurations: configurations,
-      ),
-      origin: metadata.origin,
-      error: metadata.error,
+    final enriched = HfRepositoryFiles(
+      summary: repository.summary,
+      revision: repository.revision,
+      requestedRevision: repository.requestedRevision,
+      source: repository.source,
+      files: repository.files,
+      configurations: configurations,
     );
+    if (configurations.isNotEmpty &&
+        metadata.isPublic &&
+        current() &&
+        !_closed) {
+      final data = _repositoryJson(enriched);
+      for (final key in {
+        _repositoryUri(id, revision),
+        _repositoryUri(repository.summary.id, repository.revision),
+        if (id != repository.summary.id)
+          _repositoryUri(repository.summary.id, revision),
+      }) {
+        await _writeCache(key, data, current);
+      }
+    }
+    return (value: enriched, origin: metadata.origin, error: metadata.error);
   }
 
   Future<NativeModelConfiguration?> _readConfiguration(
     HfRepositoryFiles repository,
-    HfModelFile file,
-  ) async {
+    HfModelFile file, {
+    required void Function(HttpClientRequest?) bindRequest,
+    required bool Function() current,
+  }) async {
     const limit = 1024 * 1024;
     const timeout = Duration(seconds: 20);
     if (file.sizeBytes != null && file.sizeBytes! > limit ||
@@ -446,43 +514,60 @@ class HfModelBrowser {
             .any((part) => part.isEmpty || part == '.' || part == '..')) {
       return null;
     }
-    final uri = _endpoint.replace(
-      pathSegments: [
-        ...repository.summary.id.split('/'),
-        'resolve',
-        repository.revision,
-        ...file.path.split('/'),
-      ],
-      query: '',
-    );
-    final request = await _client.getUrl(uri).timeout(timeout);
-    final response = await request.close().timeout(timeout);
-    if (response.statusCode != HttpStatus.ok) {
-      await response.drain<void>().timeout(timeout);
-      return null;
+    final uri = _endpointUri([
+      ...repository.summary.id.split('/'),
+      'resolve',
+      repository.revision,
+      ...file.path.split('/'),
+    ]);
+    HttpClientRequest? request;
+    try {
+      request = await _client.getUrl(uri).timeout(timeout);
+      if (!current() || _closed) {
+        request.abort();
+        throw const _HfAborted();
+      }
+      bindRequest(request);
+      final response = await request.close().timeout(timeout);
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>().timeout(timeout);
+        return null;
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(timeout)) {
+        if (!current() || _closed) {
+          request.abort();
+          throw const _HfAborted();
+        }
+        if (bytes.length + chunk.length > limit) {
+          request.abort();
+          return null;
+        }
+        bytes.addAll(chunk);
+      }
+      if (file.sizeBytes != null && file.sizeBytes != bytes.length) return null;
+      if (file.sha256 != null &&
+          sha256.convert(bytes).toString() != file.sha256!.toLowerCase()) {
+        return null;
+      }
+      if (file.isLfs == false &&
+          file.blobId != null &&
+          sha1.convert([
+                ...utf8.encode('blob ${bytes.length}\u0000'),
+                ...bytes,
+              ]).toString() !=
+              file.blobId!.toLowerCase()) {
+        return null;
+      }
+      return NativeModelConfiguration.fromJson(
+        _object(jsonDecode(utf8.decode(bytes))),
+      );
+    } on TimeoutException {
+      request?.abort();
+      rethrow;
+    } finally {
+      bindRequest(null);
     }
-    final bytes = <int>[];
-    await for (final chunk in response.timeout(timeout)) {
-      if (bytes.length + chunk.length > limit) return null;
-      bytes.addAll(chunk);
-    }
-    if (file.sizeBytes != null && file.sizeBytes != bytes.length) return null;
-    if (file.sha256 != null &&
-        sha256.convert(bytes).toString() != file.sha256!.toLowerCase()) {
-      return null;
-    }
-    if (file.isLfs == false &&
-        file.blobId != null &&
-        sha1.convert([
-              ...utf8.encode('blob ${bytes.length}\u0000'),
-              ...bytes,
-            ]).toString() !=
-            file.blobId!.toLowerCase()) {
-      return null;
-    }
-    return NativeModelConfiguration.fromJson(
-      _object(jsonDecode(utf8.decode(bytes))),
-    );
   }
 
   HfRepositoryFiles _parseRepository(
@@ -520,43 +605,68 @@ class HfModelBrowser {
             : false,
       );
     }).toList();
+    final configurations = <String, NativeModelConfiguration>{};
+    if (cached && data['configurations'] is Map) {
+      for (final entry in (data['configurations'] as Map).entries) {
+        if (entry.key is String && entry.value is Map<String, dynamic>) {
+          final parsed = NativeModelConfiguration.fromJson(
+            entry.value as Map<String, dynamic>,
+          );
+          if (parsed != null) configurations[entry.key as String] = parsed;
+        }
+      }
+    }
     return HfRepositoryFiles(
       summary: _summary(data),
       revision: sha,
       requestedRevision: revision,
       source: _endpoint,
       files: files,
+      configurations: configurations,
     );
   }
 
-  Future<({T value, MetadataOrigin origin, String? error})> _readMetadata<T>(
+  Future<({T value, MetadataOrigin origin, String? error, bool isPublic})>
+  _readMetadata<T>(
     Uri uri,
     T Function(dynamic) parse,
     dynamic Function(T) serialize, {
     required bool Function() current,
+    required void Function(HttpClientRequest?) bindRequest,
     T Function(dynamic)? parseCached,
     List<Uri> Function(T)? aliases,
   }) async {
     try {
-      final raw = await _getJson(uri);
+      final raw = await _getJson(
+        uri,
+        bindRequest: bindRequest,
+        current: current,
+      );
       final value = parse(raw);
-      final public = raw is List
+      final isPublic = raw is List
           ? !raw.any((item) => item is Map && item['private'] == true)
           : raw is! Map || raw['private'] != true;
-      if (public && current() && !_closed) {
+      if (isPublic && current() && !_closed) {
         final data = serialize(value);
         for (final key in {uri, ...?aliases?.call(value)}) {
           await _writeCache(key, data, current);
         }
       }
-      return (value: value, origin: MetadataOrigin.online, error: null);
+      return (
+        value: value,
+        origin: MetadataOrigin.online,
+        error: null,
+        isPublic: isPublic,
+      );
     } catch (error) {
+      if (!current() || _closed || error is _HfAborted) rethrow;
       final cached = await _readCache(uri, parseCached ?? parse);
       if (cached == null) rethrow;
       return (
         value: cached,
         origin: MetadataOrigin.cache,
         error: _failureMessage(error),
+        isPublic: false,
       );
     }
   }
@@ -601,7 +711,10 @@ class HfModelBrowser {
         jsonEncode({'version': 1, 'payload': payload}),
         flush: true,
       );
-      if (current() && !_closed) await temporary.rename(file.path);
+      if (current() && !_closed) {
+        await temporary.rename(file.path);
+        await _pruneCache(directory);
+      }
     } on FileSystemException {
       // A cache failure must not replace successfully fetched online metadata.
     } finally {
@@ -615,16 +728,78 @@ class HfModelBrowser {
     }
   }
 
-  Future<dynamic> _getJson(Uri uri) async {
-    const timeout = Duration(seconds: 20);
-    final request = await _client.getUrl(uri).timeout(timeout);
-    request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-    final response = await request.close().timeout(timeout);
-    final body = await response.transform(utf8.decoder).join().timeout(timeout);
-    if (response.statusCode != HttpStatus.ok) {
-      throw _HfRequestFailure(response.statusCode);
+  Future<void> _pruneCache(Directory directory) async {
+    const maxAge = Duration(days: 7);
+    const maxFiles = 128;
+    final cutoff = DateTime.now().subtract(maxAge);
+    final entries = <(File file, DateTime modified)>[];
+    await for (final entity in directory.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      if (!name.startsWith('hf-metadata-v1-') || !name.endsWith('.json')) {
+        continue;
+      }
+      try {
+        final stat = await entity.stat();
+        if (stat.modified.isBefore(cutoff)) {
+          await entity.delete();
+        } else {
+          entries.add((entity, stat.modified));
+        }
+      } on FileSystemException {
+        // Ignore racing cache deletions.
+      }
     }
-    return jsonDecode(body);
+    if (entries.length <= maxFiles) return;
+    entries.sort((a, b) => a.$2.compareTo(b.$2));
+    for (final (file, _) in entries.take(entries.length - maxFiles)) {
+      try {
+        await file.delete();
+      } on FileSystemException {
+        // Ignore racing cache deletions.
+      }
+    }
+  }
+
+  Future<dynamic> _getJson(
+    Uri uri, {
+    required void Function(HttpClientRequest?) bindRequest,
+    required bool Function() current,
+  }) async {
+    const timeout = Duration(seconds: 20);
+    const maxBytes = 16 * 1024 * 1024;
+    HttpClientRequest? request;
+    try {
+      request = await _client.getUrl(uri).timeout(timeout);
+      if (!current() || _closed) {
+        request.abort();
+        throw const _HfAborted();
+      }
+      bindRequest(request);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final response = await request.close().timeout(timeout);
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(timeout)) {
+        if (!current() || _closed) {
+          request.abort();
+          throw const _HfAborted();
+        }
+        if (builder.length + chunk.length > maxBytes) {
+          request.abort();
+          throw const FormatException('HF 响应体超过大小上限');
+        }
+        builder.add(chunk);
+      }
+      if (response.statusCode != HttpStatus.ok) {
+        throw _HfRequestFailure(response.statusCode);
+      }
+      return jsonDecode(utf8.decode(builder.takeBytes()));
+    } on TimeoutException {
+      request?.abort();
+      rethrow;
+    } finally {
+      bindRequest(null);
+    }
   }
 }
 
@@ -665,6 +840,11 @@ Map<String, dynamic> _repositoryJson(HfRepositoryFiles repository) => {
           'lfs': {if (file.sha256 != null) 'sha256': file.sha256},
       },
   ],
+  if (repository.configurations.isNotEmpty)
+    'configurations': {
+      for (final entry in repository.configurations.entries)
+        entry.key: entry.value.toJson(),
+    },
 };
 
 HfRepositorySummary _summary(Map<String, dynamic> data) {
@@ -698,6 +878,10 @@ Map<String, dynamic> _object(dynamic value) {
     throw const FormatException('Expected object');
   }
   return value;
+}
+
+class _HfAborted implements Exception {
+  const _HfAborted();
 }
 
 class _HfRequestFailure implements Exception {

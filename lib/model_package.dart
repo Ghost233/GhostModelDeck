@@ -49,16 +49,23 @@ class ModelPackage {
       for (final entry in family.value.entries) {
         final seeds = entry.value..sort((a, b) => a.path.compareTo(b.path));
         final quant = _quantization(entry.key)?.group(1)?.toUpperCase();
+        final candidates = _projectors(
+          repository.files,
+          directories[family.key]!,
+        );
         List<HfModelFile> files;
         PackageResolution resolution;
         String? reason;
+        String? selectedProjectorPath;
         try {
           files = resolveAssetFiles(repository.files, [seeds.first]);
           resolution = PackageResolution.resolved;
+          if (candidates.length == 1) {
+            selectedProjectorPath = candidates.single.path;
+          }
         } on FormatException catch (error) {
           files = seeds;
-          resolution =
-              _projectors(repository.files, directories[family.key]!).length > 1
+          resolution = candidates.length > 1
               ? PackageResolution.ambiguous
               : PackageResolution.incomplete;
           reason = error.message;
@@ -72,6 +79,8 @@ class ModelPackage {
             files: files,
             resolution: resolution,
             unavailableReason: reason,
+            availableProjectors: candidates,
+            selectedProjectorPath: selectedProjectorPath,
           ),
         );
       }
@@ -132,10 +141,47 @@ class ModelPackage {
     return List.unmodifiable(packages);
   }
 
-  ModelPackageSelection selectVariant(String variantId) {
+  ModelPackageSelection selectVariant(
+    String variantId, {
+    String? projectorPath,
+    bool includeProjector = true,
+  }) {
     final matches = variants.where((variant) => variant.id == variantId);
     if (matches.length != 1) throw ArgumentError.value(variantId, 'variantId');
-    return ModelPackageSelection(this, matches.single);
+    final variant = matches.single;
+    if (projectorPath == null && includeProjector) {
+      return ModelPackageSelection(this, variant);
+    }
+    if (variant.format != 'GGUF') {
+      throw ArgumentError.value(variantId, 'variantId');
+    }
+    if (projectorPath != null &&
+        !variant.availableProjectors.any((f) => f.path == projectorPath)) {
+      throw ArgumentError.value(projectorPath, 'projectorPath');
+    }
+    final seed = variant.files.firstWhere(
+      (f) => f.path.toLowerCase().endsWith('.gguf') && !_isProjector(f.path),
+    );
+    final resolved = resolveAssetFiles(
+      repository.files,
+      [seed],
+      projectorPath: projectorPath,
+      includeProjector: includeProjector,
+    );
+    return ModelPackageSelection(
+      this,
+      ModelVariant(
+        id: variant.id,
+        label: variant.label,
+        format: variant.format,
+        quantization: variant.quantization,
+        files: resolved,
+        resolution: PackageResolution.resolved,
+        unavailableReason: null,
+        availableProjectors: variant.availableProjectors,
+        selectedProjectorPath: includeProjector ? projectorPath : null,
+      ),
+    );
   }
 }
 
@@ -252,7 +298,10 @@ class ModelVariant {
     required List<HfModelFile> files,
     this.resolution = PackageResolution.resolved,
     this.unavailableReason,
-  }) : files = List.unmodifiable(files);
+    List<HfModelFile> availableProjectors = const [],
+    this.selectedProjectorPath,
+  }) : files = List.unmodifiable(files),
+       availableProjectors = List.unmodifiable(availableProjectors);
 
   final String id;
   final String label;
@@ -261,6 +310,8 @@ class ModelVariant {
   final List<HfModelFile> files;
   final PackageResolution resolution;
   final String? unavailableReason;
+  final List<HfModelFile> availableProjectors;
+  final String? selectedProjectorPath;
 
   bool get canDownload =>
       resolution == PackageResolution.resolved ||
@@ -286,6 +337,8 @@ List<HfModelFile> resolveAssetFiles(
   List<HfModelFile> available,
   List<HfModelFile> selected, {
   bool requiredSidecars = false,
+  String? projectorPath,
+  bool includeProjector = true,
 }) {
   final paths = selected.map((file) => file.path).toSet();
   final needsSidecars =
@@ -346,19 +399,31 @@ List<HfModelFile> resolveAssetFiles(
       paths.add(file.path);
     }
   }
-  if (selected.any(
+  final gguf = selected.where(
     (file) =>
         file.path.toLowerCase().endsWith('.gguf') && !_isProjector(file.path),
-  )) {
-    final projectors = available.where((file) {
-      final slash = file.path.lastIndexOf('/');
-      final directory = slash < 0 ? '' : file.path.substring(0, slash + 1);
-      return directories.contains(directory) && _isProjector(file.path);
-    }).toList();
-    if (projectors.length > 1) {
-      throw const FormatException('模型包有多个 projector，无法确认关联');
+  );
+  if (gguf.isNotEmpty) {
+    final firstGguf = gguf.first.path;
+    final slash = firstGguf.lastIndexOf('/');
+    final ggufDir = slash < 0 ? '' : firstGguf.substring(0, slash);
+    final projectors = _projectors(available, ggufDir);
+    if (!includeProjector) {
+      // Caller explicitly opted out of automatic projector attachment.
+    } else if (projectorPath != null) {
+      final matches = projectors.where((f) => f.path == projectorPath);
+      if (matches.length != 1) {
+        throw ArgumentError.value(projectorPath, 'projectorPath');
+      }
+      paths.add(matches.single.path);
+    } else if (selected.any((f) => _isProjector(f.path))) {
+      // Caller already included explicit projector file(s) in selected.
+    } else {
+      if (projectors.length > 1) {
+        throw const FormatException('模型包有多个 projector，无法确认关联');
+      }
+      if (projectors.isNotEmpty) paths.add(projectors.single.path);
     }
-    if (projectors.isNotEmpty) paths.add(projectors.single.path);
   }
   return available.where((file) => paths.contains(file.path)).toList()
     ..sort((a, b) => a.path.compareTo(b.path));
@@ -371,12 +436,26 @@ bool _isProjector(String path) =>
       caseSensitive: false,
     ).hasMatch(path.split('/').last);
 
-List<HfModelFile> _projectors(List<HfModelFile> files, String directory) =>
-    files.where((file) {
-      final slash = file.path.lastIndexOf('/');
-      final parent = slash < 0 ? '' : file.path.substring(0, slash);
-      return (parent.isEmpty || parent == directory) && _isProjector(file.path);
-    }).toList();
+List<HfModelFile> _projectors(List<HfModelFile> files, String directory) {
+  final sameDir = <HfModelFile>[];
+  final rootDir = <HfModelFile>[];
+  for (final file in files) {
+    if (!_isProjector(file.path)) continue;
+    final slash = file.path.lastIndexOf('/');
+    final parent = slash < 0 ? '' : file.path.substring(0, slash);
+    if (parent == directory) {
+      sameDir.add(file);
+    } else if (directory.isNotEmpty && parent.isEmpty) {
+      rootDir.add(file);
+    }
+  }
+  if (sameDir.isNotEmpty) {
+    sameDir.sort((a, b) => a.path.compareTo(b.path));
+    return sameDir;
+  }
+  rootDir.sort((a, b) => a.path.compareTo(b.path));
+  return rootDir;
+}
 
 bool isWeightIndexFile(String path) =>
     RegExp(r'\.(gguf|safetensors|bin)\.index\.json$').hasMatch(path);

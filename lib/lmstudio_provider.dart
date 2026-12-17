@@ -46,20 +46,30 @@ class ProcessLmStudioCli implements LmStudioCli {
     required Duration timeout,
   }) async {
     final process = await Process.start(path, arguments, runInShell: false);
-    final output = process.stdout.transform(utf8.decoder).join();
-    final errors = process.stderr.transform(utf8.decoder).join();
+    final output = process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    final errors = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    Future<String> drain(Future<String> stream) => stream
+        .timeout(const Duration(seconds: 2), onTimeout: () => '')
+        .catchError((_) => '');
     try {
       final code = await process.exitCode.timeout(timeout);
-      return CliResult(code, await output, await errors);
+      return CliResult(code, await drain(output), await drain(errors));
     } on TimeoutException {
       process.kill();
       try {
         await process.exitCode.timeout(const Duration(seconds: 1));
       } on TimeoutException {
         process.kill(ProcessSignal.sigkill);
-        await process.exitCode;
+        await process.exitCode.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => -1,
+        );
       }
-      await Future.wait([output, errors]);
+      await Future.wait([drain(output), drain(errors)]);
       rethrow;
     }
   }
@@ -562,9 +572,13 @@ class LmStudioProvider {
 
   Future<void> _discover() async {
     final version = (await _command(['--version'])).trim();
-    final server = jsonDecode(
+    final serverRaw = jsonDecode(
       await _command(['server', 'status', '--json']),
-    ) as Map<String, dynamic>;
+    );
+    if (serverRaw is! Map<String, dynamic>) {
+      throw const LmStudioException('LM Studio 输出格式异常');
+    }
+    final server = serverRaw;
     final runtimes = <LmStudioRuntime>[];
     for (final line in (await _command(['runtime', 'ls'])).split('\n')) {
       final match = RegExp(r'^\s*(\S+@\S+)\s+(✓\s+)?(\S+)\s*$')
@@ -573,35 +587,66 @@ class LmStudioProvider {
         runtimes.add(LmStudioRuntime(match[1]!, match[3]!, match[2] != null));
       }
     }
-    final rawModels = jsonDecode(await _command(['ls', '--json'])) as List;
-    final models = [
-      for (final value in rawModels)
+    final rawModels = jsonDecode(await _command(['ls', '--json']));
+    if (rawModels is! List) {
+      throw const LmStudioException('LM Studio 模型列表格式异常');
+    }
+    final models = <LmStudioModel>[];
+    for (final value in rawModels) {
+      if (value is! Map) continue;
+      final key = value['modelKey'];
+      final indexedPath = value['path'];
+      final format = value['format'];
+      final sizeBytes = value['sizeBytes'];
+      if (key is! String ||
+          indexedPath is! String ||
+          format is! String ||
+          sizeBytes is! num) {
+        continue;
+      }
+      final displayName = value['displayName'];
+      models.add(
         LmStudioModel(
-          key: value['modelKey'] as String,
-          indexedPath: value['path'] as String,
-          name: (value['displayName'] ?? value['modelKey']) as String,
-          format: value['format'] as String,
-          sizeBytes: value['sizeBytes'] as int,
+          key: key,
+          indexedPath: indexedPath,
+          name: displayName is String ? displayName : key,
+          format: format,
+          sizeBytes: sizeBytes.toInt(),
           isLocal:
               value.containsKey('deviceIdentifier') &&
               value['deviceIdentifier'] == null,
         ),
-    ];
-    final rawInstances = jsonDecode(await _command(['ps', '--json'])) as List;
-    final instances = [
-      for (final value in rawInstances)
+      );
+    }
+    final rawInstances = jsonDecode(await _command(['ps', '--json']));
+    if (rawInstances is! List) {
+      throw const LmStudioException('LM Studio 实例列表格式异常');
+    }
+    final instances = <LmStudioInstance>[];
+    for (final value in rawInstances) {
+      if (value is! Map) continue;
+      final id = value['identifier'];
+      final modelKey = value['modelKey'];
+      final indexedPath = value['path'];
+      if (id is! String || modelKey is! String || indexedPath is! String) {
+        continue;
+      }
+      final format = value['format'];
+      final sizeBytes = value['sizeBytes'];
+      instances.add(
         LmStudioInstance(
-          id: value['identifier'] as String,
-          modelKey: value['modelKey'] as String,
-          indexedPath: value['path'] as String,
+          id: id,
+          modelKey: modelKey,
+          indexedPath: indexedPath,
           isLocal:
               value.containsKey('deviceIdentifier') &&
               value['deviceIdentifier'] == null,
           isRemote: value['deviceIdentifier'] is String,
-          format: value['format'] as String?,
-          sizeBytes: value['sizeBytes'] as int?,
+          format: format is String ? format : null,
+          sizeBytes: sizeBytes is num ? sizeBytes.toInt() : null,
         ),
-    ];
+      );
+    }
     final port = server['port'];
     final endpoint =
         _configuredEndpoint ??
@@ -717,7 +762,10 @@ class LmStudioProvider {
   }
 
   void close() {
+    _reservedFiles.clear();
+    _owned.clear();
     _token = null;
+    unawaited(_useRegistry.update(this, const <String>[]).catchError((_) {}));
     _changes.close();
   }
 }

@@ -48,31 +48,44 @@ class _LibraryPageState extends State<LibraryPage> {
   final _selected = <String>{};
   final _stopping = <String>{};
   final _starting = <String>{};
-  LibraryState? _packageState;
-  String? _packagePath;
-  Future<LocalModelPackages>? _packageFuture;
+  late LibraryState _libraryState;
+  LocalModelPackages _packages = LocalModelPackages(
+    packages: const [],
+    residualArtifacts: const [],
+  );
+  bool _discoveringPackages = false;
+  String? _packageError;
+  int _packageGeneration = 0;
   String? _operationError;
   bool _deleting = false;
   bool _awaitingScan = false;
   int _scanGeneration = 0;
+  StreamSubscription<LibraryState>? _libraryChanges;
   StreamSubscription<EngineCatalogState>? _engineChanges;
   StreamSubscription<void>? _routeChanges;
 
   @override
   void initState() {
     super.initState();
+    _libraryState = widget.library.state;
+    _libraryChanges = widget.library.changes.listen(_onLibraryChanged);
     _engineChanges = widget.engines?.changes.listen((_) {
       if (mounted) setState(() {});
     });
     _routeChanges = widget.publicRoutes?.changes.listen((_) {
       if (mounted) setState(() {});
     });
-    _scan();
+    unawaited(_scan());
   }
 
   @override
   void didUpdateWidget(LibraryPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.library != widget.library) {
+      _libraryChanges?.cancel();
+      _libraryState = widget.library.state;
+      _libraryChanges = widget.library.changes.listen(_onLibraryChanged);
+    }
     if (oldWidget.engines != widget.engines) {
       _engineChanges?.cancel();
       _engineChanges = widget.engines?.changes.listen((_) {
@@ -88,31 +101,62 @@ class _LibraryPageState extends State<LibraryPage> {
     if (oldWidget.roots.join('\n') != widget.roots.join('\n') ||
         oldWidget.library != widget.library) {
       _selected.clear();
-      _scan();
+      unawaited(_scan());
+    } else if (oldWidget.libraryPath != widget.libraryPath) {
+      unawaited(_refreshPackages(_libraryState, notifySync: false));
     }
   }
 
-  void _scan() {
+  void _onLibraryChanged(LibraryState state) {
+    if (!mounted) return;
+    setState(() => _libraryState = state);
+    unawaited(_refreshPackages(state));
+  }
+
+  Future<void> _scan({bool notifyStart = false}) async {
     final path = widget.libraryPath;
     final library = widget.library;
     final generation = ++_scanGeneration;
-    _operationError = null;
-    _selected.clear();
-    _awaitingScan = path.isNotEmpty;
-    if (path.isNotEmpty) {
-      library.scanDirectories(widget.roots.map(Directory.new).toList()).then((
-        _,
-      ) {
-        if (mounted &&
-            generation == _scanGeneration &&
-            widget.library == library &&
-            widget.libraryPath == path) {
-          setState(() {
-            _awaitingScan = false;
-            _packageState = null;
-          });
-        }
-      });
+    void applyStart() {
+      _operationError = null;
+      _selected.clear();
+      _awaitingScan = path.isNotEmpty;
+      if (path.isEmpty) {
+        _packageGeneration++;
+        _discoveringPackages = false;
+        _packageError = null;
+        _packages = LocalModelPackages(
+          packages: const [],
+          residualArtifacts: const [],
+        );
+      }
+    }
+
+    if (notifyStart && mounted) {
+      setState(applyStart);
+    } else {
+      applyStart();
+    }
+    if (path.isEmpty) return;
+    try {
+      await library.scanDirectories(widget.roots.map(Directory.new).toList());
+    } catch (error) {
+      if (mounted &&
+          generation == _scanGeneration &&
+          widget.library == library &&
+          widget.libraryPath == path) {
+        _operationError = error.toString();
+      }
+    } finally {
+      if (mounted &&
+          generation == _scanGeneration &&
+          widget.library == library &&
+          widget.libraryPath == path) {
+        setState(() {
+          _awaitingScan = false;
+        });
+        await _refreshPackages(widget.library.state);
+      }
     }
   }
 
@@ -193,24 +237,60 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   void dispose() {
+    _libraryChanges?.cancel();
     _engineChanges?.cancel();
     _routeChanges?.cancel();
     super.dispose();
   }
 
-  Future<LocalModelPackages> _packagesFor(LibraryState state) {
-    if (!identical(_packageState, state) ||
-        _packagePath != widget.libraryPath) {
-      _packageState = state;
-      _packagePath = widget.libraryPath;
-      _packageFuture =
-          widget.libraryPath.isEmpty || _awaitingScan || state.scanning
-          ? Future.value(
-              LocalModelPackages(packages: [], residualArtifacts: []),
-            )
-          : _discoverPackages(state);
+  Future<void> _refreshPackages(
+    LibraryState state, {
+    bool notifySync = true,
+  }) async {
+    final generation = ++_packageGeneration;
+    if (widget.libraryPath.isEmpty || _awaitingScan || state.scanning) {
+      void clearPackages() {
+        _discoveringPackages = false;
+        _packageError = null;
+        _packages = LocalModelPackages(
+          packages: const [],
+          residualArtifacts: const [],
+        );
+      }
+
+      if (!mounted) return;
+      if (notifySync) {
+        setState(clearPackages);
+      } else {
+        clearPackages();
+      }
+      return;
     }
-    return _packageFuture!;
+    if (mounted) {
+      if (notifySync) {
+        setState(() {
+          _discoveringPackages = true;
+          _packageError = null;
+        });
+      } else {
+        _discoveringPackages = true;
+        _packageError = null;
+      }
+    }
+    try {
+      final result = await _discoverPackages(state);
+      if (!mounted || generation != _packageGeneration) return;
+      setState(() {
+        _discoveringPackages = false;
+        _packages = result;
+      });
+    } catch (error) {
+      if (!mounted || generation != _packageGeneration) return;
+      setState(() {
+        _discoveringPackages = false;
+        _packageError = error.toString();
+      });
+    }
   }
 
   Future<LocalModelPackages> _discoverPackages(LibraryState state) async {
@@ -377,186 +457,170 @@ class _LibraryPageState extends State<LibraryPage> {
   );
 
   @override
-  Widget build(BuildContext context) => StreamBuilder<LibraryState>(
-    stream: widget.library.changes,
-    initialData: widget.library.state,
-    builder: (context, snapshot) {
-      final state = snapshot.data!;
-      return FutureBuilder<LocalModelPackages>(
-        future: _packagesFor(state),
-        builder: (context, grouped) {
-          final busy = _deleting;
-          final scanning =
-              widget.libraryPath.isNotEmpty &&
-              (_awaitingScan ||
-                  state.scanning ||
-                  grouped.connectionState != ConnectionState.done);
-          final rows = <_ModelRow>[
-            for (final package
-                in scanning
-                    ? <LocalModelPackage>[]
-                    : grouped.data?.packages ?? <LocalModelPackage>[])
-              for (final variant in package.variants)
-                (package: package, variant: variant),
-          ];
-          final chosen = rows
-              .where((row) => _selected.contains(row.variant.id))
-              .toList();
-          final deleteIds = _deletableIds(rows, chosen);
-          final error =
-              _operationError ??
-              state.error ??
-              widget.publicRoutes?.error ??
-              (grouped.hasError ? grouped.error.toString() : null);
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Text('模型库', style: Theme.of(context).textTheme.headlineSmall),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: '扫描',
-                    onPressed: scanning || busy || widget.libraryPath.isEmpty
-                        ? null
-                        : () => setState(_scan),
-                    icon: const Icon(Icons.refresh, size: 20),
-                  ),
-                  const SizedBox(width: 6),
-                  OutlinedButton.icon(
-                    onPressed: deleteIds.isEmpty || scanning || busy
-                        ? null
-                        : () => _delete(deleteIds),
-                    icon: const Icon(Icons.delete_outline, size: 18),
-                    label: const Text('删除模型'),
-                  ),
-                ],
-              ),
-              if (error != null)
-                Padding(
-                  key: const Key('library-operation-error'),
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(
-                    error,
-                    style: Theme.of(context).textTheme.bodyMedium
-                        ?.copyWith(color: Theme.of(context).colorScheme.error),
-                  ),
-                ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: scanning
-                    ? const Center(
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : ManagementTable<_ModelRow>(
-                        id: 'models',
-                        items: rows,
-                        rowKey: (row) => row.variant.id,
-                        searchText: (row) =>
-                            '${row.package.name} ${row.variant.label} ${row.package.directoryPath} ${row.variant.files.map((file) => file.path).join(' ')}',
-                        emptyLabel: '没有匹配的模型包',
-                        columns: [
-                          ManagementColumn(
-                            label: '模型名',
-                            minWidth: 230,
-                            flex: 2,
-                            compare: (a, b) =>
-                                a.package.name.compareTo(b.package.name),
-                            cell: (row) => Row(
-                              children: [
-                                Checkbox(
-                                  value: _selected.contains(row.variant.id),
-                                  onChanged: busy
-                                      ? null
-                                      : (_) => _toggle(row.variant.id),
-                                ),
-                                Expanded(
-                                  child: Text(
-                                    row.package.name,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                            ),
+  Widget build(BuildContext context) {
+    final state = _libraryState;
+    final busy = _deleting;
+    final scanning =
+        widget.libraryPath.isNotEmpty &&
+        (_awaitingScan || state.scanning || _discoveringPackages);
+    final rows = <_ModelRow>[
+      for (final package
+          in scanning ? <LocalModelPackage>[] : _packages.packages)
+        for (final variant in package.variants)
+          (package: package, variant: variant),
+    ];
+    final chosen = rows
+        .where((row) => _selected.contains(row.variant.id))
+        .toList();
+    final deleteIds = _deletableIds(rows, chosen);
+    final error =
+        _operationError ??
+        state.error ??
+        widget.publicRoutes?.error ??
+        _packageError;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text('模型库', style: Theme.of(context).textTheme.headlineSmall),
+            const Spacer(),
+            IconButton(
+              tooltip: '扫描',
+              onPressed: scanning || busy || widget.libraryPath.isEmpty
+                  ? null
+                  : () => unawaited(_scan(notifyStart: true)),
+              icon: const Icon(Icons.refresh, size: 20),
+            ),
+            const SizedBox(width: 6),
+            OutlinedButton.icon(
+              onPressed: deleteIds.isEmpty || scanning || busy
+                  ? null
+                  : () => _delete(deleteIds),
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('删除模型'),
+            ),
+          ],
+        ),
+        if (error != null)
+          Padding(
+            key: const Key('library-operation-error'),
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(
+              error,
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: scanning
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+              : ManagementTable<_ModelRow>(
+                  id: 'models',
+                  items: rows,
+                  rowKey: (row) => row.variant.id,
+                  searchText: (row) =>
+                      '${row.package.name} ${row.variant.label} ${row.package.directoryPath} ${row.variant.files.map((file) => file.path).join(' ')}',
+                  emptyLabel: '没有匹配的模型包',
+                  columns: [
+                    ManagementColumn(
+                      label: '模型名',
+                      minWidth: 230,
+                      flex: 2,
+                      compare: (a, b) =>
+                          a.package.name.compareTo(b.package.name),
+                      cell: (row) => Row(
+                        children: [
+                          Checkbox(
+                            value: _selected.contains(row.variant.id),
+                            onChanged: busy
+                                ? null
+                                : (_) => _toggle(row.variant.id),
                           ),
-                          ManagementColumn(
-                            label: '格式',
-                            minWidth: 110,
-                            flex: 0,
-                            compare: (a, b) => a.variant.artifacts.first.format
-                                .compareTo(b.variant.artifacts.first.format),
-                            cell: (row) => Text(
-                              row.variant.artifacts
-                                  .map((asset) => asset.format)
-                                  .toSet()
-                                  .join(' / '),
+                          Expanded(
+                            child: Text(
+                              row.package.name,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
-                          ),
-                          ManagementColumn(
-                            label: '量化',
-                            minWidth: 110,
-                            flex: 0,
-                            compare: (a, b) =>
-                                (a.variant.artifacts.first.quantization ?? '')
-                                    .compareTo(
-                                      b.variant.artifacts.first.quantization ??
-                                          '',
-                                    ),
-                            cell: (row) => Text(
-                              row.variant.artifacts.first.quantization ?? '—',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          ManagementColumn(
-                            label: '大小',
-                            minWidth: 100,
-                            flex: 0,
-                            compare: (a, b) => a.variant.sizeBytes.compareTo(
-                              b.variant.sizeBytes,
-                            ),
-                            cell: (row) => Text(_size(row.variant.sizeBytes)),
-                          ),
-                          ManagementColumn(
-                            label: '所在目录',
-                            minWidth: 230,
-                            flex: 3,
-                            compare: (a, b) => a.package.directoryPath
-                                .compareTo(b.package.directoryPath),
-                            cell: (row) => Tooltip(
-                              message: row.package.directoryPath,
-                              child: Text(
-                                row.package.directoryPath,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                          ManagementColumn(
-                            label: '操作',
-                            minWidth: 200,
-                            flex: 0,
-                            cell: (row) => _tableActions(row, rows, busy),
                           ),
                         ],
                       ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  '${rows.length} 个模型变体 · 已选 ${chosen.length} 个',
-                  style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    ManagementColumn(
+                      label: '格式',
+                      minWidth: 110,
+                      flex: 0,
+                      compare: (a, b) => a.variant.artifacts.first.format
+                          .compareTo(b.variant.artifacts.first.format),
+                      cell: (row) => Text(
+                        row.variant.artifacts
+                            .map((asset) => asset.format)
+                            .toSet()
+                            .join(' / '),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ManagementColumn(
+                      label: '量化',
+                      minWidth: 110,
+                      flex: 0,
+                      compare: (a, b) =>
+                          (a.variant.artifacts.first.quantization ?? '')
+                              .compareTo(
+                                b.variant.artifacts.first.quantization ?? '',
+                              ),
+                      cell: (row) => Text(
+                        row.variant.artifacts.first.quantization ?? '—',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ManagementColumn(
+                      label: '大小',
+                      minWidth: 100,
+                      flex: 0,
+                      compare: (a, b) =>
+                          a.variant.sizeBytes.compareTo(b.variant.sizeBytes),
+                      cell: (row) => Text(_size(row.variant.sizeBytes)),
+                    ),
+                    ManagementColumn(
+                      label: '所在目录',
+                      minWidth: 230,
+                      flex: 3,
+                      compare: (a, b) => a.package.directoryPath.compareTo(
+                        b.package.directoryPath,
+                      ),
+                      cell: (row) => Tooltip(
+                        message: row.package.directoryPath,
+                        child: Text(
+                          row.package.directoryPath,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    ManagementColumn(
+                      label: '操作',
+                      minWidth: 200,
+                      flex: 0,
+                      cell: (row) => _tableActions(row, rows, busy),
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          );
-        },
-      );
-    },
-  );
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            '${rows.length} 个模型变体 · 已选 ${chosen.length} 个',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      ],
+    );
+  }
 
   void _toggle(String id) => setState(() {
     if (!_selected.add(id)) _selected.remove(id);

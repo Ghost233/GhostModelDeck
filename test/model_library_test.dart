@@ -1899,6 +1899,66 @@ void main() {
       await root.delete(recursive: true);
     }
   }, timeout: const Timeout(Duration(seconds: 30)));
+
+  test('scan isolates unreadable files, skips transfer artifacts, and delete skips unverified hashing', () async {
+    final root = await Directory.systemTemp.createTemp('jev-library-t10-');
+    final unreadable = File('${root.path}/unreadable.gguf');
+    addTearDown(() async {
+      if (await unreadable.exists()) {
+        await Process.run('chmod', ['644', unreadable.path]);
+      }
+      await root.delete(recursive: true);
+    });
+    final good = await _writeGguf(
+      root,
+      'good/model.gguf',
+      metadata: _kevMetadata(),
+      tensors: _kevTensors(),
+    );
+    await File('${root.path}/good/model.gguf.part').writeAsBytes([1, 2, 3]);
+    await File('${root.path}/good/downloading_temp').writeAsBytes([1, 2, 3]);
+    await Directory('${root.path}/.git').create(recursive: true);
+    await _writeGguf(
+      root,
+      '.git/ignored.gguf',
+      metadata: _kevMetadata(),
+      tensors: _kevTensors(),
+    );
+    await unreadable.writeAsBytes([0x47, 0x47, 0x55, 0x46]);
+    await Process.run('chmod', ['000', unreadable.path]);
+
+    final library = ModelLibrary();
+    addTearDown(library.close);
+    final found = await library.scan(root);
+    expect(found.any((a) => a.files.single.path == good.path), isTrue);
+    expect(
+      found.any(
+        (a) => a.files.any(
+          (f) => f.path.contains('.git') || f.path == unreadable.path,
+        ),
+      ),
+      isFalse,
+    );
+    final goodAsset = found.singleWhere(
+      (a) => a.files.single.path == good.path,
+    );
+    expect(goodAsset.files.single.sha256, isNull);
+    expect(library.state.error, contains('无法读取文件'));
+
+    // Failed verify() preserves previous artifacts.
+    await expectLater(
+      library.verify(['nonexistent-id']),
+      throwsA(isA<LibraryException>()),
+    );
+    expect(library.state.artifacts, hasLength(found.length));
+
+    // prepareDeletion on unverified file checks metadata/inode without hashing.
+    final plan = await library.prepareDeletion([goodAsset.id]);
+    expect(plan.files.single.sha256, isNull);
+    expect(plan.files.single.inode, isNotNull);
+    expect(await library.delete(plan, confirmed: true), DeletionResult.deleted);
+    expect(await good.exists(), isFalse);
+  });
 }
 
 void _churnFile(List<Object> args) {

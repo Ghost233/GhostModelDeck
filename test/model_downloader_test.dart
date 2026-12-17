@@ -1065,6 +1065,173 @@ void main() {
       expect(await fixture.existing.readAsString(), 'foreign');
     },
   );
+
+  test('falls back cleanly when link(2) returns ENOTSUP or EXDEV and keeps downloader reusable after rollback', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      request.response.headers.set('x-repo-commit', _revision);
+      request.response.headers.set(HttpHeaders.etagHeader, '"v1"');
+      request.response.contentLength = 6;
+      request.response.add(utf8.encode('abcdef'));
+      await request.response.close();
+    });
+
+    final repo = HfRepositoryFiles(
+      summary: const HfRepositorySummary(id: 'publisher/model'),
+      revision: _revision,
+      requestedRevision: 'main',
+      source: Uri.parse('http://127.0.0.1:${server.port}'),
+      files: const [
+        HfModelFile(
+          path: 'model-Q8_0.gguf',
+          sizeBytes: 6,
+          isLfs: true,
+          sha256: 'bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721',
+        ),
+        HfModelFile(
+          path: 'mmproj-BF16.gguf',
+          sizeBytes: 6,
+          isLfs: true,
+          sha256: 'bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721',
+        ),
+        HfModelFile(
+          path: 'mmproj-F16.gguf',
+          sizeBytes: 6,
+          isLfs: true,
+          sha256: 'bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721',
+        ),
+      ],
+    );
+
+    for (final errno in [45, 18]) {
+      final dir = await Directory.systemTemp.createTemp('gmd-dl-errno-');
+      addTearDown(() => dir.delete(recursive: true));
+      final dl = ModelDownloader(
+        hfEndpoint: Uri.parse('http://127.0.0.1:${server.port}'),
+        linkFile: (_, _) => errno,
+      );
+      addTearDown(dl.close);
+      final pkg = ModelPackage.discover(repo).single;
+      final selection = pkg.selectVariant(
+        pkg.variants.single.id,
+        projectorPath: 'mmproj-F16.gguf',
+      );
+      await dl.downloadPackage(
+        selection: selection,
+        currentRepository: repo,
+        libraryDirectory: dir,
+      );
+      expect(dl.state.status, DownloadStatus.installed);
+      expect(dl.acceptsDownloads, isTrue);
+      expect(
+        await File('${dir.path}/publisher/model/model-Q8_0.gguf').exists(),
+        isTrue,
+      );
+      expect(
+        await File('${dir.path}/publisher/model/mmproj-F16.gguf').exists(),
+        isTrue,
+      );
+      expect(
+        await File('${dir.path}/publisher/model/mmproj-BF16.gguf').exists(),
+        isFalse,
+      );
+    }
+  });
+
+  test('rejects weak ETag for resume and accepts HTTP 416 matching content-range bytes */N', () async {
+    final weakFixture = await _PartialFixture.create(
+      initialBytes: 'abc',
+      initialEtag: 'W/"weak-v1"',
+    );
+    addTearDown(weakFixture.dispose);
+    await weakFixture.cancelFirstTransfer();
+    await weakFixture.downloader.download(
+      repository: weakFixture.repository,
+      selectedFilePaths: {'model.gguf'},
+      libraryDirectory: weakFixture.directory,
+    );
+    expect(weakFixture.downloader.state.status, DownloadStatus.restartRequired);
+
+    // Test HTTP 416 bytes */6 when partial file already has all 6 bytes.
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final dir = await Directory.systemTemp.createTemp('gmd-dl-416-');
+    addTearDown(() => dir.delete(recursive: true));
+    final dl = ModelDownloader(
+      hfEndpoint: Uri.parse('http://127.0.0.1:${server.port}'),
+    );
+    addTearDown(dl.close);
+    final repo = HfRepositoryFiles(
+      summary: const HfRepositorySummary(id: 'publisher/model'),
+      revision: _revision,
+      requestedRevision: 'main',
+      source: Uri.parse('http://127.0.0.1:${server.port}'),
+      files: const [
+        HfModelFile(
+          path: 'model.gguf',
+          isLfs: true,
+          sha256: 'bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721',
+        ),
+      ],
+    );
+    var reqCount = 0;
+    final release = Completer<void>();
+    server.listen((request) async {
+      reqCount++;
+      request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+      request.response.headers.set('x-repo-commit', _revision);
+      request.response.headers.set(HttpHeaders.etagHeader, '"asset-v1"');
+      if (reqCount == 1) {
+        request.response.bufferOutput = false;
+        request.response.contentLength = 6;
+        request.response.add(utf8.encode('abcdef'));
+        await request.response.flush();
+        await release.future;
+      } else {
+        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        request.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes */6',
+        );
+        request.response.contentLength = 0;
+      }
+      try {
+        await request.response.close();
+      } on IOException {
+        // Client aborted on cancel.
+      }
+    });
+    final received = Completer<void>();
+    final sub = dl.changes.listen((s) {
+      if (s.status == DownloadStatus.downloading &&
+          s.downloadedBytes == 6 &&
+          !received.isCompleted) {
+        dl.cancel();
+        received.complete();
+      }
+    });
+    final first = dl.download(
+      repository: repo,
+      selectedFilePaths: {'model.gguf'},
+      libraryDirectory: dir,
+    );
+    await received.future.timeout(const Duration(seconds: 5));
+    await first.timeout(const Duration(seconds: 5));
+    await sub.cancel();
+    release.complete();
+
+    await dl.download(
+      repository: repo,
+      selectedFilePaths: {'model.gguf'},
+      libraryDirectory: dir,
+    );
+    expect(dl.state.status, DownloadStatus.installed);
+    expect(
+      await File('${dir.path}/publisher/model/model.gguf').readAsString(),
+      'abcdef',
+    );
+  });
 }
 
 class _PartialFixture {

@@ -1,12 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:ffi/ffi.dart';
 
 import 'hf_model_browser.dart';
+import 'model_io_worker.dart';
 import 'model_package.dart';
 
 enum DownloadSource { hf, lmStudio }
@@ -65,16 +64,25 @@ class DownloadState {
 
 /// Application entry for fixed-revision asset downloads and installations.
 class ModelDownloader {
-  ModelDownloader({Uri? hfEndpoint, Uri? lmStudioEndpoint})
-    : _hfEndpoint = hfEndpoint ?? Uri.parse('https://huggingface.co'),
-      _lmStudioEndpoint =
-          lmStudioEndpoint ??
-          Uri.parse('https://search.lmstudio.ai/v1/hf-proxy/');
+  ModelDownloader({
+    Uri? hfEndpoint,
+    Uri? lmStudioEndpoint,
+    int Function(String from, String to)? linkFile,
+  }) : _hfEndpoint = hfEndpoint ?? Uri.parse('https://huggingface.co'),
+       _lmStudioEndpoint =
+           lmStudioEndpoint ??
+           Uri.parse('https://search.lmstudio.ai/v1/hf-proxy/'),
+       _linkFile = linkFile ?? linkFileWithErrno;
 
   final Uri _hfEndpoint;
   final Uri _lmStudioEndpoint;
-  final _changes = StreamController<DownloadState>.broadcast(sync: true);
+  final int Function(String from, String to) _linkFile;
+  final _changes = StreamController<DownloadState>.broadcast();
   DownloadState _state = const DownloadState();
+  DateTime? _lastProgressEmit;
+  Timer? _progressTimer;
+  DownloadState? _lastEmittedState;
+  bool _hasPendingProgress = false;
   HttpClient? _client;
   HttpClientRequest? _request;
   StreamIterator<List<int>>? _body;
@@ -122,6 +130,7 @@ class ModelDownloader {
     required bool restart,
   }) async {
     if (_closed || _state.isActive) return;
+    _cleanupFailure = null;
     _packageSelection = selection;
     _source = source;
     _reusedExisting = false;
@@ -149,7 +158,16 @@ class ModelDownloader {
       if (packages.length != 1) {
         throw const _DownloadFailure(DownloadStatus.failed, '模型包已变化');
       }
-      final current = packages.single.selectVariant(selection.variant.id);
+      final current = packages.single.selectVariant(
+        selection.variant.id,
+        projectorPath: selection.variant.selectedProjectorPath,
+        includeProjector:
+            selection.variant.selectedProjectorPath != null ||
+            selection.variant.files.any(
+              (f) => f.path.split('/').last.toLowerCase().startsWith('mmproj'),
+            ) ||
+            selection.variant.availableProjectors.isEmpty,
+      );
       if (!current.variant.canDownload ||
           jsonEncode(_fileIdentity(current.variant.files)) !=
               jsonEncode(_fileIdentity(selection.variant.files))) {
@@ -212,6 +230,7 @@ class ModelDownloader {
 
   Future<void> _run(Future<void> Function() action) {
     if (_closed || _operation != null) return Future<void>.value();
+    _cleanupFailure = null;
     final operation = Completer<void>();
     _operation = operation.future;
     unawaited(
@@ -238,6 +257,7 @@ class ModelDownloader {
     ModelPackageSelection? packageSelection,
   }) async {
     if (_closed || (packageSelection == null && _state.isActive)) return;
+    _cleanupFailure = null;
     _packageSelection = packageSelection;
     _source = source;
     _reusedExisting = false;
@@ -272,7 +292,18 @@ class ModelDownloader {
       if (selected.length != selectedFilePaths.length) {
         throw const FormatException('所选文件不属于此版本');
       }
-      final files = resolveAssetFiles(repository.files, selected);
+      final files = resolveAssetFiles(
+        repository.files,
+        selected,
+        projectorPath: packageSelection?.variant.selectedProjectorPath,
+        includeProjector:
+            packageSelection == null ||
+            packageSelection.variant.selectedProjectorPath != null ||
+            packageSelection.variant.files.any(
+              (f) => f.path.split('/').last.toLowerCase().startsWith('mmproj'),
+            ) ||
+            packageSelection.variant.availableProjectors.isEmpty,
+      );
       for (final file in files) {
         validateAssetPath(file.path);
       }
@@ -371,6 +402,7 @@ class ModelDownloader {
           );
         }
         final saved = fileSnapshots[file.path] as Map<String, dynamic>? ?? {};
+        fileSnapshots[file.path] = saved;
         if (saved['invalid'] == true) {
           throw const _DownloadFailure(
             DownloadStatus.restartRequired,
@@ -399,7 +431,6 @@ class ModelDownloader {
           _downloadedBytes += cachedSize;
           _publish(DownloadStatus.downloading);
         } else {
-          fileSnapshots[file.path] = saved;
           await _receive(
             file,
             partial,
@@ -411,10 +442,10 @@ class ModelDownloader {
         _checkCancelled();
         _publish(DownloadStatus.verifying);
         final size = await partial.length();
-        final digest = (await sha256.bind(partial.openRead()).first).toString();
+        final digest = await sha256FileInIsolate(partial.path);
         final checksGitBlob = file.isLfs == false && file.blobId != null;
         final gitDigest = checksGitBlob
-            ? (await sha1.bind(_gitBlobBytes(partial, size)).first).toString()
+            ? await gitBlobSha1FileInIsolate(partial.path, size)
             : null;
         if ((file.sizeBytes != null && size != file.sizeBytes) ||
             (file.sha256 != null && digest != file.sha256!.toLowerCase()) ||
@@ -573,6 +604,13 @@ class ModelDownloader {
         }
         final slash = file.path.lastIndexOf('/');
         final prefix = slash < 0 ? '' : file.path.substring(0, slash + 1);
+        for (final companion in resolveAssetFiles(repository.files, [
+          file,
+        ], requiredSidecars: true)) {
+          if (!files.any((item) => item.path == companion.path)) {
+            files.add(companion);
+          }
+        }
         for (final weight in weights.values.toSet().cast<String>()) {
           validateAssetPath(weight);
           final matches = repository.files.where(
@@ -687,14 +725,14 @@ class ModelDownloader {
       final size = await target.length();
       _downloadedBytes += size;
       _publish(DownloadStatus.verifying);
-      final digest = (await sha256.bind(target.openRead()).first).toString();
+      final digest = await sha256FileInIsolate(target.path);
       final known = (manifest?['files'] as List?)
           ?.where((record) => record is Map && record['path'] == relative)
           .toList();
       final saved = known?.length == 1 ? known!.single as Map : null;
       final checksGit = file.isLfs == false && file.blobId != null;
       final gitDigest = checksGit
-          ? (await sha1.bind(_gitBlobBytes(target, size)).first).toString()
+          ? await gitBlobSha1FileInIsolate(target.path, size)
           : null;
       if ((file.sizeBytes != null && size != file.sizeBytes) ||
           (file.sha256 != null && digest != file.sha256!.toLowerCase()) ||
@@ -725,28 +763,38 @@ class ModelDownloader {
     if (manifest == null) {
       await _directory(root, '.ghostmodeldeck/installations');
       final temporary = File('${manifestFile.path}.new');
-      await temporary.writeAsString(
-        jsonEncode({
-          'version': 1,
-          'id': id,
-          'repoId': repository.summary.id,
-          'revision': repository.revision,
-          'source': 'local',
-          'requestedSource': _source?.name,
-          'reusedExisting': true,
-          'sourceTransferPerformed': false,
-          'license': repository.summary.license,
-          'metadataEndpoint': repository.source.toString(),
-          'files': records,
-        }),
-        flush: true,
-      );
-      _checkCancelled();
-      if (_linkFile(temporary, manifestFile) != 0) {
-        await temporary.delete();
-        throw const _DownloadFailure(DownloadStatus.conflict, '安装记录已存在，未覆盖');
+      try {
+        await temporary.writeAsString(
+          jsonEncode({
+            'version': 1,
+            'id': id,
+            'repoId': repository.summary.id,
+            'revision': repository.revision,
+            'source': 'local',
+            'requestedSource': _source?.name,
+            'reusedExisting': true,
+            'sourceTransferPerformed': false,
+            'license': repository.summary.license,
+            'metadataEndpoint': repository.source.toString(),
+            'files': records,
+          }),
+          flush: true,
+        );
+        _checkCancelled();
+        await _placeFile(
+          temporary,
+          manifestFile,
+          conflictMessage: '安装记录已存在，未覆盖',
+        );
+      } finally {
+        if (await temporary.exists()) {
+          try {
+            await temporary.delete();
+          } on FileSystemException {
+            // Best-effort cleanup of temporary receipt file.
+          }
+        }
       }
-      await temporary.delete();
     }
     _source = switch (manifest?['source']) {
       'hf' => DownloadSource.hf,
@@ -830,10 +878,7 @@ class ModelDownloader {
     _checkCancelled();
     final validator = saved['etag'];
     if (offset > 0 &&
-        (saved['acceptsRanges'] != true ||
-            validator is! String ||
-            !validator.startsWith('"') ||
-            !validator.endsWith('"'))) {
+        (saved['acceptsRanges'] != true || !_isStrongEtag(validator))) {
       throw const _DownloadFailure(
         DownloadStatus.restartRequired,
         '此来源没有可验证的续传能力；需要重新下载',
@@ -865,6 +910,30 @@ class ModelDownloader {
       throw const _DownloadFailure(DownloadStatus.failed, '来源返回了压缩内容，无法验证文件字节');
     }
     if (offset > 0) {
+      if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+        final totalMatch = RegExp(r'^bytes \*/(\d+)$').firstMatch(
+          response.headers.value(HttpHeaders.contentRangeHeader) ?? '',
+        );
+        final total = totalMatch == null
+            ? null
+            : int.parse(totalMatch.group(1)!);
+        if (total == offset &&
+            (saved['totalBytes'] == null || saved['totalBytes'] == offset) &&
+            (file.sizeBytes == null || file.sizeBytes == offset) &&
+            (etag == null || etag == validator)) {
+          await response.drain<void>().timeout(
+            const Duration(seconds: 5),
+            onTimeout: () {},
+          );
+          saved['totalBytes'] = offset;
+          await save();
+          return;
+        }
+        throw const _DownloadFailure(
+          DownloadStatus.restartRequired,
+          '来源未保持版本或未正确响应 Range；保留片段',
+        );
+      }
       final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(
         response.headers.value(HttpHeaders.contentRangeHeader) ?? '',
       );
@@ -902,7 +971,7 @@ class ModelDownloader {
           '来源返回的文件大小与版本清单不一致',
         );
       }
-      saved['etag'] = etag;
+      saved['etag'] = _isStrongEtag(etag) ? etag : null;
       saved['acceptsRanges'] =
           response.headers
               .value(HttpHeaders.acceptRangesHeader)
@@ -948,7 +1017,7 @@ class ModelDownloader {
     File manifest,
     String id,
   ) async {
-    final linked = <(File, File)>[];
+    final placed = <(File, File, _PlacementMode)>[];
     try {
       for (var i = 0; i < staged.length; i++) {
         _checkCancelled();
@@ -961,8 +1030,7 @@ class ModelDownloader {
         );
         if (type == FileSystemEntityType.file &&
             await target.length() == records[i]['sizeBytes'] &&
-            (await sha256.bind(target.openRead()).first).toString() ==
-                records[i]['sha256']) {
+            await sha256FileInIsolate(target.path) == records[i]['sha256']) {
           continue;
         }
         if (type != FileSystemEntityType.notFound) {
@@ -971,13 +1039,12 @@ class ModelDownloader {
             '同名正式文件内容不同或目标为目录/链接，未覆盖',
           );
         }
-        if (_linkFile(staged[i], target) != 0) {
-          throw const _DownloadFailure(
-            DownloadStatus.conflict,
-            '同名正式文件已存在，未覆盖',
-          );
-        }
-        linked.add((staged[i], target));
+        final mode = await _placeFile(
+          staged[i],
+          target,
+          conflictMessage: '同名正式文件已存在，未覆盖',
+        );
+        placed.add((staged[i], target, mode));
       }
       _checkCancelled();
       await _directory(root, '.ghostmodeldeck/installations');
@@ -985,23 +1052,87 @@ class ModelDownloader {
       final target = File(
         '${root.path}/.ghostmodeldeck/installations/$id.json',
       );
-      if (_linkFile(manifest, target) != 0) {
-        throw const _DownloadFailure(DownloadStatus.conflict, '安装记录已存在，未覆盖');
-      }
+      await _placeFile(manifest, target, conflictMessage: '安装记录已存在，未覆盖');
     } catch (_) {
       await _cleanUp([
-        for (final (temporary, target) in linked.reversed)
+        for (final (temporary, target, mode) in placed.reversed)
           () async {
-            if (await FileSystemEntity.identical(temporary.path, target.path)) {
-              await target.delete();
+            switch (mode) {
+              case _PlacementMode.linked:
+                if (await FileSystemEntity.identical(
+                  temporary.path,
+                  target.path,
+                )) {
+                  await target.delete();
+                }
+              case _PlacementMode.moved:
+                if (await target.exists() && !await temporary.exists()) {
+                  await target.rename(temporary.path);
+                }
+              case _PlacementMode.copied:
+                if (await target.exists()) {
+                  await target.delete();
+                }
             }
           },
-      ]);
+      ], terminal: true);
       rethrow;
     }
   }
 
-  Future<void> _cleanUp(Iterable<FutureOr<void> Function()> releases) async {
+  Future<_PlacementMode> _placeFile(
+    File source,
+    File target, {
+    required String conflictMessage,
+  }) async {
+    final errno = _linkFile(source.path, target.path);
+    if (errno == 0) return _PlacementMode.linked;
+    if (errno == 17) {
+      throw _DownloadFailure(DownloadStatus.conflict, conflictMessage);
+    }
+    const unsupportedLinkErrnos = {1, 18, 22, 31, 45, 102};
+    if (!unsupportedLinkErrnos.contains(errno)) {
+      throw _DownloadFailure(DownloadStatus.failed, '写入目标文件失败 (errno=$errno)');
+    }
+    if (await FileSystemEntity.type(target.path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw _DownloadFailure(DownloadStatus.conflict, conflictMessage);
+    }
+    if (errno != 18) {
+      try {
+        await source.rename(target.path);
+        return _PlacementMode.moved;
+      } on FileSystemException catch (error) {
+        if (error.osError?.errorCode != 18) rethrow;
+      }
+    }
+    final baseName = target.uri.pathSegments.last;
+    final temp = File(
+      '${target.parent.path}/.gmd-copy-${DateTime.now().microsecondsSinceEpoch}-$baseName.tmp',
+    );
+    try {
+      await source.copy(temp.path);
+      if (await FileSystemEntity.type(target.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw _DownloadFailure(DownloadStatus.conflict, conflictMessage);
+      }
+      await temp.rename(target.path);
+      return _PlacementMode.copied;
+    } finally {
+      if (await temp.exists()) {
+        try {
+          await temp.delete();
+        } on FileSystemException {
+          // Best-effort cleanup of copy temp file.
+        }
+      }
+    }
+  }
+
+  Future<void> _cleanUp(
+    Iterable<FutureOr<void> Function()> releases, {
+    bool terminal = false,
+  }) async {
     for (final release in releases) {
       try {
         await release();
@@ -1009,10 +1140,12 @@ class ModelDownloader {
         _cleanupFailure ??= error is _DownloadCleanupFailure
             ? error
             : _DownloadCleanupFailure(error);
-        _closed = true;
+        if (terminal) _closed = true;
       }
     }
-    if (_cleanupFailure != null) throw _cleanupFailure!;
+    final failure = _cleanupFailure;
+    if (!_closed) _cleanupFailure = null;
+    if (failure != null) throw failure;
   }
 
   void _checkCancelled() {
@@ -1044,6 +1177,53 @@ class ModelDownloader {
       source: _source,
       reusedExisting: _reusedExisting,
     );
+    final isFirstChunk =
+        _lastEmittedState?.downloadedBytes == 0 && _downloadedBytes > 0;
+    final isProgressOnly =
+        status == DownloadStatus.downloading &&
+        error == null &&
+        _lastEmittedState?.status == DownloadStatus.downloading &&
+        _lastEmittedState?.currentFile == _currentFile &&
+        (_totalBytes == null || _downloadedBytes < _totalBytes!) &&
+        _downloadedBytes != _lastEmittedState?.downloadedBytes &&
+        !isFirstChunk;
+    if (!isProgressOnly) {
+      _progressTimer?.cancel();
+      _progressTimer = null;
+      _hasPendingProgress = false;
+      _lastProgressEmit = status == DownloadStatus.downloading
+          ? DateTime.now()
+          : null;
+      _lastEmittedState = _state;
+      _changes.add(_state);
+      return;
+    }
+    final now = DateTime.now();
+    final elapsed = _lastProgressEmit == null
+        ? const Duration(milliseconds: 100)
+        : now.difference(_lastProgressEmit!);
+    if (elapsed >= const Duration(milliseconds: 100)) {
+      _progressTimer?.cancel();
+      _progressTimer = null;
+      _hasPendingProgress = false;
+      _lastProgressEmit = now;
+      _lastEmittedState = _state;
+      _changes.add(_state);
+      return;
+    }
+    _hasPendingProgress = true;
+    _progressTimer ??= Timer(
+      const Duration(milliseconds: 100) - elapsed,
+      _flushProgress,
+    );
+  }
+
+  void _flushProgress() {
+    _progressTimer = null;
+    if (_changes.isClosed || !_hasPendingProgress) return;
+    _hasPendingProgress = false;
+    _lastProgressEmit = DateTime.now();
+    _lastEmittedState = _state;
     _changes.add(_state);
   }
 
@@ -1065,7 +1245,6 @@ class ModelDownloader {
         release();
       } catch (error) {
         _cleanupFailure ??= _DownloadCleanupFailure(error);
-        _closed = true;
       }
     }
   }
@@ -1076,7 +1255,13 @@ class ModelDownloader {
 
   Future<void> _finishClosing() async {
     _closed = true;
-    await _cleanUp([cancel, () async => await _operation, _changes.close]);
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    await _cleanUp([
+      cancel,
+      () async => await _operation,
+      _changes.close,
+    ], terminal: true);
   }
 }
 
@@ -1099,10 +1284,13 @@ Future<void> _saveSnapshot(File file, Map<String, dynamic> snapshot) async {
   await temporary.rename(file.path);
 }
 
-Stream<List<int>> _gitBlobBytes(File file, int size) async* {
-  yield utf8.encode('blob $size\u0000');
-  yield* file.openRead();
-}
+enum _PlacementMode { linked, moved, copied }
+
+bool _isStrongEtag(Object? value) =>
+    value is String &&
+    value.length >= 2 &&
+    value.startsWith('"') &&
+    value.endsWith('"');
 
 Future<Directory> _directory(Directory root, String relative) async {
   var current = root;
@@ -1119,23 +1307,6 @@ Future<Directory> _directory(Directory root, String relative) async {
     await current.create();
   }
   return current;
-}
-
-final _posixLink = DynamicLibrary.process()
-    .lookupFunction<
-      Int32 Function(Pointer<Utf8>, Pointer<Utf8>),
-      int Function(Pointer<Utf8>, Pointer<Utf8>)
-    >('link');
-
-int _linkFile(File source, File target) {
-  final from = source.path.toNativeUtf8();
-  final to = target.path.toNativeUtf8();
-  try {
-    return _posixLink(from, to);
-  } finally {
-    malloc.free(from);
-    malloc.free(to);
-  }
 }
 
 class _DownloadFailure implements Exception {

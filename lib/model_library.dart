@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
 import 'hf_model_browser.dart';
+import 'model_io_worker.dart';
 
 enum AssetKind { decision, chat, embedding, adapter, encoder, unknown }
 
@@ -79,6 +81,8 @@ class LibraryFile {
     this.modifiedAtUtc,
     this.prefixSha256,
     this.prefixBytes = 0,
+    this.device,
+    this.inode,
   });
   final String path;
 
@@ -90,6 +94,8 @@ class LibraryFile {
   final DateTime? modifiedAtUtc;
   final String? prefixSha256;
   final int prefixBytes;
+  final int? device;
+  final int? inode;
   FingerprintKind get fingerprintKind =>
       sha256 == null ? FingerprintKind.inventory : FingerprintKind.fullContent;
 }
@@ -155,6 +161,7 @@ class ModelLibrary {
     List<Directory> directories, {
     bool verifyFiles = false,
   }) async {
+    if (_deleting) throw const LibraryException('请等待当前操作完成');
     if (directories.length == 1) {
       return scan(directories.single, verifyFiles: verifyFiles);
     }
@@ -283,140 +290,30 @@ class ModelLibrary {
     Set<String>? fullPaths,
     Set<String>? selectedIds,
   }) async {
+    if (_deleting) throw const LibraryException('请等待当前操作完成');
     final generation = ++_generation;
     final previous = state;
-    _publish(LibraryState(rootPath: root.absolute.path, scanning: true));
+    final preservedArtifacts = selectedIds != null
+        ? previous.artifacts
+        : const <LibraryArtifact>[];
+    _publish(
+      LibraryState(
+        rootPath: root.absolute.path,
+        artifacts: preservedArtifacts,
+        scanning: true,
+      ),
+    );
     try {
-      final rootPath = await root.resolveSymbolicLinks();
-      final discovered = <_ScannedFile>[];
-      final allFiles = <String, File>{};
-      final records = <String, LibraryFile>{};
-      final prefixes = <String, (String, int)>{};
-      final linkTargets = <String, String>{};
-      Future<LibraryFile> record(String path) async {
-        if (records.containsKey(path)) return records[path]!;
-        final file = allFiles[path]!;
-        await _requireModelFile(rootPath, path, target: linkTargets[path]);
-        final stat = await file.stat();
-        final fingerprint = verifyFiles || fullPaths?.contains(path) == true
-            ? (await sha256.bind(file.openRead()).first).toString()
-            : null;
-        await _requireModelFile(rootPath, path, target: linkTargets[path]);
-        final after = await file.stat();
-        if (stat.size != after.size || stat.modified != after.modified) {
-          throw const LibraryException('文件在扫描期间变化，请重新扫描');
-        }
-        return records[path] = LibraryFile(
-          path: path,
-          linkTarget: linkTargets[path],
-          sizeBytes: stat.size,
-          sha256: fingerprint,
-          modifiedAtUtc: stat.modified.toUtc(),
-          prefixSha256: prefixes[path]?.$1,
-          prefixBytes: prefixes[path]?.$2 ?? 0,
-        );
-      }
-
-      await for (final entity in Directory(
-        rootPath,
-      ).list(recursive: true, followLinks: false)) {
-        if ((entity is! File && entity is! Link) ||
-            entity.path.startsWith('$rootPath/.ghostmodeldeck/')) {
-          continue;
-        }
-        if (entity is Link) {
-          if (await FileSystemEntity.type(entity.path) !=
-              FileSystemEntityType.file) {
-            continue;
-          }
-          linkTargets[entity.path] = await entity.resolveSymbolicLinks();
-        }
-        final file = File(entity.path);
-        allFiles[entity.path] = file;
-        if (fullPaths != null && !fullPaths.contains(entity.path)) continue;
-        await _requireModelFile(
-          rootPath,
-          entity.path,
-          target: linkTargets[entity.path],
-        );
-        final stat = await file.stat();
-        final reader = await file.open();
-        late Uint8List prefix;
-        _Inspection? inspection;
-        try {
-          prefix = await reader.read(stat.size < 65536 ? stat.size : 65536);
-          inspection = _inspect(prefix, stat.size);
-          while (inspection?.needsMoreBytes == true &&
-              prefix.length < stat.size &&
-              prefix.length < _headerLimit) {
-            var next = prefix.length * 4;
-            if (inspection!.format == 'Safetensors' && prefix.length >= 8) {
-              next =
-                  ByteData.sublistView(prefix).getUint64(0, Endian.little) + 8;
-            }
-            if (next > _headerLimit) next = _headerLimit;
-            if (next > stat.size) next = stat.size;
-            final extra = await reader.read(next - prefix.length);
-            if (extra.isEmpty) break;
-            prefix =
-                (BytesBuilder()
-                      ..add(prefix)
-                      ..add(extra))
-                    .toBytes();
-            inspection = _inspect(prefix, stat.size);
-          }
-        } finally {
-          await reader.close();
-        }
-        prefixes[entity.path] = (
-          sha256.convert(prefix).toString(),
-          prefix.length,
-        );
-        if (inspection == null) continue;
-        discovered.add(_ScannedFile(await record(entity.path), inspection));
-      }
-      discovered.sort((a, b) => a.file.path.compareTo(b.file.path));
-      final groupFiles = fullPaths == null
-          ? allFiles
-          : {
-              for (final entry in allFiles.entries)
-                if (fullPaths.contains(entry.key)) entry.key: entry.value,
-            };
-      final safetensors = await _groupSafetensors(
-        discovered,
-        groupFiles,
-        record,
-      );
-      final artifacts = [
-        ..._groupGguf(
-          discovered
-              .where((file) => !safetensors.consumed.contains(file.file.path))
-              .toList(),
+      final rawRootPath = root.path;
+      final scanResult = await Isolate.run(
+        () => _scanRootSync(
+          rawRootPath,
+          verifyFiles: verifyFiles,
+          fullPaths: fullPaths,
         ),
-        ...safetensors.artifacts,
-      ]..sort((a, b) => a.files.first.path.compareTo(b.files.first.path));
-      final withManifests = await _applyManifests(
-        rootPath,
-        artifacts,
-        allFiles,
-        record,
-        {
-          for (final file in discovered)
-            if (file.inspection.format == 'GGUF' ||
-                file.inspection.format == 'Safetensors')
-              file.file.path,
-        },
       );
-      final unique = <String, LibraryArtifact>{};
-      for (final artifact in withManifests) {
-        final previous = unique[artifact.id];
-        if (previous == null ||
-            previous.files.every((file) => file.linkTarget == null) &&
-                artifact.files.any((file) => file.linkTarget != null)) {
-          unique[artifact.id] = artifact;
-        }
-      }
-      final verified = unique.values.toList();
+      final rootPath = scanResult.rootPath;
+      final verified = scanResult.artifacts;
       if (generation == _generation) {
         final displayed =
             selectedIds == null
@@ -430,20 +327,36 @@ class ModelLibrary {
               ..sort(
                 (a, b) => a.files.first.path.compareTo(b.files.first.path),
               );
-        _publish(LibraryState(rootPath: rootPath, artifacts: displayed));
+        _publish(
+          LibraryState(
+            rootPath: rootPath,
+            artifacts: displayed,
+            error: scanResult.errors.isEmpty
+                ? null
+                : scanResult.errors.join('；'),
+          ),
+        );
       }
       return List.unmodifiable(verified);
     } on LibraryException catch (error) {
       if (generation == _generation) {
         _publish(
-          LibraryState(rootPath: root.absolute.path, error: error.message),
+          LibraryState(
+            rootPath: root.absolute.path,
+            artifacts: preservedArtifacts,
+            error: error.message,
+          ),
         );
       }
       return [];
     } on FileSystemException {
       if (generation == _generation) {
         _publish(
-          LibraryState(rootPath: root.absolute.path, error: '无法读取所选模型库'),
+          LibraryState(
+            rootPath: root.absolute.path,
+            artifacts: preservedArtifacts,
+            error: '无法读取所选模型库',
+          ),
         );
       }
       return [];
@@ -530,7 +443,9 @@ class ModelLibrary {
     if (!identical(plan._owner, this)) {
       throw const LibraryException('删除计划不属于当前模型库');
     }
-    if (_deleting || plan.files.isEmpty) throw const LibraryException('当前不能删除');
+    if (state.scanning || _deleting || plan.files.isEmpty) {
+      throw const LibraryException('当前不能删除');
+    }
     _deleting = true;
     _deletingPaths = {
       for (final file in plan.files) ...[file.path, file.realPath],
@@ -542,7 +457,11 @@ class ModelLibrary {
       final validated = <LibraryFile>[];
       for (final file in plan.files) {
         validated.add(
-          await _snapshot(_fileRoot(file.path, plan.rootPaths), file),
+          await _snapshot(
+            _fileRoot(file.path, plan.rootPaths),
+            file,
+            metadataOnly: true,
+          ),
         );
       }
       for (final file in validated) {
@@ -553,8 +472,14 @@ class ModelLibrary {
           target: file.linkTarget,
         );
         final stat = await File(file.path).stat();
+        final identity = statFileIdentitySync(file.path, followLinks: true);
         if (stat.size != file.sizeBytes ||
-            stat.modified.toUtc() != file.modifiedAtUtc) {
+            stat.modified.toUtc() != file.modifiedAtUtc ||
+            (file.device != null &&
+                file.inode != null &&
+                (identity == null ||
+                    identity.device != file.device ||
+                    identity.inode != file.inode))) {
           throw LibraryException('文件已变化，请重新扫描: ${file.path}');
         }
         if (_filesInUse.contains(file.realPath)) {
@@ -584,25 +509,68 @@ class ModelLibrary {
     }
   }
 
-  Future<LibraryFile> _snapshot(String root, LibraryFile expected) async {
+  Future<LibraryFile> _snapshot(
+    String root,
+    LibraryFile expected, {
+    bool metadataOnly = false,
+  }) async {
     if (await Directory(root).resolveSymbolicLinks() != root) {
       throw const LibraryException('模型库目录已变化');
     }
     await _requireModelFile(root, expected.path, target: expected.linkTarget);
     final file = File(expected.path);
     final before = await file.stat();
-    if (before.size != expected.sizeBytes ||
-        expected.sha256 == null &&
-            expected.modifiedAtUtc != null &&
-            before.modified.toUtc() != expected.modifiedAtUtc) {
+    final beforeIdentity = statFileIdentitySync(
+      expected.path,
+      followLinks: true,
+    );
+    if (before.size != expected.sizeBytes) {
       throw LibraryException('文件已变化，请重新扫描: ${expected.path}');
     }
-    final digest = (await sha256.bind(file.openRead()).first).toString();
+    final mtimeMatches =
+        expected.modifiedAtUtc != null &&
+        before.modified.toUtc() == expected.modifiedAtUtc;
+    final identityMatches =
+        expected.device == null ||
+        expected.inode == null ||
+        (beforeIdentity != null &&
+            beforeIdentity.device == expected.device &&
+            beforeIdentity.inode == expected.inode);
+    if (metadataOnly || expected.sha256 == null) {
+      if (!mtimeMatches || !identityMatches) {
+        throw LibraryException('文件已变化，请重新扫描: ${expected.path}');
+      }
+      return LibraryFile(
+        path: expected.path,
+        linkTarget: expected.linkTarget,
+        sizeBytes: before.size,
+        sha256: expected.sha256,
+        modifiedAtUtc: before.modified.toUtc(),
+        device: beforeIdentity?.device ?? expected.device,
+        inode: beforeIdentity?.inode ?? expected.inode,
+      );
+    }
+    if (mtimeMatches && identityMatches) {
+      return LibraryFile(
+        path: expected.path,
+        linkTarget: expected.linkTarget,
+        sizeBytes: before.size,
+        sha256: expected.sha256,
+        modifiedAtUtc: before.modified.toUtc(),
+        device: beforeIdentity?.device ?? expected.device,
+        inode: beforeIdentity?.inode ?? expected.inode,
+      );
+    }
+    final digest = await sha256FileInIsolate(expected.path);
     await _requireModelFile(root, expected.path, target: expected.linkTarget);
     final after = await file.stat();
+    final afterIdentity = statFileIdentitySync(
+      expected.path,
+      followLinks: true,
+    );
     if (before.size != after.size ||
         before.modified != after.modified ||
-        expected.sha256 != null && digest != expected.sha256) {
+        digest != expected.sha256) {
       throw LibraryException('文件已变化，请重新扫描: ${expected.path}');
     }
     return LibraryFile(
@@ -611,6 +579,8 @@ class ModelLibrary {
       sizeBytes: after.size,
       sha256: digest,
       modifiedAtUtc: after.modified.toUtc(),
+      device: afterIdentity?.device ?? beforeIdentity?.device,
+      inode: afterIdentity?.inode ?? beforeIdentity?.inode,
     );
   }
 
@@ -691,24 +661,177 @@ Future<void> _requireModelFile(
   }
 }
 
-Future<List<LibraryArtifact>> _applyManifests(
+void _requireRealFileSync(String root, String path) {
+  if (!_inside(root, path) ||
+      FileSystemEntity.typeSync(path, followLinks: false) !=
+          FileSystemEntityType.file ||
+      File(path).resolveSymbolicLinksSync() != path) {
+    throw LibraryException('文件已变更或超出模型库: $path');
+  }
+}
+
+void _requireModelFileSync(String root, String path, {String? target}) {
+  if (target == null) return _requireRealFileSync(root, path);
+  final parent = File(path).parent;
+  if (!_inside(root, path) ||
+      parent.resolveSymbolicLinksSync() != parent.path ||
+      FileSystemEntity.typeSync(path, followLinks: false) !=
+          FileSystemEntityType.link ||
+      File(path).resolveSymbolicLinksSync() != target ||
+      FileSystemEntity.typeSync(target, followLinks: false) !=
+          FileSystemEntityType.file) {
+    throw LibraryException('模型链接已变化，请重新扫描: $path');
+  }
+}
+
+({String rootPath, List<LibraryArtifact> artifacts, List<String> errors})
+_scanRootSync(
+  String rawRootPath, {
+  required bool verifyFiles,
+  Set<String>? fullPaths,
+}) {
+  final rootPath = Directory(rawRootPath).resolveSymbolicLinksSync();
+  final discovered = <_ScannedFile>[];
+  final allFiles = <String, File>{};
+  final records = <String, LibraryFile>{};
+  final prefixes = <String, (String, int)>{};
+  final linkTargets = <String, String>{};
+
+  LibraryFile record(String path) {
+    if (records.containsKey(path)) return records[path]!;
+    final file = allFiles[path]!;
+    _requireModelFileSync(rootPath, path, target: linkTargets[path]);
+    final stat = file.statSync();
+    final identity = statFileIdentitySync(path, followLinks: true);
+    final fingerprint = verifyFiles || fullPaths?.contains(path) == true
+        ? sha256FileSync(path)
+        : null;
+    _requireModelFileSync(rootPath, path, target: linkTargets[path]);
+    final after = file.statSync();
+    final afterIdentity = statFileIdentitySync(path, followLinks: true);
+    if (stat.size != after.size || stat.modified != after.modified) {
+      throw const LibraryException('文件在扫描期间变化，请重新扫描');
+    }
+    return records[path] = LibraryFile(
+      path: path,
+      linkTarget: linkTargets[path],
+      sizeBytes: stat.size,
+      sha256: fingerprint,
+      modifiedAtUtc: stat.modified.toUtc(),
+      prefixSha256: prefixes[path]?.$1,
+      prefixBytes: prefixes[path]?.$2 ?? 0,
+      device: afterIdentity?.device ?? identity?.device,
+      inode: afterIdentity?.inode ?? identity?.inode,
+    );
+  }
+
+  final listed = listLibraryEntriesSync(rootPath);
+  final errors = [...listed.errors];
+  for (final entry in listed.entries) {
+    if (entry.linkTarget != null) {
+      linkTargets[entry.path] = entry.linkTarget!;
+    }
+    final file = File(entry.path);
+    allFiles[entry.path] = file;
+    if (fullPaths != null && !fullPaths.contains(entry.path)) continue;
+    if (shouldSkipHeaderInspection(entry.path)) continue;
+    try {
+      _requireModelFileSync(
+        rootPath,
+        entry.path,
+        target: linkTargets[entry.path],
+      );
+      final stat = file.statSync();
+      final reader = file.openSync();
+      late Uint8List prefix;
+      _Inspection? inspection;
+      try {
+        final buffer = IncrementalFileBuffer(
+          reader,
+          fileSize: stat.size,
+          limit: _headerLimit,
+        );
+        inspection = _inspect(buffer.bytesView, stat.size, source: buffer);
+        prefix = buffer.bytesView;
+      } finally {
+        reader.closeSync();
+      }
+      prefixes[entry.path] = (sha256.convert(prefix).toString(), prefix.length);
+      if (inspection == null) continue;
+      discovered.add(_ScannedFile(record(entry.path), inspection));
+    } on FileSystemException {
+      if (fullPaths != null) rethrow;
+      errors.add('无法读取文件：${entry.path}');
+      continue;
+    }
+  }
+  discovered.sort((a, b) => a.file.path.compareTo(b.file.path));
+  final groupFiles = fullPaths == null
+      ? allFiles
+      : {
+          for (final entry in allFiles.entries)
+            if (fullPaths.contains(entry.key)) entry.key: entry.value,
+        };
+  final safetensors = _groupSafetensorsSync(discovered, groupFiles, record);
+  final artifacts = [
+    ..._groupGguf(
+      discovered
+          .where((file) => !safetensors.consumed.contains(file.file.path))
+          .toList(),
+    ),
+    ...safetensors.artifacts,
+  ]..sort((a, b) => a.files.first.path.compareTo(b.files.first.path));
+  final withManifests = _applyManifestsSync(
+    rootPath,
+    artifacts,
+    allFiles,
+    record,
+    {
+      for (final file in discovered)
+        if (file.inspection.format == 'GGUF' ||
+            file.inspection.format == 'Safetensors')
+          file.file.path,
+    },
+  );
+  final unique = <String, LibraryArtifact>{};
+  for (final artifact in withManifests) {
+    final previous = unique[artifact.id];
+    if (previous == null ||
+        previous.files.every((file) => file.linkTarget == null) &&
+            artifact.files.any((file) => file.linkTarget != null)) {
+      unique[artifact.id] = artifact;
+    }
+  }
+  return (
+    rootPath: rootPath,
+    artifacts: unique.values.toList(),
+    errors: errors,
+  );
+}
+
+List<LibraryArtifact> _applyManifestsSync(
   String root,
   List<LibraryArtifact> artifacts,
   Map<String, File> allFiles,
-  Future<LibraryFile> Function(String) record,
+  LibraryFile Function(String) record,
   Set<String> weightPaths,
-) async {
+) {
   final directory = Directory('$root/.ghostmodeldeck/installations');
-  if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+  if (FileSystemEntity.typeSync(directory.path, followLinks: false) !=
           FileSystemEntityType.directory ||
-      await directory.resolveSymbolicLinks() != directory.path) {
+      directory.resolveSymbolicLinksSync() != directory.path) {
     return artifacts;
   }
   final manifests = <Map<String, dynamic>>[];
-  await for (final entity in directory.list(followLinks: false)) {
-    if (entity is! File) continue;
-    await _requireRealFile(root, entity.path);
-    final value = await _readJson(entity);
+  for (final entity in directory.listSync(followLinks: false)) {
+    if (entity is! File || !entity.path.endsWith('.json')) continue;
+    final Map<String, dynamic>? value;
+    try {
+      _requireRealFileSync(root, entity.path);
+      value = _readJsonSync(entity);
+    } on FileSystemException {
+      continue;
+    }
     if (value == null ||
         value['version'] != 1 ||
         value['id'] is! String ||
@@ -801,7 +924,7 @@ Future<List<LibraryArtifact>> _applyManifests(
         continue;
       }
       covered.add(path);
-      final actual = await record(path);
+      final actual = record(path);
       files[path] = actual;
       if (actual.sizeBytes != entry['sizeBytes'] ||
           actual.sha256 != null &&
@@ -827,9 +950,7 @@ Future<List<LibraryArtifact>> _applyManifests(
       } else if (entry['isLfs'] == false &&
           blob is String &&
           RegExp(r'^[0-9a-fA-F]{40}$').hasMatch(blob)) {
-        final digest =
-            (await sha1.bind(_gitBlob(allFiles[path]!, actual.sizeBytes)).first)
-                .toString();
+        final digest = gitBlobSha1FileSync(path, actual.sizeBytes);
         if (digest != blob.toLowerCase()) {
           integrity = AssetIntegrity.corrupt;
           sourceVerified = false;
@@ -869,11 +990,6 @@ Future<List<LibraryArtifact>> _applyManifests(
   return result;
 }
 
-Stream<List<int>> _gitBlob(File file, int size) async* {
-  yield utf8.encode('blob $size\u0000');
-  yield* file.openRead();
-}
-
 const _headerLimit = 32 * 1024 * 1024;
 
 class _ScannedFile {
@@ -901,14 +1017,18 @@ class _Inspection {
   final bool needsMoreBytes;
 }
 
-_Inspection? _inspect(Uint8List bytes, int size) {
+_Inspection? _inspect(
+  Uint8List bytes,
+  int size, {
+  IncrementalFileBuffer? source,
+}) {
   if (bytes.length >= 4 &&
       bytes[0] == 0x47 &&
       bytes[1] == 0x47 &&
       bytes[2] == 0x55 &&
       bytes[3] == 0x46) {
     try {
-      return _readGguf(bytes, size);
+      return _readGguf(bytes, size, source: source);
     } on _ScanLimit {
       return _Inspection(
         'GGUF',
@@ -932,7 +1052,10 @@ _Inspection? _inspect(Uint8List bytes, int size) {
       possibleSafeLength >= 2 &&
       (possibleSafeLength <= size - 8 || possibleSafeLength <= _headerLimit)) {
     try {
-      return _readSafetensors(bytes, size);
+      if (source != null && possibleSafeLength <= _headerLimit) {
+        source.ensure(possibleSafeLength + 8);
+      }
+      return _readSafetensors(source?.bytesView ?? bytes, size);
     } on _ScanLimit {
       return _Inspection(
         'Safetensors',
@@ -1191,12 +1314,14 @@ enum _QwenLayout { complete, incomplete, unsupported }
       : (_QwenLayout.incomplete, problems);
 }
 
-Future<Map<String, dynamic>?> _readJson(File file) async {
-  if (await file.length() > _headerLimit) return null;
+Map<String, dynamic>? _readJsonSync(File file) {
+  if (file.lengthSync() > _headerLimit) return null;
   try {
-    final value = jsonDecode(await file.readAsString());
+    final value = jsonDecode(file.readAsStringSync());
     return value is Map<String, dynamic> ? value : null;
   } on FormatException {
+    return null;
+  } on FileSystemException {
     return null;
   }
 }
@@ -1218,11 +1343,11 @@ class _SafetensorsGroups {
   final Set<String> consumed;
 }
 
-Future<_SafetensorsGroups> _groupSafetensors(
+_SafetensorsGroups _groupSafetensorsSync(
   List<_ScannedFile> discovered,
   Map<String, File> allFiles,
-  Future<LibraryFile> Function(String) record,
-) async {
+  LibraryFile Function(String) record,
+) {
   final weights = {
     for (final file in discovered.where(
       (file) => file.inspection.format == 'Safetensors',
@@ -1232,18 +1357,18 @@ Future<_SafetensorsGroups> _groupSafetensors(
   final consumed = <String>{};
   final artifacts = <LibraryArtifact>[];
   final jsonCache = <String, Map<String, dynamic>?>{};
-  Future<Map<String, dynamic>?> json(String path) async {
+  Map<String, dynamic>? json(String path) {
     if (jsonCache.containsKey(path)) return jsonCache[path];
     final file = allFiles[path];
-    return jsonCache[path] = file == null ? null : await _readJson(file);
+    return jsonCache[path] = file == null ? null : _readJsonSync(file);
   }
 
-  Future<void> bundle(
+  void bundle(
     String directory,
     List<_ScannedFile> selected, {
     String? indexPath,
     Map<String, dynamic>? index,
-  }) async {
+  }) {
     final files = <String, LibraryFile>{
       for (final file in selected) file.file.path: file.file,
     };
@@ -1281,7 +1406,7 @@ Future<_SafetensorsGroups> _groupSafetensors(
       }
     }
     if (indexPath != null) {
-      files[indexPath] = await record(indexPath);
+      files[indexPath] = record(indexPath);
       final mapping = index!['weight_map'] as Map;
       for (final entry in mapping.entries) {
         final path = entry.value is String
@@ -1302,13 +1427,13 @@ Future<_SafetensorsGroups> _groupSafetensors(
       }
       diagnostics.add('多文件权重尚未关联索引');
     }
-    Future<Map<String, dynamic>?> companion(String relative) async {
+    Map<String, dynamic>? companion(String relative) {
       final path = '$directory/$relative';
       if (allFiles.containsKey(path)) {
-        files[path] = await record(path);
-        final result = await json(path);
+        files[path] = record(path);
+        final result = json(path);
         if (result == null) {
-          if (await allFiles[path]!.length() > _headerLimit) {
+          if (allFiles[path]!.lengthSync() > _headerLimit) {
             if (integrity == AssetIntegrity.complete) {
               integrity = AssetIntegrity.unknown;
             }
@@ -1330,7 +1455,7 @@ Future<_SafetensorsGroups> _groupSafetensors(
         final path = '${weight.file.path}.index.json';
         if (!allFiles.containsKey(path)) continue;
         final relative = path.substring(directory.length + 1);
-        final conventional = await companion(relative);
+        final conventional = companion(relative);
         final mapping = conventional?['weight_map'];
         // Every entry must reference this weight's own discovered file and
         // name one of its tensors; a fully valid mapping is always consumed
@@ -1353,31 +1478,29 @@ Future<_SafetensorsGroups> _groupSafetensors(
     var kind = AssetKind.unknown;
     String? architecture;
     String? decision;
-    final adapter = await companion('adapter_config.json');
-    final config = await companion('config.json');
+    final adapter = companion('adapter_config.json');
+    final config = companion('config.json');
     if (adapter?['peft_type'] is String &&
         tensors.keys.any((name) => name.contains('.lora_'))) {
       kind = AssetKind.adapter;
       final base = adapter?['base_model_name_or_path'];
       if (base is String) diagnostics.add('基座 $base 尚未关联');
       if (allFiles.containsKey('$directory/head.pt')) {
-        files['$directory/head.pt'] = await record('$directory/head.pt');
+        files['$directory/head.pt'] = record('$directory/head.pt');
       }
-      await companion('tokenizer.json');
-      await companion('tokenizer_config.json');
-      await companion('training_config.json');
+      companion('tokenizer.json');
+      companion('tokenizer_config.json');
+      companion('training_config.json');
       missing('Adapter 的基座与决策 head 尚未关联');
     } else if (config?['model_type'] == 'laya' &&
         config?['architectures'] is List &&
         (config!['architectures'] as List).contains('LayaTypedDecisions')) {
       kind = AssetKind.decision;
       decision = 'laya';
-      final encoder = await companion('encoder/config.json');
-      final agent = await companion('rl_agent_config.json');
-      final tokenizer = await companion('tokenizer/tokenizer.json');
-      final tokenizerConfig = await companion(
-        'tokenizer/tokenizer_config.json',
-      );
+      final encoder = companion('encoder/config.json');
+      final agent = companion('rl_agent_config.json');
+      final tokenizer = companion('tokenizer/tokenizer.json');
+      final tokenizerConfig = companion('tokenizer/tokenizer_config.json');
       architecture = encoder?['model_type'] is String
           ? encoder!['model_type'] as String
           : null;
@@ -1470,11 +1593,11 @@ Future<_SafetensorsGroups> _groupSafetensors(
         'vocab.json',
         'generation_config.json',
       ]) {
-        await companion(name);
+        companion(name);
       }
       if (layout.$1 == _QwenLayout.complete) {
-        final tokenizer = await json('$directory/tokenizer.json');
-        final tokenizerConfig = await json('$directory/tokenizer_config.json');
+        final tokenizer = json('$directory/tokenizer.json');
+        final tokenizerConfig = json('$directory/tokenizer_config.json');
         if (tokenizer == null || tokenizerConfig == null) {
           primaryMissing('缺少 Qwen2 tokenizer 主配置');
         } else {
@@ -1504,7 +1627,7 @@ Future<_SafetensorsGroups> _groupSafetensors(
         'chat_template.jinja',
       ]) {
         final path = '$directory/$name';
-        if (allFiles.containsKey(path)) files[path] = await record(path);
+        if (allFiles.containsKey(path)) files[path] = record(path);
       }
     }
     if (selected.isEmpty || tensors.isEmpty) missing('缺少权重');
@@ -1532,7 +1655,7 @@ Future<_SafetensorsGroups> _groupSafetensors(
   for (final file in allFiles.values.where(
     (file) => file.path.endsWith('.safetensors.index.json'),
   )) {
-    final index = await json(file.path);
+    final index = json(file.path);
     if (index?['weight_map'] is! Map || (index!['weight_map'] as Map).isEmpty) {
       continue;
     }
@@ -1547,7 +1670,7 @@ Future<_SafetensorsGroups> _groupSafetensors(
         );
       }
     }
-    await bundle(
+    bundle(
       directory,
       selected.values.toList(),
       indexPath: file.path,
@@ -1576,7 +1699,7 @@ Future<_SafetensorsGroups> _groupSafetensors(
     consumed.add(file.file.path);
   }
   for (final entry in remaining.entries) {
-    await bundle(entry.key, entry.value.values.toList());
+    bundle(entry.key, entry.value.values.toList());
   }
   return _SafetensorsGroups(artifacts, consumed);
 }
@@ -1654,8 +1777,12 @@ Map<String, List<int>>? _layaSafetensorsDimensions(
   };
 }
 
-_Inspection _readGguf(Uint8List bytes, int size) {
-  final reader = _BinaryReader(bytes, size)..offset = 4;
+_Inspection _readGguf(
+  Uint8List bytes,
+  int size, {
+  IncrementalFileBuffer? source,
+}) {
+  final reader = _BinaryReader(bytes, size, source: source)..offset = 4;
   final version = reader.u32();
   if (version != 2 && version != 3) {
     return _Inspection(
@@ -1789,15 +1916,22 @@ class _ArrayValues {
 }
 
 class _BinaryReader {
-  _BinaryReader(this.bytes, this.fileSize) : data = ByteData.sublistView(bytes);
-  final Uint8List bytes;
-  final ByteData data;
+  _BinaryReader(this.bytes, this.fileSize, {this.source})
+    : data = ByteData.sublistView(bytes);
+  Uint8List bytes;
+  ByteData data;
   final int fileSize;
+  final IncrementalFileBuffer? source;
   int offset = 0;
 
   void need(int length) {
     if (length < 0 || offset > fileSize - length) {
       throw const FormatException('GGUF header 已截断');
+    }
+    if (offset > bytes.length - length && source != null) {
+      source!.ensure(offset + length);
+      bytes = source!.bytesView;
+      data = ByteData.sublistView(bytes);
     }
     if (offset > bytes.length - length) throw _ScanLimit();
   }
