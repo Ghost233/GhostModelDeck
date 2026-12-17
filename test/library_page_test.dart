@@ -6,8 +6,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/library_page.dart';
-import 'package:ghost_model_deck/model_library.dart';
+import 'package:ghost_model_deck/ui/library_page.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
 
 import 'fixtures/decision_gguf.dart';
 

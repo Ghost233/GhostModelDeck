@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
 
 import 'fixtures/decision_gguf.dart';
 

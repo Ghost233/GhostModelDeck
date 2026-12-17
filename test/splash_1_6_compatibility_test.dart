@@ -1,11 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/engine_parameter_definitions.dart';
-import 'package:ghost_model_deck/engine_parameter_recognition.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/splash_engine.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/engines/engine_parameter_definitions.dart';
+import 'package:ghost_model_deck/engines/engine_parameter_recognition.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/engines/splash_engine.dart';
 
 import 'fixtures/splash_1_6_help.dart';
 import 'splash_engine_test.dart' show SplashRuntimeFixture;

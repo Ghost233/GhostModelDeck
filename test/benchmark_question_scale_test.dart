@@ -4,12 +4,12 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/adversarial_benchmark.dart';
-import 'package:ghost_model_deck/benchmark_run_store.dart';
-import 'package:ghost_model_deck/coherence_benchmark.dart';
-import 'package:ghost_model_deck/frozen_question_suite.dart';
-import 'package:ghost_model_deck/jeval.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
+import 'package:ghost_model_deck/benchmarks/adversarial_benchmark.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_run_store.dart';
+import 'package:ghost_model_deck/benchmarks/coherence_benchmark.dart';
+import 'package:ghost_model_deck/benchmarks/frozen_question_suite.dart';
+import 'package:ghost_model_deck/benchmarks/jeval.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
 
 // These are full original-source persisted-record fixtures. No model is called,
 // and a stored cancelled input never establishes physical delivery or success.
@@ -591,13 +591,13 @@ Future<void> _recordEvidence(
     final fingerprints = <String, Object?>{};
     for (final path in [
       'test/benchmark_question_scale_test.dart',
-      'lib/benchmark_run_store.dart',
-      'lib/frozen_question_suite.dart',
-      'lib/jeval.dart',
-      'lib/coherence_benchmark.dart',
-      'lib/adversarial_benchmark.dart',
-      'lib/jev_playground.dart',
-      'lib/jev_debug.dart',
+      'lib/benchmarks/benchmark_run_store.dart',
+      'lib/benchmarks/frozen_question_suite.dart',
+      'lib/benchmarks/jeval.dart',
+      'lib/benchmarks/coherence_benchmark.dart',
+      'lib/benchmarks/adversarial_benchmark.dart',
+      'lib/gateway/jev_playground.dart',
+      'lib/gateway/jev_debug.dart',
     ]) {
       final file = File(path);
       fingerprints[path] = {
@@ -672,6 +672,7 @@ class _ObservedRows extends ListBase<Map<String, Object?>> {
 }
 
 class _StreamingHash {
+  // ignore: close_sinks -- closed via _input.close() in finish()
   final _output = _DigestSink();
   late final Sink<List<int>> _input = sha256.startChunkedConversion(_output);
   void add(String text) => _input.add(utf8.encode(text));

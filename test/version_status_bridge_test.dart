@@ -3,8 +3,8 @@
 // 测试纪律：纯 Dart 映射验证，更新检查 seam 注入固定 UpdateCheckResult；
 // 不做真实网络访问，不加载模型，不触碰 macOS 原生 API。
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/update_checker.dart';
-import 'package:ghost_model_deck/version_status_bridge.dart';
+import 'package:ghost_model_deck/app/update_checker.dart';
+import 'package:ghost_model_deck/app/version_status_bridge.dart';
 import 'package:maclauncher_sdk/maclauncher_sdk.dart';
 
 void main() {

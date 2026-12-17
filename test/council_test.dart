@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/council.dart';
-import 'package:ghost_model_deck/decision_protocol.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
+import 'package:ghost_model_deck/gateway/council.dart';
+import 'package:ghost_model_deck/gateway/decision_protocol.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
 
 import 'fixtures/council_runtime.dart';
 

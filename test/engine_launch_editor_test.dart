@@ -3,10 +3,10 @@ import 'fixtures/splash_help.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/engine_launch_editor.dart';
-import 'package:ghost_model_deck/engine_parameter_recognition.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/ui/engine_launch_editor.dart';
+import 'package:ghost_model_deck/engines/engine_parameter_recognition.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
 
 void main() {
   testWidgets('NVFP4 and PLE controls follow the installed Splash help', (

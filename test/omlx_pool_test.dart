@@ -5,17 +5,17 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:ghost_model_deck/chat_protocol.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
-import 'package:ghost_model_deck/model_launch_test.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
-import 'package:ghost_model_deck/omlx_engine.dart';
+import 'package:ghost_model_deck/gateway/chat_protocol.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
+import 'package:ghost_model_deck/engines/model_launch_test.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
+import 'package:ghost_model_deck/engines/omlx_engine.dart';
 
 import 'fixtures/qwen2_mlx_layout.dart';
 

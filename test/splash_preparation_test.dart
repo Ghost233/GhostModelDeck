@@ -4,12 +4,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/splash_preparation.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/engine_parameter_recognition.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/engines/splash_preparation.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/engines/engine_parameter_recognition.dart';
 
 import 'fixtures/splash_help.dart';
 

@@ -4,16 +4,16 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/hf_model_browser.dart';
-import 'package:ghost_model_deck/model_downloader.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/model_package.dart';
+import 'package:ghost_model_deck/storage/hf_model_browser.dart';
+import 'package:ghost_model_deck/storage/model_downloader.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/storage/model_package.dart';
 
 import 'fixtures/decision_gguf.dart';
 import 'fixtures/mlx_package.dart';
 
-import 'package:ghost_model_deck/local_model_package.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
+import 'package:ghost_model_deck/storage/local_model_package.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
 
 const _revision = '0123456789012345678901234567890123456789';
 
@@ -633,7 +633,7 @@ void main() {
       final endpoint = Uri.parse('http://127.0.0.1:${server.port}');
       final downloader = ModelDownloader(hfEndpoint: endpoint);
       addTearDown(() async {
-        downloader.close();
+        unawaited(downloader.close());
         await server.close(force: true);
         await root.delete(recursive: true);
       });
@@ -730,7 +730,7 @@ void main() {
     final endpoint = Uri.parse('http://127.0.0.1:${server.port}');
     final downloader = ModelDownloader(hfEndpoint: endpoint);
     addTearDown(() async {
-      downloader.close();
+      unawaited(downloader.close());
       await server.close(force: true);
       await root.delete(recursive: true);
     });

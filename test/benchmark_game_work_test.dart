@@ -4,9 +4,9 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/benchmark_game_work.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
-import 'package:ghost_model_deck/jevman_runtime.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_game_work.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
+import 'package:ghost_model_deck/benchmarks/jevman_runtime.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

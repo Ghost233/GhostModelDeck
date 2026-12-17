@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/generation_configuration.dart';
+import 'package:ghost_model_deck/engines/generation_configuration.dart';
 
 import 'fixtures/generation_runtime.dart';
 import 'fixtures/native_text_api.dart';

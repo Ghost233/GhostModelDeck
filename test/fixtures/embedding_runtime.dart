@@ -3,11 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
 import 'decision_gguf.dart';
 import 'engine_archive.dart';

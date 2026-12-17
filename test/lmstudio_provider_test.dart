@@ -4,9 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/decision_protocol.dart';
-import 'package:ghost_model_deck/lmstudio_provider.dart';
-import 'package:ghost_model_deck/model_library.dart';
+import 'package:ghost_model_deck/gateway/decision_protocol.dart';
+import 'package:ghost_model_deck/engines/lmstudio_provider.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
 
 void main() {
   test('discovery shows observed CLI and default runtimes without claiming instance readiness', () async {

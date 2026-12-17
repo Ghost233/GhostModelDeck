@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/managed_engine_release.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/engines/managed_engine_release.dart';
 
 void main() {
   late HttpServer server;

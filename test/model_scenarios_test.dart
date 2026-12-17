@@ -1,11 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/model_scenarios.dart';
-import 'package:ghost_model_deck/public_model_names.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/gateway/model_scenarios.dart';
+import 'package:ghost_model_deck/gateway/public_model_names.dart';
 
 import 'fixtures/council_runtime.dart';
 import 'fixtures/decision_gguf.dart';

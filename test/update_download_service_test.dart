@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/update_download_service.dart';
+import 'package:ghost_model_deck/app/update_download_service.dart';
 
 /// 本地回环下载源：以固定字节内容响应 GET。
 class _ByteServer {

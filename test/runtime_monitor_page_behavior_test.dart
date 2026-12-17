@@ -1,12 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/runtime_monitor.dart';
-import 'package:ghost_model_deck/runtime_monitor_controller.dart';
-import 'package:ghost_model_deck/runtime_monitor_lane.dart';
-import 'package:ghost_model_deck/runtime_monitor_page.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor_controller.dart';
+import 'package:ghost_model_deck/ui/runtime_monitor_lane.dart';
+import 'package:ghost_model_deck/ui/runtime_monitor_page.dart';
 
 import 'fixtures/council_runtime.dart';
 import 'runtime_monitor_test.dart' show target, TestMonitorSource;
@@ -23,7 +24,7 @@ void main() {
         file: File('${runtime.root.path}/instances.json'),
       );
       addTearDown(() async {
-        instances.close();
+        unawaited(instances.close());
         await runtime.close();
       });
       final source = TestMonitorSource()

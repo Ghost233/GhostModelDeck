@@ -4,10 +4,10 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/app_theme.dart';
-import 'package:ghost_model_deck/runtime_monitor.dart';
-import 'package:ghost_model_deck/runtime_monitor_lane.dart';
-import 'package:ghost_model_deck/runtime_monitor_progress.dart';
+import 'package:ghost_model_deck/ui/app_theme.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor.dart';
+import 'package:ghost_model_deck/ui/runtime_monitor_lane.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor_progress.dart';
 
 void main() {
   testWidgets('render lane rows without model runtime for visual inspection', (

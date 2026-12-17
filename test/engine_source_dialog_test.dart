@@ -4,21 +4,21 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_labels.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/engine_page.dart';
-import 'package:ghost_model_deck/engine_source_build.dart';
-import 'package:ghost_model_deck/engine_source_dialog.dart';
-import 'package:ghost_model_deck/download_tasks_page.dart';
-import 'package:ghost_model_deck/download_panel.dart';
-import 'package:ghost_model_deck/download_preferences.dart';
-import 'package:ghost_model_deck/model_downloader.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/local_model_package.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/model_run_dialog.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_labels.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/ui/engine_page.dart';
+import 'package:ghost_model_deck/engines/engine_source_build.dart';
+import 'package:ghost_model_deck/ui/engine_source_dialog.dart';
+import 'package:ghost_model_deck/ui/download_tasks_page.dart';
+import 'package:ghost_model_deck/ui/download_panel.dart';
+import 'package:ghost_model_deck/storage/download_preferences.dart';
+import 'package:ghost_model_deck/storage/model_downloader.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/storage/local_model_package.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/ui/model_run_dialog.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
 
 import 'fixtures/council_runtime.dart';
 

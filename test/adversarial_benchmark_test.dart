@@ -3,9 +3,9 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/adversarial_benchmark.dart';
-import 'package:ghost_model_deck/frozen_question_suite.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
+import 'package:ghost_model_deck/benchmarks/adversarial_benchmark.dart';
+import 'package:ghost_model_deck/benchmarks/frozen_question_suite.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
 
 void main() {
   _effectsTests();

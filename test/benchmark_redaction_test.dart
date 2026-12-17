@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/jev_debug.dart';
+import 'package:ghost_model_deck/gateway/jev_debug.dart';
 
 void main() {
   test('rejected benchmark output cannot grant task roles to malformed credential fields', () {

@@ -3,9 +3,9 @@ import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/generation_configuration.dart';
-import 'package:ghost_model_deck/instances_page.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
+import 'package:ghost_model_deck/engines/generation_configuration.dart';
+import 'package:ghost_model_deck/ui/instances_page.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
 
 import 'fixtures/generation_runtime.dart';
 import 'fixtures/parameter_editor_navigation.dart';

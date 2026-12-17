@@ -1,0 +1,2125 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import '../storage/atomic_json_file.dart';
+import 'llama_engine.dart';
+import 'engine_source_build.dart';
+import 'engine_runtime.dart';
+import 'engine_launch_configuration.dart';
+import 'engine_parameter_recognition.dart';
+import '../storage/model_library.dart';
+import 'omlx_engine.dart';
+import '../storage/model_use_registry.dart';
+import 'splash_engine.dart';
+import 'managed_engine_release.dart';
+
+enum EngineSource { managed, linked }
+
+typedef ManagedEngineUpdate = ({String version, bool updated});
+typedef _ManagedVersion = ({String tag, String sha256, bool installed});
+
+class ManagedEngineUpdateCandidate {
+  const ManagedEngineUpdateCandidate._(this._id, this._release, this._baseline);
+
+  final String _id;
+  final ManagedEngineRelease _release;
+  final _ManagedVersion _baseline;
+
+  String get version => _release.artifactTag ?? _release.version;
+}
+
+class ModelLaunchOverrides {
+  const ModelLaunchOverrides({this.enabled = false, this.configuration});
+  final bool enabled;
+  final EngineLaunchConfiguration? configuration;
+
+  factory ModelLaunchOverrides.fromJson(Object? value) {
+    if (value is! Map ||
+        value['enabled'] is! bool ||
+        !value.containsKey('configuration')) {
+      throw const FormatException('模型启动配置无效');
+    }
+    final configuration = value['configuration'] == null
+        ? null
+        : EngineLaunchConfiguration.fromJson(value['configuration']);
+    if (value['enabled'] == true && configuration == null) {
+      throw const FormatException('模型独立启动配置缺失');
+    }
+    return ModelLaunchOverrides(
+      enabled: value['enabled'] as bool,
+      configuration: configuration,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'enabled': enabled,
+    'configuration': configuration?.toJson(),
+  };
+}
+
+class EngineRegistration {
+  const EngineRegistration({
+    required this.id,
+    required this.name,
+    required this.source,
+    required this.status,
+    this.family = EngineFamily.llamaCpp,
+    this.version,
+    this.path,
+    this.sha256,
+    this.archiveSha256,
+    this.binarySha256,
+    this.release,
+    this.binaryVersion,
+    this.omlxReceipt,
+    this.sourceBuild,
+    this.splashInstallation,
+    this.error,
+  });
+  final String id;
+  final String name;
+  final EngineSource source;
+  final EngineFamily family;
+  final LlamaInstallationStatus status;
+  final String? version;
+  final String? path;
+
+  /// Legacy digest: managed archive or linked executable. Prefer typed fields.
+  final String? sha256;
+  final String? archiveSha256;
+  final String? binarySha256;
+  final LlamaRelease? release;
+  final LlamaBinaryVersion? binaryVersion;
+  final OmlxReceipt? omlxReceipt;
+  final Map<String, Object?>? sourceBuild;
+  bool get isOfficialLlamaMainline {
+    final source = sourceBuild?['source'];
+    final ref = sourceBuild?['requested_ref'];
+    if (source is! String ||
+        ![
+          null,
+          'master',
+          'refs/heads/master',
+          'origin/master',
+          'refs/remotes/origin/master',
+          'HEAD',
+          'origin/HEAD',
+        ].contains(ref)) {
+      return false;
+    }
+    return RegExp(
+      r'^(?:https://github\.com/|git@github\.com:)ggml-org/llama\.cpp(?:\.git)?/?$',
+      caseSensitive: false,
+    ).hasMatch(source);
+  }
+
+  final SplashInstallation? splashInstallation;
+  String get installationId => id;
+  final String? error;
+}
+
+class EngineCatalogState {
+  const EngineCatalogState({
+    this.entries = const [],
+    this.busy = false,
+    this.runtimeEnabled = true,
+    this.runtimeTransition = false,
+    this.runtimeError,
+    this.error,
+  });
+  final List<EngineRegistration> entries;
+  final bool busy;
+  final bool runtimeEnabled;
+  final bool runtimeTransition;
+  final String? runtimeError;
+  final String? error;
+
+  List<EngineRegistration> get managementEntries => [
+    for (final entry in entries)
+      if (entry.status != LlamaInstallationStatus.absent ||
+          entry.id != EngineCatalog.embeddingId)
+        entry,
+  ];
+}
+
+class EngineRun {
+  const EngineRun(this.engine, this.instance);
+  final EngineRegistration engine;
+  final RuntimeInstance instance;
+}
+
+class EngineRemovalPlan {
+  EngineRemovalPlan._(
+    this._owner, {
+    required this.entry,
+    required List<String> paths,
+    required this.sizeBytes,
+    this._managed,
+    this._omlx,
+    this._linkedDigest,
+  }) : paths = List.unmodifiable(paths);
+  final Object _owner;
+  final EngineRegistration entry;
+  final List<String> paths;
+  final int sizeBytes;
+  final LlamaRemovalPlan? _managed;
+  final OmlxRemovalPlan? _omlx;
+  final String? _linkedDigest;
+}
+
+class _LinkedOmlx {
+  const _LinkedOmlx(this.path, this.receipt, {this.error});
+  final String path;
+  final OmlxReceipt receipt;
+  final String? error;
+}
+
+class EngineCatalog {
+  EngineCatalog({
+    required this.library,
+    required this.officialEngine,
+    this.standardEngine,
+    this.embeddingEngine,
+    this.omlxEngine,
+    this.releaseClient,
+    this.sourceBuilder,
+    this.splashIO,
+    required this.useRegistry,
+    required this.registryFile,
+    EngineProcessIO? io,
+    bool runtimeEnabled = true,
+    this.onRuntimeOpened,
+    this.onRuntimeClosing,
+  }) : io = io ?? NativeEngineProcessIO(),
+       _runtimeEnabled = runtimeEnabled {
+    if (!runtimeEnabled) {
+      for (final runtime in runtimes) {
+        _holdRuntime(runtime);
+      }
+    }
+    for (final entry in _managed.entries) {
+      entry.value.readLaunchConfigurationFrom(
+        (artifactId) => launchConfigurationFor(entry.key, artifactId),
+      );
+      _subscriptions.add(entry.value.changes.listen((_) => _publish()));
+    }
+    _omlxSubscription = omlxEngine?.changes.listen((_) => _publish());
+    _sourceSubscription = sourceBuilder?.changes.listen((progress) {
+      if (_sourceOperation == null) return;
+      _sourceProgress = progress.phase == EngineSourceBuildPhase.complete
+          ? const EngineSourceBuildProgress(
+              EngineSourceBuildPhase.inspecting,
+              '登记编译结果…',
+            )
+          : progress;
+      _publish();
+    });
+  }
+  static const omlxId = 'official-omlx-v0.7.0';
+  // Keep the stable ID used by saved instance configurations.
+  static const officialId = 'official-llama-b11381';
+  static final officialSourceRequest = EngineSourceBuildRequest(
+    source: 'https://github.com/ggml-org/llama.cpp',
+    name: 'llama.cpp · 官方主线',
+    ref: 'master',
+    cmakePath: 'cmake',
+    supportsSystemone: true,
+  );
+  static const standardId = 'official-llama-v0.5.0';
+  static const embeddingId = 'official-llama-b11457';
+  Map<String, LlamaEngine> get _managed => {
+    officialId: officialEngine,
+    standardId: ?standardEngine,
+    embeddingId: ?embeddingEngine,
+  };
+  Iterable<LlamaEngine> get _providers => [
+    ..._managed.values,
+    ..._linked.values,
+  ];
+  final ModelLibrary library;
+  final LlamaEngine officialEngine;
+  final LlamaEngine? standardEngine;
+  final LlamaEngine? embeddingEngine;
+  final OmlxEngine? omlxEngine;
+  final ManagedEngineReleaseClient? releaseClient;
+  final _managedReleases = <String, ManagedEngineRelease>{};
+  bool canUpdateManaged(String id) =>
+      releaseClient != null &&
+      (id == officialId || id == omlxId && omlxEngine != null);
+  bool managedOperationActive(String id) => _installations.containsKey(id);
+  String canonicalManagedId(String id) =>
+      [standardId, embeddingId].contains(id) && !_managed.containsKey(id)
+      ? officialId
+      : id;
+  final EngineSourceBuilder? sourceBuilder;
+  Iterable<EngineRuntime> get runtimes => {
+    ..._providers,
+    ..._splash.values,
+    ?omlxEngine,
+  };
+  final SplashProcessIO? splashIO;
+  final _splash = <String, SplashEngine>{};
+  final _splashSubscriptionsById =
+      <String, StreamSubscription<SplashEngineState>>{};
+  final _splashAdmissions = <SplashEngine, void Function()>{};
+  StreamSubscription<OmlxState>? _omlxSubscription;
+  final _linkedOmlx = <String, _LinkedOmlx>{};
+  final ModelUseRegistry useRegistry;
+  final File registryFile;
+  final EngineProcessIO io;
+  final _changes = StreamController<EngineCatalogState>.broadcast();
+  final _linked = <String, LlamaEngine>{};
+  final _names = <String, String>{};
+  final _sourceBuilds = <String, Map<String, Object?>>{};
+  final _preferredModelEngines = <String, String>{};
+  String? preferredEngineFor(String artifactId) =>
+      _preferredModelEngines[artifactId];
+
+  EngineRegistration? launchEngineFor(
+    LibraryArtifact? asset, {
+    String? engineId,
+  }) {
+    final installed = state.entries.where(
+      (entry) => entry.status == LlamaInstallationStatus.installed,
+    );
+    final preferred =
+        engineId ?? (asset == null ? null : preferredEngineFor(asset.id));
+    if (preferred != null) {
+      final id = canonicalManagedId(preferred);
+      return installed.where((entry) => entry.id == id).firstOrNull;
+    }
+    final compatible = installed.where(
+      (entry) =>
+          asset == null || _supportsModelFormat(entry.family, asset.format),
+    );
+    if (asset?.format == 'GGUF') {
+      final release = compatible
+          .where((entry) => entry.id == officialId)
+          .firstOrNull;
+      if (release != null) return release;
+      final source = compatible
+          .where((entry) => entry.isOfficialLlamaMainline)
+          .lastOrNull;
+      if (source != null) return source;
+    }
+    return compatible.firstOrNull;
+  }
+
+  bool _supportsModelFormat(EngineFamily family, String format) =>
+      switch (family) {
+        EngineFamily.llamaCpp => format == 'GGUF',
+        EngineFamily.splash => ['GGUF', 'Safetensors'].contains(format),
+        EngineFamily.omlx => format == 'Safetensors',
+      };
+
+  final _launchDefaults = <String, EngineLaunchConfiguration>{};
+  final _modelLaunchOverrides = <String, Map<String, ModelLaunchOverrides>>{};
+  final _configurationVersions = <String, String?>{};
+  final _subscriptions = <StreamSubscription<LlamaEngineState>>[];
+  final _linkedSubscriptions = <String, StreamSubscription<LlamaEngineState>>{};
+  Future<void> _operations = Future.value();
+  final Future<void> Function()? onRuntimeOpened;
+  final void Function()? onRuntimeClosing;
+  bool _runtimeEnabled;
+  int get runtimeGeneration => _runtimeIntent;
+  bool get runtimeEnabled => _runtimeEnabled && !_shuttingDown;
+  int _runtimeIntent = 0;
+  Future<void>? _runtimeStopping;
+  Future<void>? _runtimeOpening;
+  String? _runtimeError;
+  final _runtimeAdmissions = Map<EngineRuntime, void Function()>.identity();
+
+  void requireRuntimeEnabled() {
+    if (!runtimeEnabled) throw StateError('引擎总开关已关闭');
+  }
+
+  void _holdRuntime(EngineRuntime runtime) {
+    _runtimeAdmissions.putIfAbsent(runtime, runtime.holdStartAdmission);
+  }
+
+  /// Runtime admission is independent of installation/configuration management.
+  /// Off seals immediately; opening waits for the previous generation to drain.
+  Future<void> setRuntimeEnabled(bool enabled) {
+    if (_shuttingDown) return Future.error(StateError('引擎管理已退出'));
+    if (enabled) {
+      if (_runtimeEnabled &&
+          (_runtimeError == null || !_runtimeError!.startsWith('自启动准备失败'))) {
+        return Future.value();
+      }
+      if (_runtimeOpening != null) return _runtimeOpening!;
+      final intent = ++_runtimeIntent;
+      final operation = () async {
+        await _runtimeStopping;
+        if (intent != _runtimeIntent || _shuttingDown) return;
+        if (_runtimeError != null && !_runtimeError!.startsWith('自启动准备失败')) {
+          throw StateError(_runtimeError!);
+        }
+        _runtimeError = null;
+        for (final release in _runtimeAdmissions.values) {
+          release();
+        }
+        _runtimeAdmissions.clear();
+        _runtimeEnabled = true;
+        _publish();
+        try {
+          await onRuntimeOpened?.call();
+        } catch (error) {
+          if (intent == _runtimeIntent && !_shuttingDown) {
+            _runtimeError = '自启动准备失败：$error';
+            _publish();
+          }
+          rethrow;
+        }
+      }();
+      late final Future<void> opening;
+      opening = operation.whenComplete(() {
+        if (identical(_runtimeOpening, opening)) _runtimeOpening = null;
+        _publish();
+      });
+      _runtimeOpening = opening;
+      _publish();
+      return opening;
+    }
+    ++_runtimeIntent;
+    // A later open must not reuse an earlier, now superseded open operation.
+    _runtimeOpening = null;
+    _runtimeEnabled = false;
+    for (final runtime in runtimes) {
+      _holdRuntime(runtime);
+    }
+    onRuntimeClosing?.call();
+    _publish();
+    if (_runtimeStopping != null) return _runtimeStopping!;
+    _runtimeError = null;
+    // Do not cancel unrelated downloads, builds or catalog edits. All providers,
+    // including registrations arriving later, remain held until explicit on.
+    final work = runtimes
+        .where(
+          (runtime) => switch (runtime) {
+            LlamaEngine engine => engine.hasLiveInstances,
+            SplashEngine engine => engine.hasLiveInstances,
+            OmlxEngine engine => engine.hasLiveInstances,
+            _ => runtime.runtimeInstances.any((run) => run.hasLiveProcess),
+          },
+        )
+        .toList();
+    final operation = Future.wait(work.map((runtime) => runtime.stopManaged()))
+        .then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stack) {
+            _runtimeError = '引擎停止未完成：$error';
+            Error.throwWithStackTrace(error, stack);
+          },
+        );
+    late final Future<void> stopping;
+    stopping = operation.whenComplete(() {
+      if (identical(_runtimeStopping, stopping)) _runtimeStopping = null;
+      _publish();
+    });
+    _runtimeStopping = stopping;
+    _publish();
+    return stopping;
+  }
+
+  bool _loaded = false;
+  bool _shuttingDown = false;
+  Future<void>? _shutdown;
+  bool _recycling = false;
+  Future<void>? _recycle;
+  final _admissionReleases = <LlamaEngine, void Function()>{};
+  bool _busy = false;
+  String? _error;
+  final _installations = <String, Future<ManagedEngineUpdate?>>{};
+  StreamSubscription<EngineSourceBuildProgress>? _sourceSubscription;
+  Future<EngineRegistration>? _sourceOperation;
+  EngineSourceBuildRequest? _sourceRequest;
+  EngineSourceBuildProgress? _sourceProgress;
+  DecisionCancellation? _sourceCancellation;
+  String? _sourceLogPath;
+  EngineSourceBuildRequest? get sourceBuildRequest => _sourceRequest;
+  EngineSourceBuildProgress? get sourceBuildProgress => _sourceProgress;
+  String? get sourceBuildLogPath => _sourceLogPath;
+  bool get sourceBuildActive => _sourceOperation != null;
+  void cancelSourceBuild() => _sourceCancellation?.cancel();
+
+  Map<String, EngineInstallProgress> get installationTasks => {
+    if (omlxEngine?.installationProgress != null)
+      omlxId: omlxEngine!.installationProgress!,
+    for (final entry in _managed.entries)
+      if (entry.value.installationProgress != null)
+        entry.key: entry.value.installationProgress!,
+  };
+  void cancelInstallation(String id) {
+    if (id == omlxId) {
+      omlxEngine?.cancelInstallation();
+    } else {
+      _managed[id]?.cancelInstallation();
+    }
+  }
+
+  Stream<EngineCatalogState> get changes => _changes.stream;
+  EngineCatalogState get state => EngineCatalogState(
+    busy: _busy,
+    runtimeEnabled: runtimeEnabled,
+    runtimeTransition: _runtimeStopping != null || _runtimeOpening != null,
+    runtimeError: _runtimeError,
+    error: _error,
+    entries: List.unmodifiable([
+      if (omlxEngine != null)
+        EngineRegistration(
+          id: omlxId,
+          name: 'oMLX · ${omlxEngine!.release.version}',
+          source: EngineSource.managed,
+          family: EngineFamily.omlx,
+          status: switch (omlxEngine!.state.status) {
+            OmlxInstallationStatus.notInstalled =>
+              LlamaInstallationStatus.absent,
+            OmlxInstallationStatus.installing =>
+              LlamaInstallationStatus.installing,
+            OmlxInstallationStatus.installed =>
+              LlamaInstallationStatus.installed,
+            OmlxInstallationStatus.failed => LlamaInstallationStatus.failed,
+          },
+          path: omlxEngine!.bundle.path,
+          version: omlxEngine!.state.status == OmlxInstallationStatus.installed
+              ? omlxEngine!.state.receipt?.releaseLabel
+              : null,
+          omlxReceipt: omlxEngine!.state.receipt,
+          archiveSha256: omlxEngine!.state.receipt?.dmgSha256,
+          error: omlxEngine!.state.error,
+        ),
+      for (final row in _linkedOmlx.entries)
+        EngineRegistration(
+          id: row.key,
+          name: _linkedOmlxDisplayName(row.value.receipt),
+          source: EngineSource.linked,
+          family: EngineFamily.omlx,
+          status: row.value.error == null
+              ? LlamaInstallationStatus.installed
+              : LlamaInstallationStatus.failed,
+          path: row.value.path,
+          version: row.value.error == null
+              ? row.value.receipt.releaseLabel
+              : null,
+          omlxReceipt: row.value.receipt,
+          error: row.value.error,
+        ),
+      for (final entry in _managed.entries)
+        EngineRegistration(
+          id: entry.key,
+          name:
+              'llama.cpp · ${entry.value.release.artifactTag ?? entry.value.release.tag}',
+          source: EngineSource.managed,
+          status: entry.value.state.installation,
+          version: entry.value.observedVersion,
+          path: entry.value.executablePath,
+          sha256: entry.value.release.sha256,
+          archiveSha256: entry.value.release.sha256,
+          binarySha256: entry.value.binarySha256,
+          release: entry.value.release,
+          binaryVersion: entry.value.binaryVersion,
+          error: entry.value.state.error,
+        ),
+      for (final entry in _linked.entries)
+        EngineRegistration(
+          id: entry.key,
+          name: _names[entry.key]!,
+          source: EngineSource.linked,
+          status: entry.value.state.installation,
+          version: entry.value.observedVersion,
+          path: entry.value.linkedInstallation!.path,
+          sha256: entry.value.linkedInstallation!.sha256,
+          binarySha256: entry.value.binarySha256,
+          binaryVersion: entry.value.binaryVersion,
+          sourceBuild: _sourceBuilds[entry.key],
+          error: entry.value.state.error,
+        ),
+      for (final entry in _splash.entries)
+        EngineRegistration(
+          id: entry.key,
+          name: 'Splash',
+          family: EngineFamily.splash,
+          source: EngineSource.linked,
+          status: entry.value.state.installation,
+          path: entry.value.installation.root.path,
+          version: entry.value.installation.observedVersion,
+          splashInstallation: entry.value.installation,
+          error: entry.value.state.error,
+        ),
+    ]),
+  );
+  Future<T> _serial<T>(Future<T> Function() work) {
+    if (_shuttingDown) return Future.error(StateError('引擎管理器正在退出'));
+    if (_recycling) {
+      return Future.error(const LlamaEngineException('引擎管理器正在回收'));
+    }
+    final result = _operations.then((_) async {
+      if (_shuttingDown) throw StateError('引擎管理器正在退出');
+      _busy = true;
+      _error = null;
+      _publish();
+      try {
+        return await work();
+      } catch (error) {
+        _error = error.toString();
+        rethrow;
+      } finally {
+        _busy = false;
+        _publish();
+      }
+    });
+    _operations = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
+
+  Future<void> refresh() => _serial(() async {
+    await _load();
+    final beforeLinked = jsonEncode([
+      for (final provider in _linked.values)
+        {
+          'path': provider.linkedInstallation!.path,
+          'version': provider.linkedInstallation!.version,
+          'fingerprints': provider.linkedInstallation!.fingerprints,
+        },
+    ]);
+    for (final provider in _providers) {
+      if (provider.state.installation != LlamaInstallationStatus.installing) {
+        await provider.refreshInstallation();
+      }
+    }
+    final afterLinked = jsonEncode([
+      for (final provider in _linked.values)
+        {
+          'path': provider.linkedInstallation!.path,
+          'version': provider.linkedInstallation!.version,
+          'fingerprints': provider.linkedInstallation!.fingerprints,
+        },
+    ]);
+    if (beforeLinked != afterLinked) await _save();
+    final beforeSplash = jsonEncode([
+      for (final entry in _splash.entries)
+        {
+          'id': entry.key,
+          'installation': entry.value.installation.toJson(),
+          'bindings': [
+            for (final binding in entry.value.bindings) binding.toJson(),
+          ],
+        },
+    ]);
+    final beforeOmlx = jsonEncode([
+      for (final row in _linkedOmlx.entries)
+        {
+          'id': row.key,
+          'path': row.value.path,
+          'receipt': row.value.receipt.toJson(),
+        },
+    ]);
+    for (final provider in _splash.values) {
+      await provider.refreshInstallation();
+    }
+    if (omlxEngine?.state.status != OmlxInstallationStatus.installing) {
+      await omlxEngine?.refreshInstallation();
+    }
+    for (final row in _linkedOmlx.entries.toList()) {
+      try {
+        final receipt = await omlxEngine!.inspectLinked(
+          Directory(row.value.path),
+          previousReceipt: row.value.receipt,
+        );
+        _linkedOmlx[row.key] = _LinkedOmlx(row.value.path, receipt);
+      } catch (_) {
+        _linkedOmlx[row.key] = _LinkedOmlx(
+          row.value.path,
+          row.value.receipt,
+          error: 'oMLX 关联 app 重新验证失败',
+        );
+      }
+    }
+    final afterSplash = jsonEncode([
+      for (final entry in _splash.entries)
+        {
+          'id': entry.key,
+          'installation': entry.value.installation.toJson(),
+          'bindings': [
+            for (final binding in entry.value.bindings) binding.toJson(),
+          ],
+        },
+    ]);
+    final afterOmlx = jsonEncode([
+      for (final row in _linkedOmlx.entries)
+        {
+          'id': row.key,
+          'path': row.value.path,
+          'receipt': row.value.receipt.toJson(),
+        },
+    ]);
+    if (beforeSplash != afterSplash || beforeOmlx != afterOmlx) {
+      await _save();
+    }
+  });
+  Future<void> _load() async {
+    if (_loaded) return;
+    if (await registryFile.exists()) {
+      Object? value;
+      try {
+        value = jsonDecode(await registryFile.readAsString());
+      } catch (_) {
+        // FormatException embeds raw persisted input; never send it to the UI.
+        throw const LlamaEngineException('引擎登记文件无效');
+      }
+      if (value is! Map ||
+          ![1, 2, 3, 4, 5].contains(value['schema']) ||
+          value['linked'] is! List) {
+        throw const LlamaEngineException('引擎登记文件无效');
+      }
+      final preferred = value['preferredModelEngines'] ?? <String, String>{};
+      if (preferred is! Map ||
+          preferred.entries.any(
+            (e) => e.key is! String || e.value is! String,
+          )) {
+        throw const LlamaEngineException('模型引擎选择登记无效');
+      }
+      // Parse completely before mutating ownership; malformed mixed-family rows
+      // must leave both the existing schema-1 file and catalog unchanged.
+      final cppRows = <String, (String, LinkedLlamaInstallation)>{};
+      final nativeRows = <String, _LinkedOmlx>{};
+      final splashRows =
+          <String, (SplashInstallation, List<SplashModelBinding>)>{};
+      final sourceRows = <String, Map<String, Object?>>{};
+      final managedReleases = <String, ManagedEngineRelease>{};
+      final savedReleases = value['managedReleases'];
+      if (savedReleases != null) {
+        if (savedReleases is! Map<String, Object?>) {
+          throw const LlamaEngineException('主线引擎发行记录无效');
+        }
+        for (final entry in savedReleases.entries) {
+          final release = ManagedEngineRelease.fromJson(entry.value);
+          if (!(entry.key == officialId &&
+                  release.family == EngineFamily.llamaCpp ||
+              entry.key == omlxId && release.family == EngineFamily.omlx)) {
+            throw const LlamaEngineException('主线引擎发行与来源不符');
+          }
+          managedReleases[entry.key] = release;
+        }
+      }
+      final launchDefaults = <String, EngineLaunchConfiguration>{};
+      if ([3, 4, 5].contains(value['schema'])) {
+        final configurations = value['launchDefaults'];
+        if (configurations is! Map) {
+          throw const LlamaEngineException('引擎启动配置登记无效');
+        }
+        for (final entry in configurations.entries) {
+          if (entry.key is! String || (entry.key as String).isEmpty) {
+            throw const LlamaEngineException('引擎启动配置登记无效');
+          }
+          try {
+            launchDefaults[entry.key as String] =
+                EngineLaunchConfiguration.fromJson(entry.value);
+          } on FormatException {
+            throw const LlamaEngineException('引擎启动配置登记无效');
+          }
+        }
+      }
+      final modelOverrides = <String, Map<String, ModelLaunchOverrides>>{};
+      if ([4, 5].contains(value['schema'])) {
+        final rows = value['modelLaunchOverrides'];
+        if (rows is! Map) {
+          throw const LlamaEngineException('模型启动配置登记无效');
+        }
+        for (final engine in rows.entries) {
+          if (engine.key is! String ||
+              (engine.key as String).isEmpty ||
+              engine.value is! Map) {
+            throw const LlamaEngineException('模型启动配置登记无效');
+          }
+          final selections = <String, ModelLaunchOverrides>{};
+          for (final artifact in (engine.value as Map).entries) {
+            if (artifact.key is! String || (artifact.key as String).isEmpty) {
+              throw const LlamaEngineException('模型启动配置登记无效');
+            }
+            try {
+              selections[artifact.key as String] =
+                  ModelLaunchOverrides.fromJson(artifact.value);
+            } on FormatException {
+              throw const LlamaEngineException('模型启动配置登记无效');
+            }
+          }
+          modelOverrides[engine.key as String] = Map.unmodifiable(selections);
+        }
+      }
+      final ids = <String>{officialId, standardId, embeddingId, omlxId};
+      final configurationVersions = <String, String?>{};
+      final versions = value['configurationVersions'];
+      if (versions != null) {
+        if (versions is! Map) {
+          throw const LlamaEngineException('启动配置来源版本无效');
+        }
+        for (final entry in versions.entries) {
+          if (entry.key is! String ||
+              (entry.key as String).isEmpty ||
+              entry.value != null &&
+                  (entry.value is! String || (entry.value as String).isEmpty)) {
+            throw const LlamaEngineException('启动配置来源版本无效');
+          }
+          configurationVersions[entry.key as String] = entry.value as String?;
+        }
+      }
+      for (final row in value['linked'] as List) {
+        if (row is! Map ||
+            row['id'] is! String ||
+            !ids.add(row['id'] as String)) {
+          throw const LlamaEngineException('关联引擎登记信息无效');
+        }
+        if (row['family'] == 'omlx') {
+          if (![2, 3, 4, 5].contains(value['schema']) ||
+              omlxEngine == null ||
+              row['path'] is! String ||
+              row['name'] is! String) {
+            throw const OmlxException('oMLX 登记信息无效或安装模块不可用');
+          }
+          nativeRows[row['id'] as String] = _LinkedOmlx(
+            row['path'] as String,
+            OmlxReceipt.fromJson(row['receipt']),
+          );
+          continue;
+        }
+        if (row['family'] == 'splash') {
+          if (row['bindings'] is! List) {
+            throw const LlamaEngineException('Splash 模型绑定登记无效');
+          }
+          final installation = SplashInstallation.fromJson(row['installation']);
+          splashRows[row['id'] as String] = (
+            installation,
+            (row['bindings'] as List).map(SplashModelBinding.fromJson).toList(),
+          );
+          continue;
+        }
+        if (row['family'] != null && row['family'] != 'llamaCpp') {
+          throw const LlamaEngineException('引擎家族登记无效');
+        }
+        if (row['id'] is! String ||
+            row['name'] is! String ||
+            row['path'] is! String ||
+            row['version'] is! String ||
+            row['fingerprints'] is! Map ||
+            [officialId, standardId, embeddingId].contains(row['id']) ||
+            _linked.containsKey(row['id'])) {
+          throw const LlamaEngineException('关联引擎登记信息无效');
+        }
+        if (row['sourceBuild'] != null) {
+          final data = row['sourceBuild'];
+          if (data is! Map<String, Object?> ||
+              data['source'] is! String ||
+              data['commit'] is! String ||
+              !RegExp(r'^[a-f0-9]{40}$').hasMatch(data['commit'] as String) ||
+              data['executable'] != row['path'] ||
+              (data.containsKey('supports_systemone') &&
+                  data['supports_systemone'] is! bool)) {
+            throw const LlamaEngineException('源码构建登记来源无效');
+          }
+          sourceRows[row['id'] as String] = Map.unmodifiable(data);
+        }
+        final fingerprints = Map<String, String>.from(
+          row['fingerprints'] as Map,
+        );
+        cppRows[row['id'] as String] = (
+          row['name'] as String,
+          LinkedLlamaInstallation(
+            path: row['path'] as String,
+            version: row['version'] as String,
+            fingerprints: fingerprints,
+          ),
+        );
+      }
+      final families = <String, EngineFamily>{
+        for (final id in _managed.keys) id: EngineFamily.llamaCpp,
+        if (omlxEngine != null) omlxId: EngineFamily.omlx,
+        for (final id in cppRows.keys) id: EngineFamily.llamaCpp,
+        for (final id in nativeRows.keys) id: EngineFamily.omlx,
+        for (final id in splashRows.keys) id: EngineFamily.splash,
+      };
+      for (final entry in launchDefaults.entries) {
+        final family = families[entry.key];
+        if (family != null && entry.value.family != family) {
+          throw const LlamaEngineException('引擎启动配置与登记家族不一致');
+        }
+      }
+      for (final entry in modelOverrides.entries) {
+        final family = families[entry.key];
+        if (family != null &&
+            entry.value.values.any(
+              (selection) =>
+                  selection.configuration != null &&
+                  selection.configuration!.family != family,
+            )) {
+          throw const LlamaEngineException('模型启动配置与登记家族不一致');
+        }
+      }
+      for (final row in cppRows.entries) {
+        _register(
+          row.key,
+          row.value.$1,
+          row.value.$2,
+          sourceBuild: sourceRows[row.key],
+        );
+      }
+      _linkedOmlx.addAll(nativeRows);
+      for (final row in splashRows.entries) {
+        _registerSplash(row.key, row.value.$1, row.value.$2);
+      }
+      _sourceBuilds.addAll(sourceRows);
+      _preferredModelEngines.addAll(preferred.cast<String, String>());
+      for (final entry in managedReleases.entries) {
+        if (entry.key == officialId) {
+          officialEngine.selectRelease(_llamaRelease(entry.value));
+        } else {
+          omlxEngine?.selectRelease(entry.value);
+        }
+      }
+      _managedReleases.addAll(managedReleases);
+      _launchDefaults.addAll(launchDefaults);
+      _modelLaunchOverrides.addAll(modelOverrides);
+      _configurationVersions.addAll(configurationVersions);
+    }
+    _loaded = true;
+  }
+
+  void _register(
+    String id,
+    String name,
+    LinkedLlamaInstallation location, {
+    Map<String, Object?>? sourceBuild,
+  }) {
+    final provider = LlamaEngine(
+      library: library,
+      installationDirectory: File(location.path).parent,
+      io: io,
+      useRegistry: useRegistry,
+      linkedInstallation: location,
+      installationId: id,
+      sourceBuild: sourceBuild,
+    );
+    provider.readLaunchConfigurationFrom(
+      (artifactId) => launchConfigurationFor(id, artifactId),
+    );
+    if (!runtimeEnabled) _holdRuntime(provider);
+    if (_shuttingDown) provider.beginShutdown();
+    if (_recycling) {
+      _admissionReleases[provider] = provider.holdStartAdmission();
+    }
+    _linked[id] = provider;
+    _names[id] = name;
+    _linkedSubscriptions[id] = provider.changes.listen((_) => _publish());
+  }
+
+  void _registerSplash(
+    String id,
+    SplashInstallation installation,
+    List<SplashModelBinding> bindings,
+  ) {
+    final provider = SplashEngine(
+      installation: installation,
+      library: library,
+      useRegistry: useRegistry,
+      runtimeDirectory: Directory(
+        '${registryFile.parent.path}/splash-runtime/$id',
+      ),
+      modelDirectory: Directory('${registryFile.parent.path}/splash-models'),
+      io: splashIO,
+      configurationFor: (artifact) => launchConfigurationFor(id, artifact),
+      bindings: bindings,
+      saveBinding: (binding) => _save(splashBinding: (id, binding)),
+    );
+    _splash[id] = provider;
+    if (!runtimeEnabled) _holdRuntime(provider);
+    if (_shuttingDown) provider.beginShutdown();
+    if (_recycling) _splashAdmissions[provider] = provider.holdStartAdmission();
+    _splashSubscriptionsById[id] = provider.changes.listen((_) => _publish());
+  }
+
+  Future<void> _save({
+    String? excluding,
+    Map<String, EngineLaunchConfiguration>? launchDefaults,
+    Map<String, Map<String, ModelLaunchOverrides>>? modelLaunchOverrides,
+    Map<String, String?>? configurationVersions,
+    (String, SplashModelBinding)? splashBinding,
+    Map<String, String>? preferredModelEngines,
+    Map<String, ManagedEngineRelease>? managedReleases,
+  }) async {
+    final configurations = launchDefaults ?? _launchDefaults;
+    final modelConfigurations = modelLaunchOverrides ?? _modelLaunchOverrides;
+    final versions = configurationVersions ?? _configurationVersions;
+    final preferredSource = preferredModelEngines ?? _preferredModelEngines;
+    final preferred = excluding == null
+        ? preferredSource
+        : {
+            for (final entry in preferredSource.entries)
+              if (entry.value != excluding) entry.key: entry.value,
+          };
+    await AtomicJsonFile(registryFile).writeJson({
+      if ((managedReleases ?? _managedReleases).isNotEmpty)
+        'managedReleases': {
+          for (final entry in (managedReleases ?? _managedReleases).entries)
+            entry.key: entry.value.toJson(),
+        },
+      'schema': versions.isNotEmpty
+          ? 5
+          : modelConfigurations.isNotEmpty
+          ? 4
+          : configurations.isNotEmpty
+          ? 3
+          : _linkedOmlx.keys.any((id) => id != excluding)
+          ? 2
+          : 1,
+      if (configurations.isNotEmpty ||
+          modelConfigurations.isNotEmpty ||
+          versions.isNotEmpty)
+        'launchDefaults': {
+          for (final entry in configurations.entries)
+            if (entry.key != excluding) entry.key: entry.value.toJson(),
+        },
+      if (modelConfigurations.isNotEmpty || versions.isNotEmpty)
+        'modelLaunchOverrides': {
+          for (final engine in modelConfigurations.entries)
+            if (engine.key != excluding)
+              engine.key: {
+                for (final artifact in engine.value.entries)
+                  artifact.key: artifact.value.toJson(),
+              },
+        },
+      if (versions.isNotEmpty)
+        'configurationVersions': {
+          for (final entry in versions.entries)
+            if (entry.key != excluding) entry.key: entry.value,
+        },
+      if (preferred.isNotEmpty) 'preferredModelEngines': preferred,
+      'linked': [
+        for (final entry in _splash.entries)
+          if (entry.key != excluding)
+            {
+              'id': entry.key,
+              'family': 'splash',
+              'installation': entry.value.installation.toJson(),
+              'bindings': [
+                for (final binding in entry.value.bindings)
+                  if (splashBinding?.$1 != entry.key ||
+                      splashBinding?.$2.artifactId != binding.artifactId)
+                    binding.toJson(),
+                if (splashBinding?.$1 == entry.key) splashBinding!.$2.toJson(),
+              ],
+            },
+        for (final entry in _linked.entries)
+          if (entry.key != excluding)
+            {
+              'id': entry.key,
+              'name': _names[entry.key],
+              'path': entry.value.linkedInstallation!.path,
+              'version': entry.value.linkedInstallation!.version,
+              'fingerprints': entry.value.linkedInstallation!.fingerprints,
+              if (_sourceBuilds.containsKey(entry.key))
+                'sourceBuild': _sourceBuilds[entry.key],
+            },
+        for (final row in _linkedOmlx.entries)
+          if (row.key != excluding)
+            {
+              'id': row.key,
+              'name': _linkedOmlxDisplayName(row.value.receipt),
+              'family': 'omlx',
+              'path': row.value.path,
+              'receipt': row.value.receipt.toJson(),
+            },
+      ],
+    });
+  }
+
+  static String _linkedOmlxDisplayName(OmlxReceipt receipt) {
+    final label = receipt.releaseLabel.trim();
+    return label.isEmpty ? 'oMLX · 关联' : 'oMLX · 关联 $label';
+  }
+
+  EngineRegistration _configurationRegistration(String id) {
+    final entry = state.entries.where((entry) => entry.id == id).singleOrNull;
+    if (entry == null) throw const LlamaEngineException('引擎登记已变化');
+    return entry;
+  }
+
+  final _parameterReads = <String, Future<void>>{};
+  Future<void> readParameters(String id) {
+    final pending = _parameterReads[id];
+    if (pending != null) return pending;
+    final operation = _readParameters(id);
+    final tracked = operation.whenComplete(() {
+      _parameterReads.remove(id);
+    });
+    _parameterReads[id] = tracked;
+    return tracked;
+  }
+
+  Future<void> _readParameters(String id) async {
+    final entry = await _serial(() async {
+      await _load();
+      return _configurationRegistration(id);
+    });
+    if (entry.family == EngineFamily.llamaCpp) {
+      await providerFor(id).readParameters();
+    } else if (entry.family == EngineFamily.splash) {
+      await _splash[id]!.readParameters();
+    } else if (entry.family == EngineFamily.omlx) {
+      final receipt = await omlxEngine!.readParameters(
+        Directory(entry.path!),
+        previousReceipt: entry.omlxReceipt,
+      );
+      await _serial(() async {
+        if (entry.source == EngineSource.linked &&
+            _linkedOmlx[id]?.path == entry.path) {
+          _linkedOmlx[id] = _LinkedOmlx(entry.path!, receipt);
+          await _save();
+        }
+      });
+    }
+    _publish();
+  }
+
+  EngineParameterRecognition parameterRecognitionFor(String id) {
+    final entry = _configurationRegistration(id);
+    if (entry.family == EngineFamily.llamaCpp) {
+      return providerFor(id).parameterRecognition;
+    }
+    if (entry.family == EngineFamily.splash) {
+      return _splash[id]!.state.recognition;
+    }
+    final receipt = entry.omlxReceipt;
+    final current = receipt?.parameterRecognition;
+    if (entry.status == LlamaInstallationStatus.installed &&
+        receipt != null &&
+        current != null &&
+        current.family == entry.family &&
+        current.executablePath == '${entry.path}/Contents/MacOS/omlx-cli' &&
+        current.contentFingerprint == receipt.bundleManifestSha256) {
+      return current;
+    }
+    return EngineParameterRecognition.builtIn(
+      family: entry.family,
+      notice: '当前 oMLX 帮助不可用；使用内置规则，未知参数保留并交由引擎处理。',
+    );
+  }
+
+  Map<String, Map<String, ModelLaunchOverrides>>
+  get configuredLaunchOverrides => Map.unmodifiable(_modelLaunchOverrides);
+
+  EngineLaunchConfiguration launchDefaultsFor(String id) {
+    final entry = _configurationRegistration(id);
+    return _launchDefaults[id] ??
+        EngineLaunchConfiguration(family: entry.family);
+  }
+
+  String? configurationVersionNoticeFor(String id) {
+    final entry = _configurationRegistration(id);
+    final source = _configurationVersions[id];
+    final current = entry.version;
+    if (source == null || current == null) return null;
+    final previous = LlamaBinaryVersion.parse(source);
+    final observed = LlamaBinaryVersion.parse(current);
+    final unchanged =
+        entry.family == EngineFamily.llamaCpp &&
+            previous != null &&
+            observed != null
+        ? previous.semanticVersion == observed.semanticVersion &&
+              previous.build == observed.build &&
+              previous.commit == observed.commit &&
+              previous.platform == observed.platform
+        : source == current;
+    return unchanged ? null : '参数来源版本已变化；已保留原表单与参数文本，请核对当前帮助。';
+  }
+
+  Map<String, String?> _versionsForSave(String id) {
+    final versions = {..._configurationVersions};
+    final current = _configurationRegistration(id).version;
+    versions.putIfAbsent(id, () => current);
+    return versions;
+  }
+
+  void _requireConfigurationFamily(
+    String id,
+    EngineLaunchConfiguration configuration,
+  ) {
+    if (_configurationRegistration(id).family != configuration.family) {
+      throw const LlamaEngineException('启动配置与引擎家族不一致');
+    }
+  }
+
+  Future<void> saveLaunchDefaults(
+    String id,
+    EngineLaunchConfiguration configuration,
+  ) => _serial(() async {
+    await _load();
+    _requireConfigurationFamily(id, configuration);
+    if (configuration.drafter != null) {
+      throw ArgumentError('drafter 必须在模型或实例配置中选择，不能设置为引擎全局默认值');
+    }
+    if (configuration.generation.values.isNotEmpty) {
+      throw ArgumentError('生成默认值必须在实例配置中保存');
+    }
+    final versions = _versionsForSave(id);
+    await _save(
+      launchDefaults: {..._launchDefaults, id: configuration},
+      configurationVersions: versions,
+    );
+    _launchDefaults[id] = configuration;
+    _configurationVersions.addAll(versions);
+  });
+
+  ModelLaunchOverrides modelLaunchOverridesFor(String id, String artifactId) {
+    _configurationRegistration(id);
+    return _modelLaunchOverrides[id]?[artifactId] ??
+        const ModelLaunchOverrides();
+  }
+
+  EngineLaunchConfiguration launchConfigurationFor(
+    String id,
+    String artifactId,
+  ) {
+    final selection = modelLaunchOverridesFor(id, artifactId);
+    return selection.enabled ? selection.configuration! : launchDefaultsFor(id);
+  }
+
+  Future<void> setModelLaunchMode(
+    String id,
+    String artifactId, {
+    required bool independent,
+    bool preferEngine = false,
+  }) => _serial(() async {
+    await _load();
+    _requireModelConfigurationTarget(id, artifactId);
+    final previous = modelLaunchOverridesFor(id, artifactId);
+    await _saveModelSelection(
+      id,
+      artifactId,
+      ModelLaunchOverrides(
+        enabled: independent,
+        configuration:
+            previous.configuration ??
+            (independent ? launchDefaultsFor(id) : null),
+      ),
+      preferEngine: preferEngine,
+    );
+  });
+
+  Future<void> saveModelLaunchOverrides(
+    String id,
+    String artifactId,
+    EngineLaunchConfiguration configuration, {
+    bool preferEngine = false,
+  }) => _serial(() async {
+    await _load();
+    _requireModelConfigurationTarget(id, artifactId);
+    _requireConfigurationFamily(id, configuration);
+    await _saveModelSelection(
+      id,
+      artifactId,
+      ModelLaunchOverrides(enabled: true, configuration: configuration),
+      preferEngine: preferEngine,
+    );
+  });
+
+  void _requireModelConfigurationTarget(String id, String artifactId) {
+    final family = _configurationRegistration(id).family;
+    if (!library.state.artifacts.any(
+      (asset) =>
+          asset.id == artifactId && _supportsModelFormat(family, asset.format),
+    )) {
+      throw LlamaEngineException(
+        family == EngineFamily.llamaCpp
+            ? '请选择当前模型库中的 GGUF 变体'
+            : family == EngineFamily.splash
+            ? '请选择当前模型库中的 GGUF 或 Safetensors 变体'
+            : '请选择当前模型库中的 Safetensors 变体；仅保存配置',
+      );
+    }
+  }
+
+  Future<void> _saveModelSelection(
+    String id,
+    String artifactId,
+    ModelLaunchOverrides selection, {
+    bool preferEngine = false,
+  }) async {
+    final selections = {...?_modelLaunchOverrides[id], artifactId: selection};
+    final versions = _versionsForSave(id);
+    await _save(
+      modelLaunchOverrides: {..._modelLaunchOverrides, id: selections},
+      preferredModelEngines: preferEngine
+          ? {..._preferredModelEngines, artifactId: id}
+          : null,
+      configurationVersions: versions,
+    );
+    if (preferEngine) _preferredModelEngines[artifactId] = id;
+    _modelLaunchOverrides[id] = Map.unmodifiable(selections);
+    _configurationVersions.addAll(versions);
+  }
+
+  Future<EngineRegistration> buildFromSource(
+    EngineSourceBuildRequest request, {
+    DecisionCancellation? cancellation,
+  }) {
+    final existing = _sourceOperation;
+    final current = _sourceRequest;
+    if (existing != null) {
+      if (current != null &&
+          current.source == request.source &&
+          current.ref == request.ref &&
+          current.name == request.name &&
+          current.cmakePath == request.cmakePath &&
+          current.supportsSystemone == request.supportsSystemone) {
+        return existing;
+      }
+      return Future.error(
+        const EngineSourceBuildException('已有源码构建，请在下载页等待或取消'),
+      );
+    }
+    final token = cancellation ?? DecisionCancellation();
+    _sourceRequest = request;
+    _sourceCancellation = token;
+    _sourceLogPath = null;
+    _sourceProgress = const EngineSourceBuildProgress(
+      EngineSourceBuildPhase.validating,
+      '准备源码构建…',
+    );
+    final operation =
+        _serial(() async {
+          await _load();
+          final builder = sourceBuilder;
+          if (builder == null) throw const LlamaEngineException('源码构建模块未配置');
+          return builder;
+        }).then((builder) async {
+          if (token.isCancelled) throw const EngineSourceBuildCancelled();
+          final result = await builder.build(request, token);
+          _sourceLogPath = result.logPath;
+          if (_shuttingDown || token.isCancelled) {
+            try {
+              await builder.removeManagedBuildDirectory(result.provenance);
+            } catch (_) {}
+            throw const EngineSourceBuildCancelled();
+          }
+          return _serial(() async {
+            final id =
+                'source-${List.generate(20, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+            _register(
+              id,
+              request.name,
+              result.installation,
+              sourceBuild: result.provenance,
+            );
+            _sourceBuilds[id] = result.provenance;
+            var saved = false;
+            try {
+              await _linked[id]!.refreshInstallation();
+              if (_shuttingDown || token.isCancelled) {
+                throw const EngineSourceBuildCancelled();
+              }
+              if (_linked[id]!.state.installation !=
+                  LlamaInstallationStatus.installed) {
+                throw LlamaEngineException(
+                  _linked[id]!.state.error ?? '源码构建产物核验失败',
+                );
+              }
+              await _save();
+              saved = true;
+              if (_shuttingDown || token.isCancelled) {
+                throw const EngineSourceBuildCancelled();
+              }
+            } catch (error, stack) {
+              Object? rollbackError;
+              if (saved) {
+                try {
+                  await _save(excluding: id);
+                } catch (failure) {
+                  rollbackError = failure;
+                }
+              }
+              await _linkedSubscriptions.remove(id)?.cancel();
+              _linked.remove(id)?.close();
+              _names.remove(id);
+              _sourceBuilds.remove(id);
+              if (rollbackError == null) {
+                try {
+                  await builder.removeManagedBuildDirectory(result.provenance);
+                } catch (_) {}
+              }
+              if (rollbackError != null) {
+                Error.throwWithStackTrace(
+                  EngineSourceBuildException(
+                    '$error；源码引擎登记回滚失败：$rollbackError',
+                    logPath: result.logPath,
+                  ),
+                  stack,
+                );
+              }
+              rethrow;
+            }
+            return state.entries.singleWhere((entry) => entry.id == id);
+          });
+        });
+    final tracked = operation
+        .then(
+          (entry) {
+            _sourceProgress = const EngineSourceBuildProgress(
+              EngineSourceBuildPhase.complete,
+              '引擎已登记',
+            );
+            return entry;
+          },
+          onError: (Object error, StackTrace stack) {
+            if (error is EngineSourceBuildException) {
+              _sourceLogPath = error.logPath;
+            }
+            _sourceProgress = EngineSourceBuildProgress(
+              error is EngineSourceBuildCancelled
+                  ? EngineSourceBuildPhase.cancelled
+                  : EngineSourceBuildPhase.failed,
+              error.toString(),
+            );
+            Error.throwWithStackTrace(error, stack);
+          },
+        )
+        .whenComplete(() {
+          _sourceOperation = null;
+          _sourceCancellation = null;
+          _publish();
+        });
+    _sourceOperation = tracked;
+    _publish();
+    return tracked;
+  }
+
+  Future<void> installOfficial({File? verifiedArchive}) =>
+      installManaged(officialId, verifiedArchive: verifiedArchive);
+  Future<void> redownloadManaged(String id, {File? verifiedArchive}) =>
+      installManaged(id, verifiedArchive: verifiedArchive, redownload: true);
+
+  Future<ManagedEngineUpdateCandidate?> checkManagedUpdate(String id) async {
+    await _serial(_load);
+    final release = await _latestManagedRelease(id);
+    final current = _managedVersion(id);
+    return _matchesManagedRelease(current, release)
+        ? null
+        : ManagedEngineUpdateCandidate._(id, release, current);
+  }
+
+  Future<ManagedEngineUpdate?> updateManaged(
+    String id, {
+    File? verifiedArchive,
+    ManagedEngineUpdateCandidate? candidate,
+  }) {
+    if (!canUpdateManaged(id)) {
+      return Future.error(const LlamaEngineException('该来源不支持主线更新'));
+    }
+    return _installManaged(
+      id,
+      verifiedArchive: verifiedArchive,
+      checkLatest: true,
+      candidate: candidate,
+    );
+  }
+
+  Future<ManagedEngineRelease> _latestManagedRelease(String id) {
+    if (!canUpdateManaged(id)) throw const LlamaEngineException('该来源不支持主线更新');
+    final family = id == omlxId ? EngineFamily.omlx : EngineFamily.llamaCpp;
+    return releaseClient!.latest(family);
+  }
+
+  _ManagedVersion _managedVersion(String id) {
+    final cpp = _managed[id];
+    if (cpp != null) {
+      return (
+        tag: cpp.release.tag,
+        sha256: cpp.release.sha256,
+        installed: cpp.state.installation == LlamaInstallationStatus.installed,
+      );
+    }
+    final omlx = omlxEngine!;
+    return (
+      tag: omlx.release.tag,
+      sha256: omlx.release.sha256,
+      installed: omlx.state.status == OmlxInstallationStatus.installed,
+    );
+  }
+
+  bool _matchesManagedRelease(
+    _ManagedVersion current,
+    ManagedEngineRelease release,
+  ) =>
+      current.installed &&
+      current.tag == release.tag &&
+      current.sha256 == release.sha256;
+
+  LlamaRelease _llamaRelease(ManagedEngineRelease release) {
+    final build = int.parse(release.artifactTag!.substring(1));
+    return LlamaRelease(
+      tag: release.tag,
+      artifactTag: release.artifactTag,
+      expectedBuild: build,
+      commit: release.commit!,
+      url: release.url,
+      sha256: release.sha256,
+      sizeBytes: release.sizeBytes,
+      supportsSystemone: build >= 11773,
+      installationVersionTimeout: const Duration(seconds: 60),
+    );
+  }
+
+  Future<ManagedEngineUpdate> _installLatestManaged(
+    String id,
+    File? archive,
+    ManagedEngineUpdateCandidate? checked,
+  ) async {
+    if (!canUpdateManaged(id)) throw const LlamaEngineException('该来源不支持主线更新');
+    if (checked != null && checked._id != id) {
+      throw const LlamaEngineException('所选版本与引擎不匹配');
+    }
+    final candidate = checked?._release ?? await _latestManagedRelease(id);
+    final version = candidate.artifactTag ?? candidate.tag;
+    if (_shuttingDown || _recycling) {
+      throw const LlamaEngineException('引擎安装准入已关闭');
+    }
+    final current = _managedVersion(id);
+    if (_matchesManagedRelease(current, candidate)) {
+      return (version: version, updated: false);
+    }
+    if (checked != null && checked._baseline != current) {
+      throw const LlamaEngineException('引擎版本已变化，请重新检查更新');
+    }
+    assertRedownloadable(id);
+    final cpp = _managed[id];
+    final omlx = id == omlxId ? omlxEngine : null;
+    final oldCpp = cpp?.release;
+    final oldOmlx = omlx?.release;
+    final releaseAdmission =
+        cpp?.holdStartAdmission() ?? omlx!.holdStartAdmission();
+    try {
+      OmlxRemovalPlan? oldOmlxPlan;
+      var oldOmlxPlanFailed = false;
+      if (omlx != null && oldOmlx!.version != candidate.version) {
+        // The API may update before the engine-management page has refreshed.
+        await omlx.refreshInstallation();
+        if (omlx.state.status == OmlxInstallationStatus.installed) {
+          try {
+            oldOmlxPlan = await omlx.prepareRemoval();
+          } catch (_) {
+            // Do not prevent an update just because old bytes cannot be owned.
+            oldOmlxPlanFailed = true;
+          }
+        } else if (omlx.state.status == OmlxInstallationStatus.failed) {
+          oldOmlxPlanFailed = true;
+        }
+      }
+      try {
+        if (cpp != null) {
+          cpp.selectRelease(_llamaRelease(candidate));
+          await cpp.install(verifiedArchive: archive);
+        } else {
+          omlx!.selectRelease(candidate);
+          await omlx.install(verifiedArtifact: archive);
+        }
+        await _serial(() async {
+          final updated = {..._managedReleases, id: candidate};
+          await _save(managedReleases: updated);
+          _managedReleases.addAll(updated);
+        });
+      } catch (error, stack) {
+        try {
+          if (cpp != null) {
+            cpp.selectRelease(oldCpp!);
+            await cpp.refreshInstallation();
+          } else {
+            omlx!.selectRelease(oldOmlx!);
+            await omlx.refreshInstallation();
+          }
+        } catch (rollback) {
+          throw LlamaEngineException('引擎更新失败：$error；恢复原安装状态失败：$rollback');
+        }
+        Error.throwWithStackTrace(error, stack);
+      }
+      if (oldOmlxPlanFailed) {
+        throw const OmlxException('oMLX 新版本已安装，但旧版本无法安全确认，未自动清理');
+      }
+      if (oldOmlxPlan != null) {
+        try {
+          await _serial(
+            () => omlx!.removeSupersededInstallation(
+              oldOmlxPlan!,
+              protectedPaths: _linkedOmlx.values.map((row) => row.path).toSet(),
+            ),
+          );
+        } catch (_) {
+          throw const OmlxException('oMLX 新版本已安装，但旧版本仍被使用或无法安全清理');
+        }
+      }
+    } finally {
+      releaseAdmission();
+    }
+    return (version: version, updated: true);
+  }
+
+  void assertRedownloadable(String id) {
+    if (id == omlxId && omlxEngine != null) {
+      omlxEngine!.assertRemovable();
+      return;
+    }
+    final provider = _managed[id];
+    if (provider == null) throw const LlamaEngineException('关联引擎由外部维护');
+    if (provider.hasLiveInstances) {
+      throw const LlamaEngineException('请先停止该引擎的模型实例');
+    }
+  }
+
+  Future<void> installManaged(
+    String id, {
+    File? verifiedArchive,
+    bool redownload = false,
+    bool checkLatest = false,
+  }) => _installManaged(
+    id,
+    verifiedArchive: verifiedArchive,
+    redownload: redownload,
+    checkLatest: checkLatest,
+  );
+
+  Future<ManagedEngineUpdate?> _installManaged(
+    String id, {
+    File? verifiedArchive,
+    bool redownload = false,
+    bool checkLatest = false,
+    ManagedEngineUpdateCandidate? candidate,
+  }) {
+    if (_installations.containsKey(id)) return _installations[id]!;
+    final operation =
+        _serial<Future<ManagedEngineUpdate?> Function()>(() async {
+          await _load();
+          if (canUpdateManaged(id) &&
+              (checkLatest || verifiedArchive == null && !redownload)) {
+            return () => _installLatestManaged(id, verifiedArchive, candidate);
+          }
+          if (id == omlxId && omlxEngine != null) {
+            return () async {
+              await (redownload
+                  ? omlxEngine!.redownload(verifiedArtifact: verifiedArchive)
+                  : omlxEngine!.install(verifiedArtifact: verifiedArchive));
+              return null;
+            };
+          }
+          final provider = _managed[id];
+          if (provider == null) throw const LlamaEngineException('请选择受管引擎安装');
+          return () async {
+            await (redownload
+                ? provider.redownload(verifiedArchive: verifiedArchive)
+                : provider.install(verifiedArchive: verifiedArchive));
+            return null;
+          };
+        }).then((install) {
+          if (_shuttingDown || _recycling) {
+            if (id == omlxId) throw const OmlxException('oMLX 安装准入已关闭');
+            throw const LlamaEngineException('引擎安装准入已关闭');
+          }
+          return install();
+        });
+    final tracked = operation
+        .catchError((Object error, StackTrace stack) {
+          _error = error.toString();
+          _publish();
+          Error.throwWithStackTrace(error, stack);
+        })
+        .whenComplete(() {
+          _installations.remove(id);
+          _publish();
+        });
+    _installations[id] = tracked;
+    _publish();
+    return tracked;
+  }
+
+  Future<EngineRegistration> link(String path) => _serial(() async {
+    await _load();
+    if (await File('$path/server/server.py').exists() &&
+        await File('$path/install/launcher.py').exists()) {
+      final installation = await SplashEngine.inspectInstallation(
+        Directory(path),
+        io: splashIO,
+      );
+      if (_shuttingDown || _recycling) {
+        throw const SplashEngineException('Splash 关联已取消');
+      }
+      if (_splash.values.any(
+        (engine) => engine.installation.root.path == installation.root.path,
+      )) {
+        throw const SplashEngineException('该 Splash 仓库已关联');
+      }
+      final id =
+          'splash-${List.generate(20, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+      _registerSplash(id, installation, const []);
+      try {
+        await _save();
+      } catch (_) {
+        await _splashSubscriptionsById.remove(id)?.cancel();
+        await _splash.remove(id)!.close();
+        rethrow;
+      }
+      return state.entries.singleWhere((entry) => entry.id == id);
+    }
+    final type = await FileSystemEntity.type(path);
+    if (path.endsWith('.app') ||
+        await File('$path/Contents/Info.plist').exists()) {
+      final inspector = omlxEngine;
+      if (inspector == null) throw const OmlxException('oMLX 安装模块未配置');
+      final app = Directory(await Directory(path).resolveSymbolicLinks());
+      if (app.path == inspector.bundle.path ||
+          _linkedOmlx.values.any((row) => row.path == app.path)) {
+        throw const OmlxException('该 oMLX app 已登记或由本应用管理');
+      }
+      final receipt = await inspector.inspectLinked(app);
+      if (_shuttingDown || _recycling) throw const OmlxException('oMLX 关联已取消');
+      final id =
+          'omlx-${List.generate(20, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+      _linkedOmlx[id] = _LinkedOmlx(app.path, receipt);
+      try {
+        await _save();
+      } catch (_) {
+        _linkedOmlx.remove(id);
+        rethrow;
+      }
+      return state.entries.singleWhere((entry) => entry.id == id);
+    }
+    final binary = type == FileSystemEntityType.directory
+        ? File('$path/llama-server')
+        : File(path);
+    final location = await inspectLinkedLlama(binary, io);
+    for (final provider in _managed.values) {
+      final managed = File(
+        '${provider.installationDirectory.path}/${provider.release.tag}/llama-server',
+      );
+      if (await managed.exists() &&
+          await managed.resolveSymbolicLinks() == location.path) {
+        throw const LlamaEngineException('该引擎已由本应用管理');
+      }
+    }
+    if (_linked.values.any(
+          (provider) => provider.linkedInstallation!.path == location.path,
+        ) ||
+        _managed.values.any(
+          (provider) => provider.executablePath == location.path,
+        )) {
+      throw const LlamaEngineException('该引擎已登记');
+    }
+    final id = List.generate(
+      20,
+      (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    _register(
+      id,
+      'llama.cpp · ${File(location.path).parent.uri.pathSegments.where((value) => value.isNotEmpty).last}',
+      location,
+    );
+    try {
+      await _linked[id]!.refreshInstallation();
+      final refreshed = _linked[id]!;
+      if (refreshed.state.installation != LlamaInstallationStatus.installed) {
+        throw LlamaEngineException(refreshed.state.error ?? '关联引擎刷新验证失败');
+      }
+      await _save();
+    } catch (_) {
+      await _linkedSubscriptions.remove(id)?.cancel();
+      _linked.remove(id)?.close();
+      _names.remove(id);
+      rethrow;
+    }
+    return state.entries.singleWhere((entry) => entry.id == id);
+  });
+  Future<EngineRemovalPlan> prepareRemoval(String id) => _serial(() async {
+    final entry = state.entries.singleWhere((value) => value.id == id);
+    if (entry.family == EngineFamily.splash) {
+      if (_splash[id]!.hasLiveInstances) {
+        throw const SplashEngineException('请先停止该引擎的模型实例');
+      }
+      return EngineRemovalPlan._(
+        this,
+        entry: entry,
+        paths: const [],
+        sizeBytes: 0,
+      );
+    }
+    if (entry.family == EngineFamily.omlx) {
+      omlxEngine!.assertRemovable();
+      if (entry.source == EngineSource.managed) {
+        final plan = await omlxEngine!.prepareRemoval();
+        return EngineRemovalPlan._(
+          this,
+          entry: entry,
+          paths: [plan.bundlePath],
+          sizeBytes: plan.sizeBytes,
+          omlx: plan,
+        );
+      }
+      final digest = await omlxEngine!.linkedDigest(Directory(entry.path!));
+      return EngineRemovalPlan._(
+        this,
+        entry: entry,
+        paths: const [],
+        sizeBytes: 0,
+        linkedDigest: digest,
+      );
+    }
+    if (providerFor(id).hasLiveInstances) {
+      throw const LlamaEngineException('请先停止该引擎的模型实例');
+    }
+    if (entry.source == EngineSource.managed) {
+      final plan = await providerFor(id).prepareRemoval();
+      return EngineRemovalPlan._(
+        this,
+        entry: entry,
+        paths: plan.files,
+        sizeBytes: plan.sizeBytes,
+        managed: plan,
+      );
+    }
+    return EngineRemovalPlan._(
+      this,
+      entry: entry,
+      paths: const [],
+      sizeBytes: 0,
+    );
+  });
+  Future<void> remove(EngineRemovalPlan plan, {required bool confirmed}) =>
+      _serial(() async {
+        if (!confirmed) return;
+        if (!identical(plan._owner, this)) {
+          throw const LlamaEngineException('删除计划不属于当前引擎管理器');
+        }
+        if (plan.entry.family == EngineFamily.splash) {
+          final provider = _splash[plan.entry.id];
+          if (provider == null ||
+              provider.installation.root.path != plan.entry.path) {
+            throw const SplashEngineException('Splash 解除关联计划已失效');
+          }
+          final release = provider.holdStartAdmission();
+          try {
+            await provider.detachLinked(
+              persistRemoval: () => _save(excluding: plan.entry.id),
+            );
+            _forgetLaunchConfiguration(plan.entry.id);
+            await _splashSubscriptionsById.remove(plan.entry.id)?.cancel();
+            _splash.remove(plan.entry.id);
+            await provider.close();
+          } finally {
+            release();
+          }
+          return;
+        }
+        if (plan.entry.family == EngineFamily.omlx) {
+          final release = omlxEngine!.holdStartAdmission();
+          try {
+            omlxEngine!.assertRemovable();
+            final current = state.entries
+                .where((e) => e.id == plan.entry.id)
+                .firstOrNull;
+            if (current == null ||
+                current.path != plan.entry.path ||
+                current.omlxReceipt?.bundleManifestSha256 !=
+                    plan.entry.omlxReceipt?.bundleManifestSha256) {
+              throw const OmlxException('oMLX 删除计划已失效');
+            }
+            if (plan.entry.source == EngineSource.managed) {
+              await omlxEngine!.removeInstallation(
+                plan._omlx!,
+                confirmed: true,
+              );
+              final removed = _purgePreferredEngine(plan.entry.id);
+              if (removed) await _save();
+            } else {
+              if (await omlxEngine!.linkedDigest(Directory(current.path!)) !=
+                  plan._linkedDigest) {
+                throw const OmlxException('oMLX 解除关联前内容变化');
+              }
+              await _save(excluding: current.id);
+              _forgetLaunchConfiguration(current.id);
+              _linkedOmlx.remove(current.id);
+            }
+            return;
+          } finally {
+            release();
+          }
+        }
+        final provider = providerFor(plan.entry.id);
+        if (plan.entry.source == EngineSource.managed) {
+          await provider.removeInstallation(plan._managed!, confirmed: true);
+          final removed = _purgePreferredEngine(plan.entry.id);
+          if (removed) await _save();
+          return;
+        }
+        final releaseAdmission = provider.holdStartAdmission();
+        try {
+          await provider.detachLinked(
+            persistRemoval: () => _save(excluding: plan.entry.id),
+          );
+          _forgetLaunchConfiguration(plan.entry.id);
+          await _linkedSubscriptions.remove(plan.entry.id)?.cancel();
+          _linked.remove(plan.entry.id);
+          final removedSource = _sourceBuilds.remove(plan.entry.id);
+          _names.remove(plan.entry.id);
+          provider.close();
+          if (removedSource != null) {
+            try {
+              await sourceBuilder?.removeManagedBuildDirectory(removedSource);
+            } catch (_) {}
+          }
+        } finally {
+          releaseAdmission();
+        }
+      });
+
+  bool _purgePreferredEngine(String id) {
+    final before = _preferredModelEngines.length;
+    _preferredModelEngines.removeWhere((_, engineId) => engineId == id);
+    return _preferredModelEngines.length != before;
+  }
+
+  void _forgetLaunchConfiguration(String id) {
+    _launchDefaults.remove(id);
+    _modelLaunchOverrides.remove(id);
+    _configurationVersions.remove(id);
+    _purgePreferredEngine(id);
+  }
+
+  int? contextLengthForConfiguration(
+    String engineId,
+    EngineLaunchConfiguration configuration,
+  ) {
+    final entry = state.entries
+        .where((entry) => entry.id == engineId)
+        .singleOrNull;
+    if (entry == null ||
+        entry.status != LlamaInstallationStatus.installed ||
+        entry.family != configuration.family) {
+      return null;
+    }
+    return configuration.contextLengthFor(
+      recognition: parameterRecognitionFor(engineId),
+    );
+  }
+
+  /// The live owner is independent of a saved instance's next engine selection.
+  EngineRuntime? runningOwnerFor(String launchInstanceId) => runtimes
+      .where(
+        (runtime) => runtime.runtimeInstances.any(
+          (run) =>
+              run.launchInstanceId == launchInstanceId && run.hasLiveProcess,
+        ),
+      )
+      .singleOrNull;
+
+  EngineRuntime runtimeFor(String id) {
+    if (_splash.containsKey(id)) return _splash[id]!;
+    if (id == omlxId || _linkedOmlx.containsKey(id)) {
+      final pool = omlxEngine;
+      if (pool == null) {
+        throw const OmlxException('oMLX 未安装或未登记，没有可调用模型能力');
+      }
+      return pool;
+    }
+    return providerFor(id);
+  }
+
+  Future<SplashModelBinding> bindSplashModel(
+    String id,
+    String artifactId,
+    Directory assembly,
+  ) => _serial(() async {
+    await _load();
+    final provider = _splash[id];
+    if (provider == null) throw const SplashEngineException('Splash 登记已变化');
+    return provider.bindModel(artifactId, assembly);
+  });
+
+  LlamaEngine providerFor(String id) {
+    final provider = _managed[id] ?? _linked[id];
+    if (provider == null) throw const LlamaEngineException('引擎登记已变化');
+    return provider;
+  }
+
+  List<EngineRun> runsFor(Iterable<String> artifactIds) {
+    final ids = artifactIds.toSet();
+    return [
+      for (final entry in state.entries)
+        if (entry.family != EngineFamily.omlx)
+          for (final instance in runtimeFor(entry.id).runtimeInstances)
+            if (ids.contains(instance.artifactId)) EngineRun(entry, instance),
+    ];
+  }
+
+  Future<void> stopManaged() {
+    if (_recycle != null) return _recycle!;
+    _recycling = true;
+    final releaseOmlx = omlxEngine?.holdInstallationAdmission();
+    final initial = _providers.toSet();
+    for (final provider in initial) {
+      _admissionReleases[provider] = provider.holdStartAdmission();
+    }
+    final errors = <Object>[];
+    Future<void> stop(LlamaEngine provider) async {
+      try {
+        await provider.stopManaged();
+      } catch (error) {
+        errors.add(error);
+      }
+    }
+
+    // Cancel accepted starts immediately, but keep admission held after each
+    // provider finishes. Drain preaccepted catalog work before late enrollment.
+    final stops = initial.map(stop).toList();
+    final initialSplash = _splash.values.toSet();
+    for (final provider in initialSplash) {
+      _splashAdmissions[provider] = provider.holdStartAdmission();
+      stops.add(
+        provider.stopManaged().catchError((Object error) {
+          errors.add(error);
+        }),
+      );
+    }
+    if (omlxEngine != null) {
+      stops.add(
+        omlxEngine!.stopManaged().catchError((Object error) {
+          errors.add(error);
+        }),
+      );
+    }
+    final accepted = _operations;
+    final operation = () async {
+      await accepted;
+      stops.addAll(_providers.where((p) => !initial.contains(p)).map(stop));
+      for (final provider in _splash.values.where(
+        (p) => !initialSplash.contains(p),
+      )) {
+        stops.add(
+          provider.stopManaged().catchError((Object error) {
+            errors.add(error);
+          }),
+        );
+      }
+      await Future.wait(stops);
+      if (errors.isNotEmpty) {
+        throw LlamaEngineException('引擎回收未完成：${errors.join('; ')}');
+      }
+    }();
+    _recycle = operation.whenComplete(() {
+      releaseOmlx?.call();
+      for (final release in _admissionReleases.values) {
+        release();
+      }
+      _admissionReleases.clear();
+      for (final release in _splashAdmissions.values) {
+        release();
+      }
+      _splashAdmissions.clear();
+      _recycling = false;
+      _recycle = null;
+    });
+    return _recycle!;
+  }
+
+  void beginShutdown() {
+    ++_runtimeIntent;
+    _shuttingDown = true;
+    cancelSourceBuild();
+    sourceBuilder?.cancelBuild();
+    omlxEngine?.beginShutdown();
+    for (final provider in _splash.values) {
+      provider.beginShutdown();
+    }
+    for (final provider in _providers) {
+      provider.beginShutdown();
+    }
+  }
+
+  Future<void> shutdown() {
+    if (_shutdown != null) return _shutdown!;
+    beginShutdown();
+    final operation = _drainAndStop();
+    _shutdown = operation;
+    // Keep admission permanently closed, but let failed owned cleanup retry.
+    unawaited(
+      operation.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {
+          if (identical(_shutdown, operation)) _shutdown = null;
+        },
+      ),
+    );
+    return operation;
+  }
+
+  Future<void> _drainAndStop() async {
+    final errors = <Object>[];
+    try {
+      await sourceBuilder?.close();
+    } catch (error) {
+      errors.add(error);
+    }
+    await _sourceOperation?.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    await _operations;
+    for (final provider in _splash.values) {
+      try {
+        await provider.shutdown();
+      } catch (error) {
+        errors.add(error);
+      }
+    }
+    for (final provider in _providers) {
+      try {
+        await provider.shutdown();
+      } catch (error) {
+        errors.add(error);
+      }
+    }
+    try {
+      await omlxEngine?.shutdown();
+    } catch (error) {
+      errors.add(error);
+    }
+    if (errors.isNotEmpty) throw StateError('引擎管理器退出未完成：${errors.join('; ')}');
+  }
+
+  void _publish() {
+    if (!_changes.isClosed) _changes.add(state);
+  }
+
+  void close() {
+    unawaited(_sourceSubscription?.cancel());
+    for (final subscription in _splashSubscriptionsById.values) {
+      unawaited(subscription.cancel());
+    }
+    _splashSubscriptionsById.clear();
+    for (final provider in _splash.values) {
+      unawaited(provider.close());
+    }
+    _omlxSubscription?.cancel();
+    omlxEngine?.close();
+    for (final subscription in _subscriptions) {
+      subscription.cancel();
+    }
+    for (final subscription in _linkedSubscriptions.values) {
+      unawaited(subscription.cancel());
+    }
+    _linkedSubscriptions.clear();
+    for (final provider in _linked.values) {
+      provider.close();
+    }
+    _changes.close();
+  }
+}

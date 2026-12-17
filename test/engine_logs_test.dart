@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_logs.dart';
-import 'package:ghost_model_deck/jev_debug.dart';
+import 'package:ghost_model_deck/engines/engine_logs.dart';
+import 'package:ghost_model_deck/gateway/jev_debug.dart';
 
 class _Source implements EngineLogSource {
   @override

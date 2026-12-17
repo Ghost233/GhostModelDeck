@@ -2,9 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/benchmark_run_store.dart';
-import 'package:ghost_model_deck/jeval.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_run_store.dart';
+import 'package:ghost_model_deck/benchmarks/jeval.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
 
 void main() {
   test('original history client coverage must match its recorded outcomes', () async {

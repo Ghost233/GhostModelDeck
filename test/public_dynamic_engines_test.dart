@@ -2,9 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
 import 'fixtures/decision_gguf.dart';
 import 'fixtures/embedding_runtime.dart';

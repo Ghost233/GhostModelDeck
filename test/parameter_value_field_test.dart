@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_parameter_definitions.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/parameter_editor.dart';
-import 'package:ghost_model_deck/parameter_value_field.dart';
+import 'package:ghost_model_deck/engines/engine_parameter_definitions.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/ui/parameter_editor.dart';
+import 'package:ghost_model_deck/ui/parameter_value_field.dart';
 
 void main() {
   testWidgets(

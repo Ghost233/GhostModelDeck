@@ -3,13 +3,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/council.dart';
-import 'package:ghost_model_deck/jev_models.dart';
-import 'package:ghost_model_deck/decision_protocol.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/public_model_names.dart';
+import 'package:ghost_model_deck/gateway/council.dart';
+import 'package:ghost_model_deck/gateway/jev_models.dart';
+import 'package:ghost_model_deck/gateway/decision_protocol.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/gateway/public_model_names.dart';
 
 import 'fixtures/council_runtime.dart';
 

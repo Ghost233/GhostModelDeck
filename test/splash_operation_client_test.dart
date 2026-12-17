@@ -3,9 +3,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/generation_seed.dart';
-import 'package:ghost_model_deck/splash_operation_client.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/engines/generation_seed.dart';
+import 'package:ghost_model_deck/engines/splash_operation_client.dart';
 
 void main() {
   test(

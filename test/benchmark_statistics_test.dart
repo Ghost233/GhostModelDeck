@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/benchmark_statistics.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_statistics.dart';
 
 void main() {
   test('original floating sums match independent CPython 3.12 literals', () {

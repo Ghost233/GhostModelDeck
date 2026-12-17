@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/benchmark_resources.dart';
-import 'package:ghost_model_deck/decidebench.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_resources.dart';
+import 'package:ghost_model_deck/benchmarks/decidebench.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
 
 void main() {
   test('source file discovery belongs to resources and prefers existing fixed cache files', () async {

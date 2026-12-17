@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/hf_model_browser.dart';
-import 'package:ghost_model_deck/model_downloader.dart';
-import 'package:ghost_model_deck/model_package.dart';
+import 'package:ghost_model_deck/storage/hf_model_browser.dart';
+import 'package:ghost_model_deck/storage/model_downloader.dart';
+import 'package:ghost_model_deck/storage/model_package.dart';
 
 const _revision = '0123456789012345678901234567890123456789';
 const _abcSha256 =
@@ -344,7 +344,7 @@ void main() {
       final endpoint = Uri.parse('http://127.0.0.1:${server.port}');
       final downloader = ModelDownloader(hfEndpoint: endpoint);
       addTearDown(() async {
-        downloader.close();
+        unawaited(downloader.close());
         await server.close(force: true);
         await directory.delete(recursive: true);
       });
@@ -425,7 +425,7 @@ void main() {
       final endpoint = Uri.parse('http://127.0.0.1:${server.port}');
       final downloader = ModelDownloader(hfEndpoint: endpoint);
       addTearDown(() async {
-        downloader.close();
+        unawaited(downloader.close());
         await server.close(force: true);
         await directory.delete(recursive: true);
       });
@@ -533,7 +533,7 @@ void main() {
     var downloader = ModelDownloader(hfEndpoint: endpoint);
     addTearDown(() async {
       if (!releaseFirstResponse.isCompleted) releaseFirstResponse.complete();
-      downloader.close();
+      unawaited(downloader.close());
       await server.close(force: true);
       await directory.delete(recursive: true);
     });
@@ -625,7 +625,7 @@ void main() {
     final endpoint = Uri.parse('http://127.0.0.1:${server.port}');
     final downloader = ModelDownloader(hfEndpoint: endpoint);
     addTearDown(() async {
-      downloader.close();
+      unawaited(downloader.close());
       await server.close(force: true);
       await directory.delete(recursive: true);
     });
@@ -739,7 +739,7 @@ void main() {
         isFalse,
         reason: kind,
       );
-      downloader.close();
+      unawaited(downloader.close());
     }
   });
 
@@ -759,7 +759,7 @@ void main() {
       final endpoint = Uri.parse('http://127.0.0.1:${server.port}');
       final downloader = ModelDownloader(hfEndpoint: endpoint);
       addTearDown(() async {
-        downloader.close();
+        unawaited(downloader.close());
         await server.close(force: true);
         await directory.delete(recursive: true);
       });
@@ -842,7 +842,7 @@ void main() {
               .readAsString(),
           'xyz',
         );
-        downloader.close();
+        unawaited(downloader.close());
       }
     },
   );
@@ -985,7 +985,7 @@ void main() {
       final endpoint = Uri.parse('http://127.0.0.1:${server.port}');
       final downloader = ModelDownloader(hfEndpoint: endpoint);
       addTearDown(() async {
-        downloader.close();
+        unawaited(downloader.close());
         await server.close(force: true);
         await directory.delete(recursive: true);
       });
@@ -1353,7 +1353,7 @@ class _PartialFixture {
 
   Future<void> dispose() async {
     if (!_release.isCompleted) _release.complete();
-    downloader.close();
+    unawaited(downloader.close());
     await server.close(force: true);
     await directory.delete(recursive: true);
   }

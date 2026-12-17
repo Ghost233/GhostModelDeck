@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/chat_protocol.dart';
+import 'package:ghost_model_deck/gateway/chat_protocol.dart';
 
 import 'llm_playground_test.dart'
     show LlmTestRuntime, llmDocument, writeLlmStream, waitForLlmPermitRelease;

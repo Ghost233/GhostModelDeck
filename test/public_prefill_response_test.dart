@@ -3,9 +3,9 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/public_prefill_request.dart';
-import 'package:ghost_model_deck/public_prefill_response.dart';
-import 'package:ghost_model_deck/splash_operation_client.dart';
+import 'package:ghost_model_deck/gateway/public_prefill_request.dart';
+import 'package:ghost_model_deck/gateway/public_prefill_response.dart';
+import 'package:ghost_model_deck/engines/splash_operation_client.dart';
 
 void main() {
   test('zero-output response needs matching native evidence and hides native alias', () async {

@@ -3,10 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/local_inference_http_client.dart';
-import 'package:ghost_model_deck/managed_process_runner.dart';
-import 'package:ghost_model_deck/runtime_lifecycle_coordinator.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/engines/local_inference_http_client.dart';
+import 'package:ghost_model_deck/platform/managed_process_runner.dart';
+import 'package:ghost_model_deck/engines/runtime_lifecycle_coordinator.dart';
 
 void main() {
   group('managed_process_runner', () {

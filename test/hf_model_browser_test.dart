@@ -4,8 +4,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/hf_model_browser.dart';
-import 'package:ghost_model_deck/model_package.dart';
+import 'package:ghost_model_deck/storage/hf_model_browser.dart';
+import 'package:ghost_model_deck/storage/model_package.dart';
 
 import 'fixtures/mlx_package.dart';
 

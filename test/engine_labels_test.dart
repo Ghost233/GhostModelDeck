@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_labels.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_labels.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
 
 void main() {
   test('repository labels use the owner/repo for HTTPS, releases and SSH', () {

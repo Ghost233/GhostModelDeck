@@ -3,13 +3,13 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/generation_configuration.dart';
-import 'package:ghost_model_deck/instances_page.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/llm_playground_page.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/engines/generation_configuration.dart';
+import 'package:ghost_model_deck/ui/instances_page.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/ui/llm_playground_page.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
 import 'fixtures/parameter_editor_navigation.dart';
 import 'llm_playground_test.dart' show LlmTestRuntime;

@@ -3,11 +3,11 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/generation_configuration.dart';
-import 'package:ghost_model_deck/generation_seed.dart';
-import 'package:ghost_model_deck/prefill_operation_ledger.dart';
-import 'package:ghost_model_deck/public_prefill_request.dart';
-import 'package:ghost_model_deck/splash_operation_client.dart';
+import 'package:ghost_model_deck/engines/generation_configuration.dart';
+import 'package:ghost_model_deck/engines/generation_seed.dart';
+import 'package:ghost_model_deck/gateway/prefill_operation_ledger.dart';
+import 'package:ghost_model_deck/gateway/public_prefill_request.dart';
+import 'package:ghost_model_deck/engines/splash_operation_client.dart';
 
 void main() {
   test(

@@ -5,14 +5,14 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/app_theme.dart';
-import 'package:ghost_model_deck/council_page.dart';
-import 'package:ghost_model_deck/jev_playground_page.dart';
-import 'package:ghost_model_deck/council.dart';
-import 'package:ghost_model_deck/jev_models.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/ui/app_theme.dart';
+import 'package:ghost_model_deck/ui/council_page.dart';
+import 'package:ghost_model_deck/ui/jev_playground_page.dart';
+import 'package:ghost_model_deck/gateway/council.dart';
+import 'package:ghost_model_deck/gateway/jev_models.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
 
 import 'fixtures/council_runtime.dart';
 

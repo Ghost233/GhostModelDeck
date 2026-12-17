@@ -5,15 +5,15 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
-import 'package:ghost_model_deck/benchmark_game_work.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
-import 'package:ghost_model_deck/jevman_benchmark.dart';
-import 'package:ghost_model_deck/jevman_runtime.dart';
-import 'package:ghost_model_deck/jevman_viewer.dart';
-import 'package:ghost_model_deck/benchmark_page.dart';
-import 'package:ghost_model_deck/benchmark_runner.dart';
-import 'package:ghost_model_deck/benchmark_resources.dart';
-import 'package:ghost_model_deck/benchmark_run_store.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_game_work.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
+import 'package:ghost_model_deck/benchmarks/jevman_benchmark.dart';
+import 'package:ghost_model_deck/benchmarks/jevman_runtime.dart';
+import 'package:ghost_model_deck/ui/jevman_viewer.dart';
+import 'package:ghost_model_deck/ui/benchmark_page.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_runner.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_resources.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_run_store.dart';
 
 import 'fixtures/playground_runtime.dart';
 

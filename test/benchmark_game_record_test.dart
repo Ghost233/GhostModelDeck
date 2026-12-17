@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/benchmark_game_record.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_game_record.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
 
 void main() {
   test(

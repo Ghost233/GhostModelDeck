@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/decision_protocol.dart';
+import 'package:ghost_model_deck/gateway/decision_protocol.dart';
 
 void main() {
   test(

@@ -3,11 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/download_panel.dart';
-import 'package:ghost_model_deck/download_preferences.dart';
-import 'package:ghost_model_deck/hf_model_browser.dart';
-import 'package:ghost_model_deck/model_downloader.dart';
-import 'package:ghost_model_deck/model_package.dart';
+import 'package:ghost_model_deck/ui/download_panel.dart';
+import 'package:ghost_model_deck/storage/download_preferences.dart';
+import 'package:ghost_model_deck/storage/hf_model_browser.dart';
+import 'package:ghost_model_deck/storage/model_downloader.dart';
+import 'package:ghost_model_deck/storage/model_package.dart';
 
 void main() {
   test('a desktop task handles a terminal cleanup failure while preserving failed state and rejecting new attempts', () async {
@@ -183,7 +183,7 @@ void main() {
       );
       addTearDown(() async {
         if (!release.isCompleted) release.complete();
-        downloader.close();
+        unawaited(downloader.close());
         preferences.dispose();
         await server.close(force: true);
         await directory.delete(recursive: true);

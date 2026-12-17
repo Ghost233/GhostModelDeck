@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/llm_playground_page.dart';
+import 'package:ghost_model_deck/ui/llm_playground_page.dart';
 
 import 'llm_playground_test.dart'
     show

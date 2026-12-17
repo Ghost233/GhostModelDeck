@@ -4,15 +4,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/main.dart';
-import 'package:ghost_model_deck/mcp_page.dart';
-import 'package:ghost_model_deck/llm_playground_page.dart';
-import 'package:ghost_model_deck/embedding_page.dart';
-import 'package:ghost_model_deck/jev_playground_page.dart';
-import 'package:ghost_model_deck/settings_page.dart';
-import 'package:ghost_model_deck/council_page.dart';
-import 'package:ghost_model_deck/instances_page.dart';
-import 'package:ghost_model_deck/model_connections_page.dart';
-import 'package:ghost_model_deck/model_routers_page.dart';
+import 'package:ghost_model_deck/ui/mcp_page.dart';
+import 'package:ghost_model_deck/ui/llm_playground_page.dart';
+import 'package:ghost_model_deck/ui/embedding_page.dart';
+import 'package:ghost_model_deck/ui/jev_playground_page.dart';
+import 'package:ghost_model_deck/ui/settings_page.dart';
+import 'package:ghost_model_deck/ui/council_page.dart';
+import 'package:ghost_model_deck/ui/instances_page.dart';
+import 'package:ghost_model_deck/ui/model_connections_page.dart';
+import 'package:ghost_model_deck/ui/model_routers_page.dart';
 
 import 'fixtures/actual_app_environment.dart';
 

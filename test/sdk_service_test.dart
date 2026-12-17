@@ -12,21 +12,21 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/council.dart';
-import 'package:ghost_model_deck/council_mcp.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/app_theme.dart';
-import 'package:ghost_model_deck/instances_page.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
-import 'package:ghost_model_deck/sdk_service.dart';
-import 'package:ghost_model_deck/update_checker.dart';
-import 'package:ghost_model_deck/version_status_bridge.dart';
+import 'package:ghost_model_deck/gateway/council.dart';
+import 'package:ghost_model_deck/gateway/council_mcp.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/ui/app_theme.dart';
+import 'package:ghost_model_deck/ui/instances_page.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
+import 'package:ghost_model_deck/platform/sdk_service.dart';
+import 'package:ghost_model_deck/app/update_checker.dart';
+import 'package:ghost_model_deck/app/version_status_bridge.dart';
 import 'package:maclauncher_sdk/maclauncher_sdk.dart' as sdk;
 
 import 'fixtures/decision_gguf.dart';
@@ -1517,6 +1517,7 @@ class _PeerConnection {
 
   final _LauncherPeer peer;
   final Socket socket;
+  // ignore: cancel_subscriptions -- cancelled in close()
   late final StreamSubscription<String> subscription;
 
   void send(Map<String, Object?> message) {
@@ -1894,7 +1895,7 @@ class _SdkFixture {
     await peer.close();
     gateway.close();
     routes.close();
-    mcp.close();
+    unawaited(mcp.close());
     await council.close();
     await catalog.stopManaged();
     await instances.close();

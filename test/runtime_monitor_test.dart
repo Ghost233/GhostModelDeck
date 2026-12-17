@@ -3,16 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/runtime_memory.dart';
-import 'package:ghost_model_deck/runtime_monitor.dart';
-import 'package:ghost_model_deck/runtime_monitor_controller.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/council.dart';
-import 'package:ghost_model_deck/jev_models.dart';
-import 'package:ghost_model_deck/model_scenarios.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/engines/runtime_memory.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor_controller.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/gateway/council.dart';
+import 'package:ghost_model_deck/gateway/jev_models.dart';
+import 'package:ghost_model_deck/gateway/model_scenarios.dart';
 
 import 'fixtures/council_runtime.dart';
 

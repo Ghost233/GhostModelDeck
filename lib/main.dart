@@ -1,24 +1,24 @@
 import 'package:flutter/material.dart';
 
-import 'app_shell_controller.dart';
-import 'app_theme.dart';
-import 'benchmark_page.dart';
-import 'council_page.dart';
-import 'desktop_home_route.dart';
-import 'download_tasks_page.dart';
-import 'embedding_page.dart';
-import 'engine_page.dart';
-import 'engine_runtime_switch.dart';
-import 'instances_page.dart';
-import 'jev_playground_page.dart';
-import 'library_page.dart';
-import 'llm_playground_page.dart';
-import 'mcp_page.dart';
-import 'model_connections_page.dart';
-import 'model_routers_page.dart';
-import 'model_search_page.dart';
-import 'runtime_monitor_page.dart';
-import 'settings_page.dart';
+import 'app/app_shell_controller.dart';
+import 'ui/app_theme.dart';
+import 'ui/benchmark_page.dart';
+import 'ui/council_page.dart';
+import 'ui/desktop_home_route.dart';
+import 'ui/download_tasks_page.dart';
+import 'ui/embedding_page.dart';
+import 'ui/engine_page.dart';
+import 'ui/engine_runtime_switch.dart';
+import 'ui/instances_page.dart';
+import 'ui/jev_playground_page.dart';
+import 'ui/library_page.dart';
+import 'ui/llm_playground_page.dart';
+import 'ui/mcp_page.dart';
+import 'ui/model_connections_page.dart';
+import 'ui/model_routers_page.dart';
+import 'ui/model_search_page.dart';
+import 'ui/runtime_monitor_page.dart';
+import 'ui/settings_page.dart';
 
 void main() => runApp(const GhostModelDeckApp());
 

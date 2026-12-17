@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/jevman_benchmark.dart';
-import 'package:ghost_model_deck/jevman_runtime.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
+import 'package:ghost_model_deck/benchmarks/jevman_benchmark.dart';
+import 'package:ghost_model_deck/benchmarks/jevman_runtime.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
 
 import 'fixtures/playground_runtime.dart';
 

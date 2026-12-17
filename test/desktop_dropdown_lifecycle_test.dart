@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/desktop_home_route.dart';
+import 'package:ghost_model_deck/ui/desktop_home_route.dart';
 
 void main() {
   testWidgets(

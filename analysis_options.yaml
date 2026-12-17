@@ -3,3 +3,8 @@ analyzer:
     - build/**
     - macos/**
 include: package:flutter_lints/flutter.yaml
+linter:
+  rules:
+    unawaited_futures: true
+    cancel_subscriptions: true
+    close_sinks: true

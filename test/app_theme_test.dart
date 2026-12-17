@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/app_theme.dart';
+import 'package:ghost_model_deck/ui/app_theme.dart';
 
 void main() {
   setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.macOS);

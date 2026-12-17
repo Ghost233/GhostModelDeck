@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/app_theme.dart';
-import 'package:ghost_model_deck/software_update_pane.dart';
-import 'package:ghost_model_deck/update_checker.dart';
-import 'package:ghost_model_deck/update_download_service.dart';
+import 'package:ghost_model_deck/ui/app_theme.dart';
+import 'package:ghost_model_deck/ui/software_update_pane.dart';
+import 'package:ghost_model_deck/app/update_checker.dart';
+import 'package:ghost_model_deck/app/update_download_service.dart';
 
 const sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 

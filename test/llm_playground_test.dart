@@ -5,12 +5,12 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/llm_playground.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/gateway/llm_playground.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
 import 'fixtures/decision_gguf.dart';
 import 'fixtures/engine_archive.dart';
@@ -646,6 +646,7 @@ class DiscoveryRelay {
   Future<void> _attach(DiscoveryConnection connection) async {
     final target = this.target();
     if (target == null) throw StateError('Production gateway is not running');
+    // ignore: close_sinks -- closed by DiscoveryConnection.destroy()
     final upstream = await Socket.connect(target.host, target.port);
     connection.upstream = upstream;
     if (_closing) {
@@ -744,7 +745,9 @@ class DiscoveryConnection {
   DiscoveryConnection(this.peer);
   final Socket peer;
   Socket? upstream;
+  // ignore: cancel_subscriptions -- cancelled in DiscoveryServer.close()
   StreamSubscription<List<int>>? peerSubscription;
+  // ignore: cancel_subscriptions -- cancelled in DiscoveryServer.close()
   StreamSubscription<List<int>>? upstreamSubscription;
   final response = BytesBuilder();
   final ready = Completer<void>();

@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/embedding_protocol.dart';
+import 'package:ghost_model_deck/gateway/embedding_protocol.dart';
 
 void main() {
   test('公开嵌入请求保留原文，批次响应按输入索引关联有限向量和实际用量', () {

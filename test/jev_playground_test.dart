@@ -3,13 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/council_mcp.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
+import 'package:ghost_model_deck/gateway/council_mcp.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
 import 'fixtures/playground_runtime.dart';
 
-import 'package:ghost_model_deck/jev_models.dart';
+import 'package:ghost_model_deck/gateway/jev_models.dart';
 
 void main() {
   test(

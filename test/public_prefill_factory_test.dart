@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/prefill_operation_ledger.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
-import 'package:ghost_model_deck/public_prefill_service.dart';
+import 'package:ghost_model_deck/gateway/prefill_operation_ledger.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
+import 'package:ghost_model_deck/gateway/public_prefill_service.dart';
 
 import 'fixtures/council_runtime.dart';
 

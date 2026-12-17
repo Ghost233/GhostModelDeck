@@ -3,8 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/local_model_package.dart';
-import 'package:ghost_model_deck/model_library.dart';
+import 'package:ghost_model_deck/storage/local_model_package.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
 
 void main() {
   test('model directory packages retain actual variants and exclude noise and ongoing transfers from operations', () async {

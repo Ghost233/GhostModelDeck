@@ -4,12 +4,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:ghost_model_deck/app_theme.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
-import 'package:ghost_model_deck/council_mcp.dart';
+import 'package:ghost_model_deck/ui/app_theme.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
+import 'package:ghost_model_deck/gateway/council_mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/jev_playground_page.dart';
+import 'package:ghost_model_deck/ui/jev_playground_page.dart';
 
 import 'fixtures/playground_runtime.dart';
 import 'fixtures/test_environment.dart';

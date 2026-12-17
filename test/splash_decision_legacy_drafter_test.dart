@@ -4,14 +4,14 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/local_model_package.dart';
-import 'package:ghost_model_deck/model_run_dialog.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
-import 'package:ghost_model_deck/parameter_editor.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/storage/local_model_package.dart';
+import 'package:ghost_model_deck/ui/model_run_dialog.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
+import 'package:ghost_model_deck/ui/parameter_editor.dart';
 
 import 'fixtures/parameter_editor_navigation.dart';
 import 'splash_engine_test.dart' show SplashRuntimeFixture;

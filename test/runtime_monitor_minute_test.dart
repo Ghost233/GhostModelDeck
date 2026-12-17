@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/runtime_monitor.dart';
-import 'package:ghost_model_deck/runtime_monitor_controller.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor_controller.dart';
 
 import 'runtime_monitor_test.dart' show target, TestMonitorSource;
 

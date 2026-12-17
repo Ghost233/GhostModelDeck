@@ -3,8 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/embedding_playground.dart';
-import 'package:ghost_model_deck/engine_runtime.dart';
+import 'package:ghost_model_deck/gateway/embedding_playground.dart';
+import 'package:ghost_model_deck/engines/engine_runtime.dart';
 
 import 'fixtures/embedding_runtime.dart';
 

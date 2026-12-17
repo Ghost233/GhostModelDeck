@@ -5,15 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/app_theme.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/llama_engine.dart';
-import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/model_use_registry.dart';
-import 'package:ghost_model_deck/runtime_monitor.dart';
-import 'package:ghost_model_deck/runtime_monitor_controller.dart';
-import 'package:ghost_model_deck/runtime_monitor_page.dart';
+import 'package:ghost_model_deck/ui/app_theme.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/engines/llama_engine.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
+import 'package:ghost_model_deck/storage/model_use_registry.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor.dart';
+import 'package:ghost_model_deck/engines/runtime_monitor_controller.dart';
+import 'package:ghost_model_deck/ui/runtime_monitor_page.dart';
 
 import 'fixtures/test_environment.dart';
 import 'runtime_monitor_test.dart'

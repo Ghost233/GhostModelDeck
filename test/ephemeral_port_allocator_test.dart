@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/ephemeral_port_allocator.dart';
+import 'package:ghost_model_deck/platform/ephemeral_port_allocator.dart';
 
 void main() {
   test(

@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/github_release_http.dart';
-import 'package:ghost_model_deck/update_checker.dart';
+import 'package:ghost_model_deck/platform/github_release_http.dart';
+import 'package:ghost_model_deck/app/update_checker.dart';
 
 /// 本地回环 GitHub API stub：可配置 releases/latest 响应与各 asset 内容，
 /// 并记录请求路径与头部。测试不做真实网络访问。

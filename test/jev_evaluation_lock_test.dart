@@ -2,10 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/council.dart';
-import 'package:ghost_model_deck/council_page.dart';
-import 'package:ghost_model_deck/decision_protocol.dart';
-import 'package:ghost_model_deck/jev_models.dart';
+import 'package:ghost_model_deck/gateway/council.dart';
+import 'package:ghost_model_deck/ui/council_page.dart';
+import 'package:ghost_model_deck/gateway/decision_protocol.dart';
+import 'package:ghost_model_deck/gateway/jev_models.dart';
 
 import 'fixtures/council_runtime.dart';
 

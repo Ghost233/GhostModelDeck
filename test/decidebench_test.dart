@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/decidebench.dart';
+import 'package:ghost_model_deck/benchmarks/decidebench.dart';
 
 void main() {
   test('complete original suite preserves all default JEV requests', () async {

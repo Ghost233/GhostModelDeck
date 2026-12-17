@@ -4,9 +4,9 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/app_theme.dart';
-import 'package:ghost_model_deck/download_preferences.dart';
-import 'package:ghost_model_deck/settings_page.dart';
+import 'package:ghost_model_deck/ui/app_theme.dart';
+import 'package:ghost_model_deck/storage/download_preferences.dart';
+import 'package:ghost_model_deck/ui/settings_page.dart';
 
 void main() {
   testWidgets(

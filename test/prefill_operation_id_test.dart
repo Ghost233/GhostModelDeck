@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/prefill_operation_id.dart';
+import 'package:ghost_model_deck/gateway/prefill_operation_id.dart';
 
 void main() {
   test('operation token is bound to the ID using the shared byte contract', () {

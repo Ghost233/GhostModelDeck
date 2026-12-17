@@ -3,17 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/benchmark_game_work.dart';
-import 'package:ghost_model_deck/benchmark_runner.dart';
-import 'package:ghost_model_deck/benchmark_run_store.dart';
-import 'package:ghost_model_deck/decidebench.dart';
-import 'package:ghost_model_deck/jeval.dart';
-import 'package:ghost_model_deck/jev_playground.dart';
-import 'package:ghost_model_deck/decision_protocol.dart';
-import 'package:ghost_model_deck/council.dart';
-import 'package:ghost_model_deck/council_mcp.dart';
-import 'package:ghost_model_deck/jev_models.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_game_work.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_runner.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_run_store.dart';
+import 'package:ghost_model_deck/benchmarks/decidebench.dart';
+import 'package:ghost_model_deck/benchmarks/jeval.dart';
+import 'package:ghost_model_deck/gateway/jev_playground.dart';
+import 'package:ghost_model_deck/gateway/decision_protocol.dart';
+import 'package:ghost_model_deck/gateway/council.dart';
+import 'package:ghost_model_deck/gateway/council_mcp.dart';
+import 'package:ghost_model_deck/gateway/jev_models.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
 
 import 'fixtures/playground_runtime.dart';
 import 'fixtures/council_runtime.dart';

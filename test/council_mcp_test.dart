@@ -3,14 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/council.dart';
-import 'package:ghost_model_deck/council_mcp.dart';
-import 'package:ghost_model_deck/jev_models.dart';
-import 'package:ghost_model_deck/launch_instances.dart';
-import 'package:ghost_model_deck/model_scenarios.dart';
-import 'package:ghost_model_deck/public_gateway.dart';
-import 'package:ghost_model_deck/engine_catalog.dart';
-import 'package:ghost_model_deck/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/gateway/council.dart';
+import 'package:ghost_model_deck/gateway/council_mcp.dart';
+import 'package:ghost_model_deck/gateway/jev_models.dart';
+import 'package:ghost_model_deck/engines/launch_instances.dart';
+import 'package:ghost_model_deck/gateway/model_scenarios.dart';
+import 'package:ghost_model_deck/gateway/public_gateway.dart';
+import 'package:ghost_model_deck/engines/engine_catalog.dart';
+import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
 import 'package:mcp_dart/mcp_dart.dart';
 
 import 'fixtures/council_runtime.dart';
@@ -490,7 +490,7 @@ void main() {
       http.close();
       routes.close();
       await mcp.stop();
-      mcp.close();
+      unawaited(mcp.close());
     });
     final client = await _connect(mcp.endpoint!);
     addTearDown(client.close);

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/benchmark_random.dart';
+import 'package:ghost_model_deck/benchmarks/benchmark_random.dart';
 
 void main() {
   test(

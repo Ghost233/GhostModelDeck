@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/atomic_json_file.dart';
+import 'package:ghost_model_deck/storage/atomic_json_file.dart';
 
 void main() {
   test('concurrent writes serialize cleanly and leave no temp files', () async {

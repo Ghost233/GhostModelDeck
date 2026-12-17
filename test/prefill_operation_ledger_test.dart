@@ -3,9 +3,9 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:crypto/crypto.dart';
-import 'package:ghost_model_deck/prefill_operation_ledger.dart';
-import 'package:ghost_model_deck/prefill_operation_id.dart';
-import 'package:ghost_model_deck/splash_operation_client.dart';
+import 'package:ghost_model_deck/gateway/prefill_operation_ledger.dart';
+import 'package:ghost_model_deck/gateway/prefill_operation_id.dart';
+import 'package:ghost_model_deck/engines/splash_operation_client.dart';
 
 String operationId(String name, String generation, [int issuedAt = 1000000]) {
   final digest = sha256.convert(utf8.encode(generation));

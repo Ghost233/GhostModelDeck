@@ -4,14 +4,14 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ghost_model_deck/hf_model_browser.dart';
-import 'package:ghost_model_deck/download_preferences.dart';
-import 'package:ghost_model_deck/download_panel.dart';
-import 'package:ghost_model_deck/download_tasks_page.dart';
-import 'package:ghost_model_deck/settings_page.dart';
-import 'package:ghost_model_deck/model_downloader.dart';
-import 'package:ghost_model_deck/model_package.dart';
-import 'package:ghost_model_deck/model_search_page.dart';
+import 'package:ghost_model_deck/storage/hf_model_browser.dart';
+import 'package:ghost_model_deck/storage/download_preferences.dart';
+import 'package:ghost_model_deck/ui/download_panel.dart';
+import 'package:ghost_model_deck/ui/download_tasks_page.dart';
+import 'package:ghost_model_deck/ui/settings_page.dart';
+import 'package:ghost_model_deck/storage/model_downloader.dart';
+import 'package:ghost_model_deck/storage/model_package.dart';
+import 'package:ghost_model_deck/ui/model_search_page.dart';
 
 void main() {
   testWidgets('selects a model variant and keeps files in read-only details', (
@@ -53,7 +53,7 @@ void main() {
     addTearDown(() async {
       await tester.runAsync(() async {
         browser.close();
-        downloader.close();
+        unawaited(downloader.close());
         await fixture.server.close(force: true);
         await fixture.directory.delete(recursive: true);
       });
@@ -184,7 +184,7 @@ void main() {
       addTearDown(() async {
         await tester.runAsync(() async {
           fixture.browser.close();
-          fixture.downloader.close();
+          unawaited(fixture.downloader.close());
           fixture.preferences.dispose();
           await fixture.server.close(force: true);
           await fixture.directory.delete(recursive: true);
@@ -362,7 +362,7 @@ void main() {
       await tester.runAsync(() async {
         if (!releaseRevision.isCompleted) releaseRevision.complete();
         fixture.browser.close();
-        fixture.downloader.close();
+        unawaited(fixture.downloader.close());
         await fixture.server.close(force: true);
         await fixture.directory.delete(recursive: true);
       });
@@ -499,7 +499,7 @@ void main() {
     addTearDown(() async {
       await tester.runAsync(() async {
         fixture.browser.close();
-        fixture.downloader.close();
+        unawaited(fixture.downloader.close());
         await fixture.server.close(force: true);
         await fixture.directory.delete(recursive: true);
       });
