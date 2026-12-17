@@ -123,12 +123,17 @@ class _LogLines extends StringConversionSinkBase {
 
 /// A bounded merged view, retaining observed output from removed providers too.
 class EngineLogFeed {
-  final _entries = <EngineLogEntry>[];
+  EngineLogFeed({this.notifyInterval = const Duration(milliseconds: 50)});
+
+  final Duration notifyInterval;
+  final _entries = ListQueue<EngineLogEntry>();
   final _subscriptions =
       <EngineLogBuffer, StreamSubscription<EngineLogEntry>>{};
   final _changes = StreamController<void>.broadcast();
+  List<EngineLogEntry>? _snapshot;
+  Timer? _notifyTimer;
   Stream<void> get changes => _changes.stream;
-  List<EngineLogEntry> get entries => List.unmodifiable(_entries);
+  List<EngineLogEntry> get entries => _snapshot ??= List.unmodifiable(_entries);
 
   void attach(Iterable<EngineLogSource> sources) {
     final buffers = sources.map((source) => source.engineLogs).toSet();
@@ -141,30 +146,62 @@ class EngineLogFeed {
     for (final buffer in buffers) {
       if (_subscriptions.containsKey(buffer)) continue;
       additions.addAll(buffer.entries);
-      _subscriptions[buffer] = buffer.changes.listen(
-        (entry) => _merge([entry]),
-      );
+      _subscriptions[buffer] = buffer.changes.listen(_append);
     }
     _merge(additions);
   }
 
-  void _merge(Iterable<EngineLogEntry> additions) {
+  void _append(EngineLogEntry entry) {
+    if (_changes.isClosed) return;
+    if (_entries.isEmpty || entry.sequence > _entries.last.sequence) {
+      _entries.addLast(entry);
+      if (_entries.length > 1000) _entries.removeFirst();
+      _snapshot = null;
+      _scheduleNotify();
+      return;
+    }
+    if (entry.sequence == _entries.last.sequence) return;
+    _merge([entry], immediate: false);
+  }
+
+  void _merge(Iterable<EngineLogEntry> additions, {bool immediate = true}) {
     if (_changes.isClosed || additions.isEmpty) return;
     final bySequence = {for (final entry in _entries) entry.sequence: entry};
     for (final entry in additions) {
       bySequence[entry.sequence] = entry;
     }
+    final sorted = bySequence.values.toList()
+      ..sort((a, b) => a.sequence.compareTo(b.sequence));
+    final start = sorted.length > 1000 ? sorted.length - 1000 : 0;
     _entries
       ..clear()
-      ..addAll(
-        bySequence.values.toList()
-          ..sort((a, b) => a.sequence.compareTo(b.sequence)),
-      );
-    if (_entries.length > 1000) _entries.removeRange(0, _entries.length - 1000);
-    _changes.add(null);
+      ..addAll(sorted.skip(start));
+    _snapshot = null;
+    if (immediate) {
+      _emitNow();
+    } else {
+      _scheduleNotify();
+    }
+  }
+
+  void _scheduleNotify() {
+    if (notifyInterval <= Duration.zero) {
+      _emitNow();
+      return;
+    }
+    if (_notifyTimer != null || _changes.isClosed) return;
+    _notifyTimer = Timer(notifyInterval, _emitNow);
+  }
+
+  void _emitNow() {
+    _notifyTimer?.cancel();
+    _notifyTimer = null;
+    if (!_changes.isClosed) _changes.add(null);
   }
 
   Future<void> close() async {
+    _notifyTimer?.cancel();
+    _notifyTimer = null;
     for (final subscription in _subscriptions.values) {
       await subscription.cancel();
     }

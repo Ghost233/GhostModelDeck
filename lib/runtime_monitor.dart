@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'engine_runtime.dart';
 import 'runtime_memory.dart';
@@ -285,9 +286,7 @@ class RuntimeTelemetry {
     final values = <String, double>{};
     if (metrics != null) {
       for (final line in const LineSplitter().convert(metrics)) {
-        final match = RegExp(
-          r'^(llamacpp:[a-z_]+)(?:\{[^}]*\})?\s+([\d.eE+-]+)(?:\s.*)?$',
-        ).firstMatch(line);
+        final match = _prometheusLine.firstMatch(line);
         if (match == null) continue;
         final number = double.tryParse(match.group(2)!);
         if (number != null && number.isFinite && number >= 0) {
@@ -306,9 +305,12 @@ class RuntimeTelemetry {
       final next =
           _rows(slot['next_token']).firstOrNull ?? const <String, Object?>{};
       final generated = _int(next['n_decoded']);
+      final taskId = slot['id_task'];
       progress.add(
         RequestProgress(
-          id: 'slot-${slot['id']}',
+          id: taskId == null
+              ? 'slot-${slot['id']}'
+              : 'slot-${slot['id']}-task-$taskId',
           slotIndex: index,
           phase: generated == null
               ? RequestPhase.running
@@ -434,6 +436,10 @@ class RuntimeTelemetry {
       requests: progress,
     );
   }
+
+  static final _prometheusLine = RegExp(
+    r'^(llamacpp:[a-z_]+)(?:\{[^}]*\})?\s+([\d.eE+-]+)(?:\s.*)?$',
+  );
 }
 
 abstract interface class RuntimeMonitorSource {
@@ -443,35 +449,94 @@ abstract interface class RuntimeMonitorSource {
   });
 }
 
+const Object _monitorHttpClientKey = #gmdMonitorHttpClient;
+
+T runWithMonitorHttpClient<T>(HttpClient client, T Function() body) =>
+    runZoned(body, zoneValues: {_monitorHttpClientKey: client});
+
 /// Bounded GET for monitoring only; it never admits an inference request.
 Future<String> readMonitorHttp(
   Uri uri, {
   required DecisionCancellation cancellation,
   Map<String, String> headers = const {},
+  HttpClient? client,
 }) async {
   if (cancellation.isCancelled) throw const HttpException('监控已取消');
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
-  final remove = cancellation.listen(() => client.close(force: true));
+  final shared = client ?? Zone.current[_monitorHttpClientKey] as HttpClient?;
+  final ownsClient = shared == null;
+  final http =
+      shared ?? (HttpClient()..connectionTimeout = const Duration(seconds: 2));
+  HttpClientRequest? activeRequest;
+  StreamSubscription<List<int>>? activeSub;
+  Completer<String>? activeCompleter;
+  final remove = cancellation.listen(() {
+    if (ownsClient) {
+      http.close(force: true);
+    } else {
+      activeRequest?.abort(const HttpException('监控已取消'));
+      unawaited(activeSub?.cancel());
+      if (activeCompleter != null && !activeCompleter!.isCompleted) {
+        activeCompleter!.completeError(const HttpException('监控已取消'));
+      }
+    }
+  });
   try {
     return await (() async {
-      final request = await client.getUrl(uri);
+      final request = activeRequest = await http.getUrl(uri);
+      if (cancellation.isCancelled) {
+        request.abort(const HttpException('监控已取消'));
+        throw const HttpException('监控已取消');
+      }
       headers.forEach(request.headers.set);
       final response = await request.close();
+      if (cancellation.isCancelled) {
+        if (!ownsClient) {
+          unawaited(response.drain<void>().catchError((Object _) {}));
+        }
+        throw const HttpException('监控已取消');
+      }
       if (response.statusCode != 200) {
+        if (!ownsClient) {
+          unawaited(response.drain<void>().catchError((Object _) {}));
+        }
         throw HttpException('监控接口 HTTP ${response.statusCode}');
       }
-      final bytes = <int>[];
-      await for (final chunk in response) {
-        if (bytes.length + chunk.length > 2 * 1024 * 1024) {
-          throw const FormatException('监控响应超出大小上限');
-        }
-        bytes.addAll(chunk);
-      }
-      return utf8.decode(bytes);
+      final bytes = BytesBuilder(copy: false);
+      final completer = activeCompleter = Completer<String>();
+      activeSub = response.listen(
+        (chunk) {
+          if (bytes.length + chunk.length > 2 * 1024 * 1024) {
+            const error = FormatException('监控响应超出大小上限');
+            if (!ownsClient) activeRequest?.abort(error);
+            unawaited(activeSub?.cancel());
+            if (!completer.isCompleted) completer.completeError(error);
+            return;
+          }
+          bytes.add(chunk);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!completer.isCompleted) completer.completeError(error, stack);
+        },
+        onDone: () {
+          if (!completer.isCompleted) {
+            try {
+              completer.complete(utf8.decode(bytes.takeBytes()));
+            } catch (error, stack) {
+              if (!completer.isCompleted) completer.completeError(error, stack);
+            }
+          }
+        },
+        cancelOnError: true,
+      );
+      return await completer.future;
     })().timeout(const Duration(seconds: 3));
+  } on TimeoutException catch (error) {
+    if (!ownsClient) activeRequest?.abort(error);
+    unawaited(activeSub?.cancel());
+    rethrow;
   } finally {
     remove();
-    client.close(force: true);
+    if (ownsClient) http.close(force: true);
   }
 }
 
@@ -495,9 +560,19 @@ double? _seconds(Object? milliseconds) {
   return value == null ? null : value / 1000;
 }
 
-int? _sum(List<Object?> values) => values.any((v) => _int(v) == null)
-    ? null
-    : values.fold<int>(0, (sum, v) => sum + _int(v)!);
+int? _sum(List<Object?> values) {
+  var total = 0;
+  var any = false;
+  for (final value in values) {
+    if (value == null) continue;
+    final parsed = _int(value);
+    if (parsed == null) return null;
+    total += parsed;
+    any = true;
+  }
+  return any ? total : null;
+}
+
 RequestPhase _phase(Object? phase) => switch (phase) {
   'queued' ||
   'waiting_resources' ||

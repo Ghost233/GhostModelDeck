@@ -50,6 +50,8 @@ class LaneProgressSampler {
   }
 
   double? _rate(RequestProgress request, _Sample? prior, DateTime now) {
+    final native = request.tokensPerSecond;
+    if (native != null && native.isFinite && native >= 0) return native;
     if (prior == null || prior.request.phase != request.phase) return null;
     final int? counter;
     final int? before;

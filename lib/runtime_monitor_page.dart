@@ -27,19 +27,28 @@ class RuntimeMonitorPage extends StatefulWidget {
 }
 
 class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
-  late final RuntimeMonitorController _controller;
+  late RuntimeMonitorController _controller;
+  late bool _ownsController;
   StreamSubscription<void>? _subscription;
+
+  void _subscribeInstances() {
+    unawaited(_subscription?.cancel());
+    _subscription = widget.instances.changes.listen((_) {
+      if (!widget.active) return;
+      unawaited(_controller.refresh());
+      _changed();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    _ownsController = widget.controller == null;
     _controller =
         widget.controller ??
         RuntimeMonitorController.forInstances(widget.instances);
     _controller.addListener(_changed);
-    _subscription = widget.instances.changes.listen((_) {
-      unawaited(_controller.refresh());
-      _changed();
-    });
+    _subscribeInstances();
     _controller.setActive(widget.active);
   }
 
@@ -50,6 +59,22 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
   @override
   void didUpdateWidget(covariant RuntimeMonitorPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.instances != widget.instances) {
+      _subscribeInstances();
+    }
+    if (oldWidget.controller != widget.controller ||
+        (_ownsController && oldWidget.instances != widget.instances)) {
+      _controller.removeListener(_changed);
+      if (_ownsController) {
+        _controller.setActive(false);
+        _controller.dispose();
+      }
+      _ownsController = widget.controller == null;
+      _controller =
+          widget.controller ??
+          RuntimeMonitorController.forInstances(widget.instances);
+      _controller.addListener(_changed);
+    }
     _controller.setActive(widget.active);
   }
 
@@ -58,13 +83,14 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
     unawaited(_subscription?.cancel());
     _controller.removeListener(_changed);
     _controller.setActive(false);
-    if (widget.controller == null) _controller.dispose();
+    if (_ownsController) _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final all = _controller.allTargets;
+    final readings = _controller.readings;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -79,9 +105,9 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
           child: all.isEmpty
               ? const Center(child: Text('暂无运行实例'))
               : ListView.builder(
-                  itemCount: _controller.readings.length,
+                  itemCount: readings.length,
                   itemBuilder: (context, index) {
-                    final reading = _controller.readings[index];
+                    final reading = readings[index];
                     return _InstanceMonitor(
                       key: ValueKey(reading.target.identity),
                       reading: reading,
@@ -156,7 +182,11 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
   @override
   void didUpdateWidget(covariant _InstanceMonitor old) {
     super.didUpdateWidget(old);
-    if (!identical(old.reading, widget.reading)) _sample();
+    if (!identical(old.reading, widget.reading) &&
+        !widget.reading.stale &&
+        !identical(old.reading.telemetry, widget.reading.telemetry)) {
+      _sample();
+    }
   }
 
   @override
@@ -182,9 +212,7 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
     final running = data?.running;
     final laneCount = capacity == null
         ? lanes.length
-        : encoder
-        ? math.max(capacity, lanes.length)
-        : capacity;
+        : math.max(capacity, lanes.length);
     final assigned = <int, RequestProgress>{};
     final unassigned = <RequestProgress>[];
     for (final request in lanes) {
@@ -371,11 +399,13 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                         : 'decode ${_rate(reading.minuteDecodePerSecond)}',
                     style: theme.textTheme.bodySmall,
                   ),
-                  if (reading.error != null || data?.notice != null)
+                  if (reading.error != null || data?.notice != null) ...[
                     Padding(
                       padding: const EdgeInsets.only(left: 8),
                       child: Tooltip(
-                        message: reading.error ?? data!.notice!,
+                        message: reading.stale && reading.error != null
+                            ? '已过期：${reading.error!}'
+                            : reading.error ?? data!.notice!,
                         child: Icon(
                           Icons.info_outline,
                           size: 16,
@@ -385,6 +415,16 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                         ),
                       ),
                     ),
+                    if (reading.stale) ...[
+                      const SizedBox(width: 4),
+                      Text(
+                        '已过期',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),

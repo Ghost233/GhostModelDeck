@@ -346,13 +346,19 @@ class EngineCatalog {
   Future<void> setRuntimeEnabled(bool enabled) {
     if (_shuttingDown) return Future.error(StateError('引擎管理已退出'));
     if (enabled) {
-      if (_runtimeEnabled) return Future.value();
+      if (_runtimeEnabled &&
+          (_runtimeError == null || !_runtimeError!.startsWith('自启动准备失败'))) {
+        return Future.value();
+      }
       if (_runtimeOpening != null) return _runtimeOpening!;
       final intent = ++_runtimeIntent;
       final operation = () async {
         await _runtimeStopping;
         if (intent != _runtimeIntent || _shuttingDown) return;
-        if (_runtimeError != null) throw StateError(_runtimeError!);
+        if (_runtimeError != null && !_runtimeError!.startsWith('自启动准备失败')) {
+          throw StateError(_runtimeError!);
+        }
+        _runtimeError = null;
         for (final release in _runtimeAdmissions.values) {
           release();
         }

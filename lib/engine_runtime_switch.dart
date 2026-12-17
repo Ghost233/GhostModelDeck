@@ -26,11 +26,15 @@ class EngineRuntimeSwitch extends StatelessWidget {
               title: const Text('引擎总开关'),
               subtitle: state.runtimeTransition ? const Text('正在切换…') : null,
               value: state.runtimeEnabled,
-              onChanged: (enabled) {
-                unawaited(
-                  catalog.setRuntimeEnabled(enabled).catchError((Object _) {}),
-                );
-              },
+              onChanged: state.runtimeTransition
+                  ? null
+                  : (enabled) {
+                      unawaited(
+                        catalog
+                            .setRuntimeEnabled(enabled)
+                            .catchError((Object _) {}),
+                      );
+                    },
             ),
             if (state.runtimeError != null)
               Padding(
@@ -46,17 +50,25 @@ class EngineRuntimeSwitch extends StatelessWidget {
                         color: Theme.of(context).colorScheme.error,
                       ),
                     ),
-                    TextButton(
-                      onPressed: state.runtimeTransition
-                          ? null
-                          : () {
-                              unawaited(
-                                catalog
-                                    .setRuntimeEnabled(false)
-                                    .catchError((Object _) {}),
-                              );
-                            },
-                      child: const Text('重试停止'),
+                    Builder(
+                      builder: (context) {
+                        final retryStart =
+                            state.runtimeEnabled ||
+                            (state.runtimeError?.startsWith('自启动准备失败') ??
+                                false);
+                        return TextButton(
+                          onPressed: state.runtimeTransition
+                              ? null
+                              : () {
+                                  unawaited(
+                                    catalog
+                                        .setRuntimeEnabled(retryStart)
+                                        .catchError((Object _) {}),
+                                  );
+                                },
+                          child: Text(retryStart ? '重试启动' : '重试停止'),
+                        );
+                      },
                     ),
                   ],
                 ),

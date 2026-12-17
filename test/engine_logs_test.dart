@@ -125,4 +125,31 @@ void main() {
       expect(b.engineLogs.entries.length, 3);
     },
   );
+
+  test('live burst appends in order immediately and coalesces change notifications', () async {
+    final source = _Source();
+    final big = EngineLogBuffer(limit: 200);
+    addTearDown(big.close);
+    final feed = EngineLogFeed();
+    addTearDown(feed.close);
+    var notifications = 0;
+    final sub = feed.changes.listen((_) => notifications++);
+    addTearDown(sub.cancel);
+    feed.attach([_FixedSource(big), source]);
+    notifications = 0;
+
+    for (var i = 0; i < 50; i++) {
+      await _emit(big, 'Splash', 'burst-$i');
+    }
+    expect(feed.entries.length, 50);
+    expect(feed.entries.last.message, 'burst-49');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(notifications, inInclusiveRange(1, 2));
+  });
+}
+
+class _FixedSource implements EngineLogSource {
+  _FixedSource(this.engineLogs);
+  @override
+  final EngineLogBuffer engineLogs;
 }

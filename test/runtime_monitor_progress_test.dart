@@ -229,4 +229,32 @@ void main() {
       expect(prefillAmount.style?.fontWeight, FontWeight.w600);
     },
   );
+
+  test('LaneProgressSampler prefers native tokensPerSecond and resets baseline on id_task switch', () {
+    final sampler = LaneProgressSampler();
+    final t0 = DateTime.utc(2026, 1, 1, 0, 0, 0);
+    final first = sampler.sample([
+      const RequestProgress(
+        id: 'slot-0-task-1',
+        phase: RequestPhase.decode,
+        promptTokens: 20,
+        generatedTokens: 10,
+        tokensPerSecond: 42.5,
+      ),
+    ], at: t0);
+    expect(first['slot-0-task-1']!.tokensPerSecond, 42.5);
+    expect(first['slot-0-task-1']!.kvTokens, 30);
+
+    final switched = sampler.sample([
+      const RequestProgress(
+        id: 'slot-0-task-2',
+        phase: RequestPhase.decode,
+        promptTokens: 10,
+        generatedTokens: 2,
+      ),
+    ], at: t0.add(const Duration(seconds: 1)));
+    expect(switched['slot-0-task-1'], isNull);
+    expect(switched['slot-0-task-2']!.priorKvTokens, isNull);
+    expect(switched['slot-0-task-2']!.tokensPerSecond, isNull);
+  });
 }

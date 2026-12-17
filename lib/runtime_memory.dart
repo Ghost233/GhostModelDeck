@@ -115,12 +115,7 @@ class RuntimeMemory {
         parameter: '--expert-memory',
       );
       _add(budget, '专家存储下限', experts['floor_bytes']);
-      _add(
-        budget,
-        '主机空闲预留目标',
-        governor['host_reserve_bytes'],
-        parameter: '--host-memory-reserve',
-      );
+      _add(budget, '主机空闲预留目标', governor['host_reserve_bytes']);
       _add(
         budget,
         '用户设置的内存上限',
@@ -218,7 +213,13 @@ class RuntimeMemory {
 Map<Object?, Object?> _section(Object? value) =>
     value is Map<Object?, Object?> ? value : const {};
 
-int? _bytes(Object? value) => value is int && value >= 0 ? value : null;
+int? _bytes(Object? value) =>
+    value is num &&
+        value.isFinite &&
+        value >= 0 &&
+        value == value.roundToDouble()
+    ? value.toInt()
+    : null;
 
 RuntimeMemoryItem? _item(
   String label,

@@ -729,6 +729,203 @@ void main() {
     expect(controller.readings.first.minutePrefillPerSecond, isNull);
     expect(controller.readings.first.minuteDecodePerSecond, isNull);
   });
+
+  group('T9 monitor polling, slot identity and keep-alive regressions', () {
+    test(
+      'setPage or refresh during busy triggers immediate follow-up refresh',
+      () async {
+        final source = TestMonitorSource()
+          ..gate = Completer<RuntimeTelemetry>();
+        final controller = RuntimeMonitorController(
+          targets: () => [for (var i = 0; i < 21; i++) target('m$i', source)],
+          interval: const Duration(hours: 1),
+        );
+        addTearDown(controller.dispose);
+        controller.setActive(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(source.calls, 4);
+
+        // Trigger refresh while in-flight, then complete gate.
+        unawaited(controller.refresh());
+        source.gate!.complete(RuntimeTelemetry.splash(splashStatus()));
+        source.gate = null;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(source.calls, greaterThan(20));
+      },
+    );
+
+    test('transient TimeoutException retains last valid telemetry with stale: true and keeps baseline', () async {
+      var now = DateTime.utc(2026, 1, 1, 0, 0, 0);
+      final source = TestMonitorSource()
+        ..response = RuntimeTelemetry(
+          promptTokens: 100,
+          prefillSeconds: 1.0,
+          generatedTokens: 10,
+          decodeSeconds: 1.0,
+        );
+      final controller = RuntimeMonitorController(
+        targets: () => [target('a', source)],
+        interval: const Duration(hours: 1),
+        now: () => now,
+      );
+      addTearDown(controller.dispose);
+      controller.setActive(true);
+      await Future<void>.delayed(Duration.zero);
+      now = now.add(const Duration(seconds: 1));
+      source.response = RuntimeTelemetry(
+        promptTokens: 300,
+        prefillSeconds: 2.0,
+        generatedTokens: 50,
+        decodeSeconds: 2.0,
+      );
+      await controller.refresh();
+      expect(controller.readings.single.minuteDecodePerSecond, 40);
+      final bufferedBefore = controller.bufferedSampleCount;
+
+      source.failure = TimeoutException('slow');
+      await controller.refresh();
+      final reading = controller.readings.single;
+      expect(reading.stale, isTrue);
+      expect(reading.telemetry?.generatedTokens, 50);
+      expect(reading.minuteDecodePerSecond, 40);
+      expect(controller.bufferedSampleCount, bufferedBefore);
+    });
+
+    test(
+      'idle and unchanged ticks emit zero redundant notifyListeners',
+      () async {
+        var notifications = 0;
+        final emptyController = RuntimeMonitorController(
+          targets: () => const [],
+          interval: const Duration(hours: 1),
+        )..addListener(() => notifications++);
+        addTearDown(emptyController.dispose);
+        emptyController.setActive(true);
+        await Future<void>.delayed(Duration.zero);
+        final afterFirst = notifications;
+        await emptyController.refresh();
+        await emptyController.refresh();
+        expect(notifications, afterFirst);
+
+        final source = TestMonitorSource()
+          ..response = RuntimeTelemetry(capacity: 2, running: 0);
+        var readyNotifications = 0;
+        final readyController = RuntimeMonitorController(
+          targets: () => [target('a', source)],
+          interval: const Duration(hours: 1),
+        )..addListener(() => readyNotifications++);
+        addTearDown(readyController.dispose);
+        readyController.setActive(true);
+        await Future<void>.delayed(Duration.zero);
+        final afterReadyInit = readyNotifications;
+        await readyController.refresh();
+        await readyController.refresh();
+        expect(readyNotifications, afterReadyInit);
+      },
+    );
+
+    test('llama RequestProgress.id includes id_task when present', () {
+      final withoutTask = RuntimeTelemetry.llama(
+        slots: [
+          {'id': 0, 'is_processing': true},
+        ],
+      );
+      expect(withoutTask.requests.single.id, 'slot-0');
+
+      final withTask = RuntimeTelemetry.llama(
+        slots: [
+          {'id': 0, 'id_task': 77, 'is_processing': true},
+        ],
+      );
+      expect(withTask.requests.single.id, 'slot-0-task-77');
+    });
+
+    test('Splash loosely sums partial optional queue fields and RuntimeMemory accepts whole double bytes', () {
+      final partial = RuntimeTelemetry.splash({
+        'scheduler': {'queued': 1, 'waiting_resources': 2},
+        'active_requests': 0,
+      });
+      expect(partial.queued, 3);
+
+      final invalid = RuntimeTelemetry.splash({
+        'scheduler': {'queued': 'bad'},
+        'active_requests': 0,
+      });
+      expect(invalid.queued, isNull);
+
+      final memory = RuntimeMemory.splash({
+        'memory_actual': {'current_bytes': 1024.0},
+        'memory_governor': {'host_reserve_bytes': 2048.0},
+        'memory_plan': {
+          'budget': {'hard_budget_bytes': 4096.0},
+        },
+      }, encoder: false);
+      expect(memory.summary?.bytes, 1024);
+      expect(memory.summary?.limitBytes, 4096);
+      final hostItem = memory.groups
+          .expand((g) => g.items)
+          .firstWhere((item) => item.label == '主机空闲预留目标');
+      expect(hostItem.bytes, 2048);
+      expect(hostItem.parameter, isNull);
+
+      final fractional = RuntimeMemory.splash({
+        'memory_actual': {'current_bytes': 1024.5},
+      }, encoder: false);
+      expect(fractional.summary, isNull);
+    });
+
+    test(
+      'readMonitorHttp reuses shared keep-alive client and cancels promptly',
+      () async {
+        await HttpOverrides.runWithHttpOverrides(() async {
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => server.close(force: true));
+          final hold = Completer<void>();
+          addTearDown(() {
+            if (!hold.isCompleted) hold.complete();
+          });
+          server.listen((req) async {
+            await req.drain<void>();
+            if (req.uri.path == '/hang') {
+              await hold.future;
+            } else {
+              req.response.write('ok');
+            }
+            await req.response.close();
+          });
+          final shared = HttpClient();
+          addTearDown(() => shared.close(force: true));
+          final uri = Uri.parse('http://127.0.0.1:${server.port}/ok');
+          final body = await runWithMonitorHttpClient(
+            shared,
+            () => readMonitorHttp(uri, cancellation: DecisionCancellation()),
+          );
+          expect(body, 'ok');
+
+          final cancellation = DecisionCancellation();
+          final pending = runWithMonitorHttpClient(
+            shared,
+            () => readMonitorHttp(
+              Uri.parse('http://127.0.0.1:${server.port}/hang'),
+              cancellation: cancellation,
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          cancellation.cancel();
+          await expectLater(pending, throwsA(isA<HttpException>()));
+
+          // Shared client remains usable for subsequent requests.
+          expect(
+            await runWithMonitorHttpClient(
+              shared,
+              () => readMonitorHttp(uri, cancellation: DecisionCancellation()),
+            ),
+            'ok',
+          );
+        }, _MonitorTestHttpOverrides());
+      },
+    );
+  });
 }
 
 Map<String, Object?> encoderStatus({
@@ -820,6 +1017,7 @@ MonitorTarget target(
 class TestMonitorSource implements RuntimeMonitorSource {
   int calls = 0, active = 0, maxActive = 0;
   bool fail = false;
+  Object? failure;
   RuntimeTelemetry? response;
   Completer<RuntimeTelemetry>? gate;
   @override
@@ -831,6 +1029,7 @@ class TestMonitorSource implements RuntimeMonitorSource {
     active++;
     if (active > maxActive) maxActive = active;
     try {
+      if (failure != null) throw failure!;
       if (fail) throw StateError('failed');
       return gate == null
           ? response ?? RuntimeTelemetry.splash(splashStatus())
@@ -840,3 +1039,5 @@ class TestMonitorSource implements RuntimeMonitorSource {
     }
   }
 }
+
+class _MonitorTestHttpOverrides extends HttpOverrides {}

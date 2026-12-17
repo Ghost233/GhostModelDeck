@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import 'engine_runtime.dart';
 import 'launch_instances.dart';
+import 'runtime_memory.dart';
 import 'runtime_monitor.dart';
 import 'engine_labels.dart';
 
@@ -34,6 +36,7 @@ class MonitorReading {
     this.target, {
     this.telemetry,
     this.error,
+    this.stale = false,
     this.updatedAt,
     this.minutePrefillPerSecond,
     this.minuteDecodePerSecond,
@@ -41,6 +44,7 @@ class MonitorReading {
   final MonitorTarget target;
   final RuntimeTelemetry? telemetry;
   final String? error;
+  final bool stale;
   final DateTime? updatedAt;
   final double? minutePrefillPerSecond;
   final double? minuteDecodePerSecond;
@@ -121,20 +125,40 @@ class RuntimeMonitorController extends ChangeNotifier {
   );
   final _readings = <String, MonitorReading>{};
   List<MonitorTarget> _targets = [];
-  List<MonitorTarget> get allTargets => List.unmodifiable(_targets);
-  List<MonitorReading> get readings => [
-    for (final target in _targets.skip(_page * pageSize).take(pageSize))
-      _readings[target.id] ?? MonitorReading(target),
-  ];
+  List<MonitorTarget> _cachedAllTargets = const [];
+  List<MonitorReading> _cachedReadings = const [];
+  List<MonitorTarget> get allTargets => _cachedAllTargets;
+  List<MonitorReading> get readings => _cachedReadings;
   int _page = 0;
   int get page => _page;
   int get pageCount => (_targets.length / pageSize).ceil().clamp(1, 1 << 30);
   Timer? _timer;
   DecisionCancellation? _cancellation;
+  HttpClient? _httpClient;
   bool _active = false;
   bool _busy = false;
+  bool _refreshRequested = false;
   bool _disposed = false;
   int _epoch = 0;
+
+  void _rebuildCache() {
+    _cachedAllTargets = List.unmodifiable(_targets);
+    _cachedReadings = List.unmodifiable([
+      for (final target in _targets.skip(_page * pageSize).take(pageSize))
+        _readings[target.id] ?? MonitorReading(target),
+    ]);
+  }
+
+  HttpClient _ensureHttpClient() => _httpClient ??= HttpClient()
+    ..connectionTimeout = const Duration(seconds: 2)
+    ..idleTimeout = const Duration(seconds: 15)
+    ..maxConnectionsPerHost = 4;
+
+  void _closeHttpClient({bool force = false}) {
+    final client = _httpClient;
+    _httpClient = null;
+    client?.close(force: force);
+  }
 
   void setActive(bool active) {
     if (_disposed || _active == active) return;
@@ -145,6 +169,9 @@ class RuntimeMonitorController extends ChangeNotifier {
     if (active) {
       unawaited(refresh());
       _timer = Timer.periodic(interval, (_) => unawaited(refresh()));
+    } else {
+      _refreshRequested = false;
+      _closeHttpClient(force: true);
     }
   }
 
@@ -152,20 +179,35 @@ class RuntimeMonitorController extends ChangeNotifier {
     _page = page.clamp(0, pageCount - 1);
     _epoch++;
     _cancellation?.cancel();
+    _closeHttpClient(force: true);
+    _rebuildCache();
     notifyListeners();
     if (_active) unawaited(refresh());
   }
 
   Future<void> refresh() async {
-    if (_disposed || !_active || _busy) return;
+    if (_disposed || !_active) return;
+    if (_busy) {
+      _refreshRequested = true;
+      return;
+    }
     _busy = true;
     final epoch = _epoch;
     final cancellation = DecisionCancellation();
     _cancellation = cancellation;
+    final httpClient = _ensureHttpClient();
     try {
-      _targets = targets();
-      _page = _page.clamp(0, pageCount - 1);
+      final nextTargets = targets();
+      var preChanged = _targetsChanged(_targets, nextTargets);
+      _targets = nextTargets;
+      final nextPage = _page.clamp(0, pageCount - 1);
+      if (nextPage != _page) {
+        _page = nextPage;
+        preChanged = true;
+      }
+      final beforeCount = _readings.length;
       _readings.removeWhere((id, _) => !_targets.any((t) => t.id == id));
+      if (_readings.length != beforeCount) preChanged = true;
       _windows.removeWhere((id, _) => !_targets.any((t) => t.id == id));
       final visible = _targets.skip(_page * pageSize).take(pageSize).toList();
       for (final target in visible) {
@@ -173,11 +215,28 @@ class RuntimeMonitorController extends ChangeNotifier {
         if (previous == null ||
             previous.target.identity != target.identity ||
             target.run?.status != RuntimeInstanceStatus.ready) {
-          _readings[target.id] = MonitorReading(target);
+          final next = MonitorReading(target);
+          if (_readingChanged(previous, next)) preChanged = true;
+          _readings[target.id] = next;
           _windows.remove(target.id);
+        } else if (_targetChanged(previous.target, target)) {
+          _readings[target.id] = MonitorReading(
+            target,
+            telemetry: previous.telemetry,
+            error: previous.error,
+            stale: previous.stale,
+            updatedAt: previous.updatedAt,
+            minutePrefillPerSecond: previous.minutePrefillPerSecond,
+            minuteDecodePerSecond: previous.minuteDecodePerSecond,
+          );
+          preChanged = true;
         }
       }
-      notifyListeners();
+      if (preChanged) {
+        _rebuildCache();
+        notifyListeners();
+      }
+      var readingsChanged = false;
       // At most four instances per batch; one refresh owns the whole page.
       for (
         var offset = 0;
@@ -192,12 +251,17 @@ class RuntimeMonitorController extends ChangeNotifier {
             }
             RuntimeTelemetry? telemetry;
             String? error;
+            Object? failureObject;
             try {
-              telemetry = await target.source!.readTelemetry(
-                target.run!.id,
-                cancellation: cancellation,
+              telemetry = await runWithMonitorHttpClient(
+                httpClient,
+                () => target.source!.readTelemetry(
+                  target.run!.id,
+                  cancellation: cancellation,
+                ),
               );
             } catch (failure) {
+              failureObject = failure;
               error = '$failure'.split('\n').first;
               if (error.length > 180) error = '${error.substring(0, 180)}…';
             }
@@ -213,37 +277,68 @@ class RuntimeMonitorController extends ChangeNotifier {
             if (current == null ||
                 current.identity != target.identity ||
                 current.run?.status != RuntimeInstanceStatus.ready) {
-              _readings.remove(target.id);
+              if (_readings.remove(target.id) != null) readingsChanged = true;
               _windows.remove(target.id);
               return;
             }
-            final time = now();
-            final windows = _windows.putIfAbsent(target.id, _MinuteWindows.new);
-            final prefill = windows.prefill.observe(
-              time,
-              telemetry?.promptTokens,
-              telemetry?.prefillSeconds,
-            );
-            final decode = windows.decode.observe(
-              time,
-              telemetry?.generatedTokens,
-              telemetry?.decodeSeconds,
-            );
-            _readings[target.id] = MonitorReading(
-              current,
-              telemetry: telemetry,
-              error: error,
-              updatedAt: time,
-              minutePrefillPerSecond: prefill,
-              minuteDecodePerSecond: decode,
-            );
+            final previous = _readings[target.id];
+            final MonitorReading nextReading;
+            if (failureObject is TimeoutException &&
+                previous != null &&
+                previous.telemetry != null &&
+                previous.target.identity == current.identity) {
+              nextReading = MonitorReading(
+                current,
+                telemetry: previous.telemetry,
+                error: error,
+                stale: true,
+                updatedAt: previous.updatedAt,
+                minutePrefillPerSecond: previous.minutePrefillPerSecond,
+                minuteDecodePerSecond: previous.minuteDecodePerSecond,
+              );
+            } else {
+              final time = now();
+              final windows = _windows.putIfAbsent(
+                target.id,
+                _MinuteWindows.new,
+              );
+              final prefill = windows.prefill.observe(
+                time,
+                telemetry?.promptTokens,
+                telemetry?.prefillSeconds,
+              );
+              final decode = windows.decode.observe(
+                time,
+                telemetry?.generatedTokens,
+                telemetry?.decodeSeconds,
+              );
+              nextReading = MonitorReading(
+                current,
+                telemetry: telemetry,
+                error: error,
+                updatedAt: time,
+                minutePrefillPerSecond: prefill,
+                minuteDecodePerSecond: decode,
+              );
+            }
+            if (_readingChanged(previous, nextReading)) {
+              _readings[target.id] = nextReading;
+              readingsChanged = true;
+            }
           }),
         );
       }
-      if (!_disposed && _active && epoch == _epoch) notifyListeners();
+      if (readingsChanged && !_disposed && _active && epoch == _epoch) {
+        _rebuildCache();
+        notifyListeners();
+      }
     } finally {
       _busy = false;
       if (identical(_cancellation, cancellation)) _cancellation = null;
+      if (_refreshRequested && !_disposed && _active) {
+        _refreshRequested = false;
+        unawaited(refresh());
+      }
     }
   }
 
@@ -251,12 +346,127 @@ class RuntimeMonitorController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _active = false;
+    _refreshRequested = false;
     _epoch++;
     _timer?.cancel();
     _cancellation?.cancel();
+    _closeHttpClient(force: true);
     _windows.clear();
     super.dispose();
   }
+}
+
+bool _targetsChanged(List<MonitorTarget> a, List<MonitorTarget> b) {
+  if (a.length != b.length) return true;
+  for (var i = 0; i < a.length; i++) {
+    if (_targetChanged(a[i], b[i])) return true;
+  }
+  return false;
+}
+
+bool _targetChanged(MonitorTarget a, MonitorTarget b) =>
+    a.identity != b.identity ||
+    a.name != b.name ||
+    a.publicName != b.publicName ||
+    a.status != b.status ||
+    a.engineName != b.engineName ||
+    a.configuredConcurrency != b.configuredConcurrency ||
+    !identical(a.source, b.source);
+
+bool _readingChanged(MonitorReading? a, MonitorReading b) {
+  if (a == null) return true;
+  return _targetChanged(a.target, b.target) ||
+      a.error != b.error ||
+      a.stale != b.stale ||
+      a.minutePrefillPerSecond != b.minutePrefillPerSecond ||
+      a.minuteDecodePerSecond != b.minuteDecodePerSecond ||
+      !_telemetryEqual(a.telemetry, b.telemetry);
+}
+
+bool _telemetryEqual(RuntimeTelemetry? a, RuntimeTelemetry? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  return a.isEncoder == b.isEncoder &&
+      a.completedScoringTasks == b.completedScoringTasks &&
+      a.prefillGpuSeconds == b.prefillGpuSeconds &&
+      a.scoringBatchCapacity == b.scoringBatchCapacity &&
+      a.capacity == b.capacity &&
+      a.running == b.running &&
+      a.queued == b.queued &&
+      a.prefilling == b.prefilling &&
+      a.decoding == b.decoding &&
+      a.totalRequests == b.totalRequests &&
+      a.promptTokens == b.promptTokens &&
+      a.generatedTokens == b.generatedTokens &&
+      a.prefillPerSecond == b.prefillPerSecond &&
+      a.decodePerSecond == b.decodePerSecond &&
+      a.prefillSeconds == b.prefillSeconds &&
+      a.decodeSeconds == b.decodeSeconds &&
+      a.diskWrittenHourBytes == b.diskWrittenHourBytes &&
+      a.diskWrittenDayBytes == b.diskWrittenDayBytes &&
+      a.idleCachedCells == b.idleCachedCells &&
+      a.ttftUnitWaitP50Ms == b.ttftUnitWaitP50Ms &&
+      a.reasoningEffort == b.reasoningEffort &&
+      a.kvFormat == b.kvFormat &&
+      a.kvCapacityTokens == b.kvCapacityTokens &&
+      a.systemPressure == b.systemPressure &&
+      a.enginePressure == b.enginePressure &&
+      a.growthAllowed == b.growthAllowed &&
+      a.waitingMemory == b.waitingMemory &&
+      a.waitingConcurrency == b.waitingConcurrency &&
+      a.memoryClaimBytes == b.memoryClaimBytes &&
+      a.memoryClaimOldestMs == b.memoryClaimOldestMs &&
+      a.stalledWaitMs == b.stalledWaitMs &&
+      a.notice == b.notice &&
+      _memoryEqual(a.memory, b.memory) &&
+      _requestsEqual(a.requests, b.requests);
+}
+
+bool _memoryEqual(RuntimeMemory? a, RuntimeMemory? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  if (!_memoryItemEqual(a.summary, b.summary)) return false;
+  if (a.groups.length != b.groups.length) return false;
+  for (var i = 0; i < a.groups.length; i++) {
+    final ga = a.groups[i];
+    final gb = b.groups[i];
+    if (ga.source != gb.source || ga.items.length != gb.items.length) {
+      return false;
+    }
+    for (var j = 0; j < ga.items.length; j++) {
+      if (!_memoryItemEqual(ga.items[j], gb.items[j])) return false;
+    }
+  }
+  return true;
+}
+
+bool _memoryItemEqual(RuntimeMemoryItem? a, RuntimeMemoryItem? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  return a.label == b.label &&
+      a.bytes == b.bytes &&
+      a.limitBytes == b.limitBytes &&
+      a.parameter == b.parameter;
+}
+
+bool _requestsEqual(List<RequestProgress> a, List<RequestProgress> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final ra = a[i];
+    final rb = b[i];
+    if (ra.id != rb.id ||
+        ra.phase != rb.phase ||
+        ra.promptTokens != rb.promptTokens ||
+        ra.processedTokens != rb.processedTokens ||
+        ra.generatedTokens != rb.generatedTokens ||
+        ra.maxTokens != rb.maxTokens ||
+        ra.tokensPerSecond != rb.tokensPerSecond ||
+        ra.slotIndex != rb.slotIndex ||
+        ra.elapsedMs != rb.elapsedMs) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class _MinuteWindows {
