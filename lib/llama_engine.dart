@@ -20,6 +20,7 @@ import 'engine_logs.dart';
 import 'native_text_api.dart';
 import 'engine_launch_configuration.dart';
 import 'engine_parameter_recognition.dart';
+import 'ephemeral_port_allocator.dart';
 import 'jev_debug.dart';
 
 export 'engine_runtime.dart' show DecisionCancellation, DecisionFailureKind;
@@ -525,9 +526,11 @@ class _Running {
     this.instance,
     this.child,
     this.startupCancellation,
-    List<String> apiKeys,
-  ) : apiKeys = List.unmodifiable(apiKeys);
+    List<String> apiKeys, {
+    required this.resolvedModelPath,
+  }) : apiKeys = List.unmodifiable(apiKeys);
   final List<String> apiKeys;
+  final String resolvedModelPath;
   Map<String, String> get headers => {
     if (apiKeys.isNotEmpty)
       HttpHeaders.authorizationHeader: 'Bearer ${apiKeys.first}',
@@ -978,8 +981,9 @@ class LlamaEngine
         throw const LlamaEngineException('启动配置与引擎家族不一致');
       }
       selectedConfiguration.validateArgumentText();
+      final executable = executablePath;
       if (state.installation != LlamaInstallationStatus.installed ||
-          executablePath == null) {
+          executable == null) {
         throw const LlamaEngineException('请先安装或关联引擎');
       }
       checkStartup();
@@ -1005,6 +1009,7 @@ class LlamaEngine
       _Running? running;
       var apiKeys = const <String>[];
       var unexpectedStartupExit = false;
+      PortReservation? portReservation;
       try {
         await _protect();
         checkStartup();
@@ -1018,163 +1023,198 @@ class LlamaEngine
         final files = asset.files.toList()
           ..sort((a, b) => a.path.compareTo(b.path));
         final path = await File(files.first.path).resolveSymbolicLinks();
-        final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-        final port = socket.port;
-        await socket.close();
-        final endpoint = Uri.parse('http://127.0.0.1:$port');
-        final command = selectedConfiguration.command(
-          executable: executablePath!,
-          modelPath: path,
-          alias: alias,
-          port: port,
-          recognition: recognition,
-          managedArguments: {
-            if (draftFiles.isNotEmpty) '--spec-draft-model': draftFiles.first,
-          },
-          executableArguments: [
-            '--metrics',
-            if (asset.kind == AssetKind.embedding) '--embedding',
-          ],
-        );
-        var instance = LlamaInstance(
-          id: alias,
-          generation: instanceGeneration,
-          installationId: installationId,
-          binaryVersion: binaryVersion,
-          binarySha256: binarySha256,
-          asset: asset,
-          endpoint: endpoint,
-          status: LlamaInstanceStatus.starting,
-        );
-        _pendingStarts[alias] = startupCancellation;
-        _startupByAlias[alias] = operation;
-        _instances[alias] = instance;
-        _publishInstances();
-        checkStartup();
-        apiKeys = await _llamaApiKeys(command.arguments);
-        checkStartup();
-        final child = await io.start(command.executable, command.arguments);
-        instance = _copy(
-          instance,
-          pid: child.pid,
-          engineServiceId: 'llama-service-$alias',
-          processEnvironment: child is _NativeChild ? child.environment : null,
-          launchCommand: command,
-          hasLiveProcess: true,
-          status: startupCancellation.isCancelled
-              ? LlamaInstanceStatus.stopping
-              : LlamaInstanceStatus.starting,
-        );
-        running = _Running(instance, child, startupCancellation, apiKeys);
-        _running[alias] = running;
-        _instances[alias] = instance;
-        _publishInstances();
-        final owned = running;
-        for (final output in [
-          (child.stdout, 'stdout'),
-          (child.stderr, 'stderr'),
-        ]) {
-          engineLogs.capture(
-            output.$1,
-            engine: 'llama.cpp · ${release.artifactTag ?? release.tag}',
-            instance: '$alias · ${asset.name}',
-            channel: output.$2,
-            redact: owned.safe,
-            onLine: output.$2 == 'stderr'
-                ? (line) {
-                    if (owned.instance.status == LlamaInstanceStatus.starting) {
-                      owned.startupMemory.add(line);
-                    }
-                  }
-                : null,
-            onBytes: output.$2 != 'stderr'
-                ? null
-                : (bytes) {
-                    final next =
-                        owned.log + utf8.decode(bytes, allowMalformed: true);
-                    owned.log = next.length > 4096
-                        ? next.substring(next.length - 4096)
-                        : next;
-                  },
-          );
-        }
-        child.exitCode.then((code) async {
-          owned.exitCode = code;
-          // A native argument rejection seals admission too. Remember whether
-          // it preceded a user stop so its stderr is not reported as cancellation.
-          unexpectedStartupExit =
-              !owned.stopping && !owned.startupCancellation.isCancelled;
-          // An in-flight stop owns its terminal publication. A failed stop,
-          // however, leaves a sealed live residual whose later exit we own.
-          final residual =
-              owned.stopping &&
-              owned.instance.status == LlamaInstanceStatus.failed;
-          if ((!owned.stopping || residual) && _isCurrent(owned)) {
-            final stopError = residual ? owned.instance.error : null;
-            if (!residual) _seal(owned);
-            owned.instance = _copy(
-              owned.instance,
-              status: LlamaInstanceStatus.failed,
-              hasLiveProcess:
-                  owned.readout != null && owned.readoutExitCode == null,
-              acceptingRequests: false,
-              error: stopError == null
-                  ? '受管引擎已退出 ($code)'
-                  : '$stopError；受管引擎已退出 ($code)',
-            );
-            _instances[alias] = owned.instance;
-            _publishInstances();
-            await Future.wait(
-              owned.active.map((p) => p.drained.future).toList(),
-            );
-            if (!_isCurrent(owned)) return;
-            try {
-              await owned.readout?.stop();
-            } catch (error) {
-              owned.instance = _copy(
-                owned.instance,
-                error: '${owned.instance.error}；概率读出停止未完成：$error',
-              );
-              _publishRun(owned);
-              return;
-            }
-            _publishRun(owned);
-            // Startup may still be awaiting an external readout owner. Its
-            // unified failure path must drain that owner before releasing files.
-            if (_pendingStarts.containsKey(alias)) return;
-            if (residual) {
-              if (owned.instance.status != LlamaInstanceStatus.failed) return;
-              _running.remove(alias);
-            }
-            _reserved.remove(alias);
-            await _protect();
-          }
-        });
-        checkStartup();
-        final watch = Stopwatch()..start();
+        late Uri endpoint;
+        late EngineLaunchCommand command;
+        late _Running owned;
         var healthy = false;
-        while (watch.elapsed < loadTimeout &&
-            !startupCancellation.isCancelled &&
-            owned.exitCode == null &&
-            !_shuttingDown &&
-            !owned.stopping) {
-          try {
-            final health = jsonDecode(
-              await _request(
-                owned,
-                endpoint.resolve('/health'),
-                timeout: const Duration(seconds: 1),
-                cancellation: owned.startupCancellation,
-              ),
+        for (var portAttempt = 0; portAttempt < 3; portAttempt++) {
+          checkStartup();
+          portReservation?.release();
+          portReservation = await EphemeralPortAllocator.instance.reserve();
+          final port = portReservation.port;
+          endpoint = Uri.parse('http://127.0.0.1:$port');
+          command = selectedConfiguration.command(
+            executable: executable,
+            modelPath: path,
+            alias: alias,
+            port: port,
+            recognition: recognition,
+            managedArguments: {
+              if (draftFiles.isNotEmpty) '--spec-draft-model': draftFiles.first,
+            },
+            executableArguments: [
+              '--metrics',
+              if (asset.kind == AssetKind.embedding) '--embedding',
+            ],
+          );
+          var instance = LlamaInstance(
+            id: alias,
+            generation: instanceGeneration,
+            installationId: installationId,
+            binaryVersion: binaryVersion,
+            binarySha256: binarySha256,
+            asset: asset,
+            endpoint: endpoint,
+            status: LlamaInstanceStatus.starting,
+          );
+          _pendingStarts[alias] = startupCancellation;
+          _startupByAlias[alias] = operation;
+          _instances[alias] = instance;
+          _publishInstances();
+          checkStartup();
+          apiKeys = await _llamaApiKeys(command.arguments);
+          checkStartup();
+          final child = await io.start(command.executable, command.arguments);
+          instance = _copy(
+            instance,
+            pid: child.pid,
+            engineServiceId: 'llama-service-$alias',
+            processEnvironment: child is _NativeChild
+                ? child.environment
+                : null,
+            launchCommand: command,
+            hasLiveProcess: true,
+            status: startupCancellation.isCancelled
+                ? LlamaInstanceStatus.stopping
+                : LlamaInstanceStatus.starting,
+          );
+          running = _Running(
+            instance,
+            child,
+            startupCancellation,
+            apiKeys,
+            resolvedModelPath: path,
+          );
+          _running[alias] = running;
+          _instances[alias] = instance;
+          _publishInstances();
+          owned = running;
+          for (final output in [
+            (child.stdout, 'stdout'),
+            (child.stderr, 'stderr'),
+          ]) {
+            engineLogs.capture(
+              output.$1,
+              engine: 'llama.cpp · ${release.artifactTag ?? release.tag}',
+              instance: '$alias · ${asset.name}',
+              channel: output.$2,
+              redact: owned.safe,
+              onLine: output.$2 == 'stderr'
+                  ? (line) {
+                      if (owned.instance.status ==
+                          LlamaInstanceStatus.starting) {
+                        owned.startupMemory.add(line);
+                      }
+                    }
+                  : null,
+              onBytes: output.$2 != 'stderr'
+                  ? null
+                  : (bytes) {
+                      final next =
+                          owned.log + utf8.decode(bytes, allowMalformed: true);
+                      owned.log = next.length > 4096
+                          ? next.substring(next.length - 4096)
+                          : next;
+                    },
             );
-            if (health is Map && health['status'] == 'ok') {
-              healthy = true;
-              break;
-            }
-          } catch (_) {
-            /* Cold loading may return 503 or refuse the socket. */
           }
-          await Future<void>.delayed(const Duration(milliseconds: 100));
+          unawaited(
+            child.exitCode.then((code) async {
+              owned.exitCode = code;
+              // A native argument rejection seals admission too. Remember whether
+              // it preceded a user stop so its stderr is not reported as cancellation.
+              unexpectedStartupExit =
+                  !owned.stopping && !owned.startupCancellation.isCancelled;
+              // An in-flight stop owns its terminal publication. A failed stop,
+              // however, leaves a sealed live residual whose later exit we own.
+              final residual =
+                  owned.stopping &&
+                  owned.instance.status == LlamaInstanceStatus.failed;
+              if ((!owned.stopping || residual) && _isCurrent(owned)) {
+                final stopError = residual ? owned.instance.error : null;
+                if (!residual) _seal(owned);
+                owned.instance = _copy(
+                  owned.instance,
+                  status: LlamaInstanceStatus.failed,
+                  hasLiveProcess:
+                      owned.readout != null && owned.readoutExitCode == null,
+                  acceptingRequests: false,
+                  error: stopError == null
+                      ? '受管引擎已退出 ($code)'
+                      : '$stopError；受管引擎已退出 ($code)',
+                );
+                _instances[alias] = owned.instance;
+                _publishInstances();
+                await Future.wait(
+                  owned.active.map((p) => p.drained.future).toList(),
+                );
+                if (!_isCurrent(owned)) return;
+                try {
+                  await owned.readout?.stop();
+                } catch (error) {
+                  owned.instance = _copy(
+                    owned.instance,
+                    error: '${owned.instance.error}；概率读出停止未完成：$error',
+                  );
+                  _publishRun(owned);
+                  return;
+                }
+                _publishRun(owned);
+                // Startup may still be awaiting an external readout owner. Its
+                // unified failure path must drain that owner before releasing files.
+                if (_pendingStarts.containsKey(alias)) return;
+                if (residual) {
+                  if (owned.instance.status != LlamaInstanceStatus.failed) {
+                    return;
+                  }
+                  _running.remove(alias);
+                }
+                _reserved.remove(alias);
+                await _protect();
+              }
+            }, onError: (Object _) {}),
+          );
+          checkStartup();
+          final watch = Stopwatch()..start();
+          healthy = false;
+          while (watch.elapsed < loadTimeout &&
+              !startupCancellation.isCancelled &&
+              owned.exitCode == null &&
+              !_shuttingDown &&
+              !owned.stopping) {
+            try {
+              final health = jsonDecode(
+                await _request(
+                  owned,
+                  endpoint.resolve('/health'),
+                  timeout: const Duration(seconds: 1),
+                  cancellation: owned.startupCancellation,
+                ),
+              );
+              if (health is Map && health['status'] == 'ok') {
+                healthy = true;
+                break;
+              }
+            } catch (_) {
+              /* Cold loading may return 503 or refuse the socket. */
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          portReservation.release();
+          portReservation = null;
+          if (healthy ||
+              portAttempt == 2 ||
+              owned.exitCode == null ||
+              startupCancellation.isCancelled ||
+              _shuttingDown ||
+              owned.stopping ||
+              !_isAddressInUse(owned.log)) {
+            break;
+          }
+          // Port collided with another local process before llama-server bound;
+          // reset the exited attempt and retry with a fresh ephemeral port.
+          unexpectedStartupExit = false;
+          _running.remove(alias);
         }
         checkStartup();
         if (!healthy || owned.exitCode != null) {
@@ -1256,6 +1296,9 @@ class LlamaEngine
         );
         final cancelled =
             startupCancellation.isCancelled && !unexpectedStartupExit;
+        if (unexpectedStartupExit && running != null && running.log.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
         final rawReason =
             unexpectedStartupExit &&
                 running != null &&
@@ -1291,6 +1334,7 @@ class LlamaEngine
         }
         throw LlamaEngineException(reason);
       } finally {
+        portReservation?.release();
         _pendingStarts.remove(alias);
         _startupByAlias.remove(alias);
       }
@@ -1427,7 +1471,10 @@ class LlamaEngine
     } on _InstanceIdentityException catch (error) {
       _release(running, permit);
       await _fail(running, error.message);
-      rethrow;
+      throw LlamaRequestException(
+        error.message,
+        kind: DecisionFailureKind.notReady,
+      );
     } finally {
       ioTrace?.seal();
       _release(running, permit);
@@ -1526,13 +1573,22 @@ class LlamaEngine
     return value.length > 512 ? '${value.substring(0, 512)}…' : value;
   }
 
+  static bool _isAddressInUse(String log) {
+    final lower = log.toLowerCase();
+    return lower.contains('address already in use') ||
+        lower.contains('eaddrinuse');
+  }
+
   Future<Map<String, dynamic>> _identity(
     _Running running,
     Duration timeout, {
     DecisionCancellation? cancellation,
   }) async {
     if (running.exitCode != null || running.stopping || !_isCurrent(running)) {
-      throw const LlamaEngineException('受管进程已停止');
+      throw const LlamaRequestException(
+        '受管进程已停止',
+        kind: DecisionFailureKind.cancelled,
+      );
     }
     final value = jsonDecode(
       await _request(
@@ -1542,15 +1598,21 @@ class LlamaEngine
         cancellation: cancellation,
       ),
     );
+    if (running.exitCode != null || running.stopping || !_isCurrent(running)) {
+      throw const LlamaRequestException(
+        '受管进程已停止',
+        kind: DecisionFailureKind.cancelled,
+      );
+    }
     final paths =
         running.instance.asset.files.map((value) => value.path).toList()
           ..sort();
+    final modelPath = value is Map<String, dynamic>
+        ? value['model_path']
+        : null;
     if (value is! Map<String, dynamic> ||
         value['model_alias'] != running.instance.id ||
-        value['model_path'] != paths.first ||
-        running.exitCode != null ||
-        running.stopping ||
-        !_isCurrent(running)) {
+        (modelPath != running.resolvedModelPath && modelPath != paths.first)) {
       throw const _InstanceIdentityException('引擎实际 alias 或模型路径不匹配');
     }
     return Map.unmodifiable(value);
@@ -1643,7 +1705,10 @@ class LlamaEngine
     } on _InstanceIdentityException catch (error) {
       _release(running, permit);
       await _fail(running, error.message);
-      rethrow;
+      throw LlamaRequestException(
+        error.message,
+        kind: DecisionFailureKind.notReady,
+      );
     } finally {
       _release(running, permit);
     }
@@ -1761,7 +1826,10 @@ class LlamaEngine
     } on _InstanceIdentityException catch (error) {
       _release(running, permit);
       await _fail(running, error.message);
-      rethrow;
+      throw LlamaRequestException(
+        error.message,
+        kind: DecisionFailureKind.notReady,
+      );
     } finally {
       _release(running, permit);
     }
@@ -2308,7 +2376,15 @@ class LlamaEngine
         status: LlamaInstanceStatus.stopped,
       );
       _publishRun(running);
+      _pruneTemporary(instanceId);
     }, cleanup: true);
+  }
+
+  void _pruneTemporary(String alias) {
+    if (!_temporaryTestIds.remove(alias)) return;
+    _running.remove(alias);
+    _instances.remove(alias);
+    _launchIdentities.remove(alias);
   }
 
   @override
@@ -2329,12 +2405,14 @@ class LlamaEngine
     }
     _publishInstances();
     for (final running in _running.values.toList()) {
+      if (!running.hasLiveOwnedProcess) continue;
       _seal(running);
     }
     final operation = _serial(() async {
       await _awaitStartupJobs();
       final failures = <Object>[];
       for (final running in _running.values.toList()) {
+        if (!running.hasLiveOwnedProcess) continue;
         try {
           await _stopChild(running);
           running.instance = _copy(
@@ -2342,6 +2420,7 @@ class LlamaEngine
             status: LlamaInstanceStatus.stopped,
           );
           _publishRun(running);
+          _pruneTemporary(running.instance.id);
         } catch (error) {
           failures.add(error);
         }
@@ -2767,9 +2846,9 @@ class LlamaEngine
   }
 
   Future<void> refreshInstallation() => _serial(() async {
-    executablePath = null;
-    observedVersion = null;
     if (_detached) {
+      executablePath = null;
+      observedVersion = null;
       _publish(const LlamaEngineState());
       return;
     }

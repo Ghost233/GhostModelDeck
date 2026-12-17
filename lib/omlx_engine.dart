@@ -15,6 +15,7 @@ import 'engine_logs.dart';
 import 'jev_debug.dart';
 import 'engine_launch_configuration.dart';
 import 'engine_parameter_recognition.dart';
+import 'ephemeral_port_allocator.dart';
 import 'model_library.dart';
 import 'model_use_registry.dart';
 import 'native_text_api.dart';
@@ -1970,14 +1971,6 @@ class OmlxEngine
     var modelRoot = await Directory(rootPath).resolveSymbolicLinks();
     final generation = ++_poolGeneration;
 
-    // Reserve an owned loopback port, then hand it to the service.
-    final reservation = await ServerSocket.bind(
-      InternetAddress.loopbackIPv4,
-      0,
-    );
-    final port = reservation.port;
-    await reservation.close();
-
     final base = await _privateDirectory('.pool-');
     if (_selectedModelDirectory != null) {
       final root = await Directory('${base.path}/models').create();
@@ -1987,104 +1980,160 @@ class OmlxEngine
     }
     OmlxPoolChild? child;
     _OmlxPool? spawned;
+    PortReservation? portReservation;
     try {
+      // Check bundle ownership before reserving the port so multi-second stat
+      // sweeps never widen the port-reservation TOCTOU window.
+      await _bundleOwnership(bundle);
       final apiKey = _poolSecret('k');
       final signingSecret = _poolSecret('s');
-      final settings = <String, Object?>{
-        'version': '1.0',
-        'server': {
-          'host': '127.0.0.1',
-          'port': port,
-          // Real default 'chunk' emits keepalive frames whose model is the
-          // literal string 'keepalive', breaking decoder binding (#23).
-          'sse_keepalive_mode': 'off',
-        },
-        'model': {
-          'model_dirs': [modelRoot],
-          'model_fallback': false,
-        },
-        'auth': {
-          'api_key': apiKey,
-          'secret_key': signingSecret,
-          'skip_api_key_verification': false,
-          'allow_unauthenticated_inference': false,
-          'sub_keys': <Object?>[],
-        },
-      };
-      final settingsFile = File('${base.path}/settings.json');
-      await settingsFile.writeAsString(jsonEncode(settings));
-      await _run('/bin/chmod', [
-        '600',
-        settingsFile.path,
-      ], timeout: const Duration(seconds: 10));
+      for (var portAttempt = 0; portAttempt < 3; portAttempt++) {
+        final stderrTail = StringBuffer();
+        try {
+          portReservation = await EphemeralPortAllocator.instance.reserve();
+          final port = portReservation.port;
+          final settings = <String, Object?>{
+            'version': '1.0',
+            'server': {
+              'host': '127.0.0.1',
+              'port': port,
+              // Real default 'chunk' emits keepalive frames whose model is the
+              // literal string 'keepalive', breaking decoder binding (#23).
+              'sse_keepalive_mode': 'off',
+            },
+            'model': {
+              'model_dirs': [modelRoot],
+              'model_fallback': false,
+            },
+            'auth': {
+              'api_key': apiKey,
+              'secret_key': signingSecret,
+              'skip_api_key_verification': false,
+              'allow_unauthenticated_inference': false,
+              'sub_keys': <Object?>[],
+            },
+          };
+          final settingsFile = File('${base.path}/settings.json');
+          await settingsFile.writeAsString(jsonEncode(settings));
+          await _run('/bin/chmod', [
+            '600',
+            settingsFile.path,
+          ], timeout: const Duration(seconds: 10));
 
-      final command = _composePoolCommand(
-        _selectedConfiguration ??
-            EngineLaunchConfiguration(family: EngineFamily.omlx),
-        bundle,
-        modelRoot,
-        base.path,
-        '$port',
-        recognition: _state.receipt?.parameterRecognition,
-      );
-      await _bundleOwnership(bundle);
-      child = await _poolIo.start(
-        command.executable,
-        command.arguments,
-        workingDirectory: base.path,
-        environment: {
-          'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
-          'HOME': base.path,
-          'LC_ALL': 'C',
-        },
-      );
-      final pool = _OmlxPool(
-        generation: generation,
-        command: command,
-        child: child,
-        base: base,
-        port: port,
-        apiKey: apiKey,
-        signingSecret: signingSecret,
-        client: HttpClient()..connectionTimeout = const Duration(seconds: 15),
-      );
-      spawned = pool;
-      // Bind redaction to this pool's credentials before consuming any output.
-      unawaited(
-        child.exitCode.then(
-          (code) => _onPoolExit(pool, code),
-          onError: (Object _) {},
-        ),
-      );
-      for (final output in [
-        (child.stdout, 'stdout'),
-        (child.stderr, 'stderr'),
-      ]) {
-        engineLogs.capture(
-          output.$1,
-          engine: 'oMLX · ${release.tag}',
-          instance: _launchInstanceId ?? 'oMLX 服务 $generation',
-          channel: output.$2,
-          redact: (line) =>
-              sealDebugJson({
-                    'credentials': [
-                      {'api_key': pool.apiKey},
-                      {'api_key': pool.signingSecret},
-                      {'cookie': pool.cookie},
-                    ],
-                    'message': line,
-                  })['message']
-                  as String,
-        );
+          final command = _composePoolCommand(
+            _selectedConfiguration ??
+                EngineLaunchConfiguration(family: EngineFamily.omlx),
+            bundle,
+            modelRoot,
+            base.path,
+            '$port',
+            recognition: _state.receipt?.parameterRecognition,
+          );
+          child = await _poolIo.start(
+            command.executable,
+            command.arguments,
+            workingDirectory: base.path,
+            environment: {
+              'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
+              'HOME': base.path,
+              'LC_ALL': 'C',
+            },
+          );
+          final pool = _OmlxPool(
+            generation: generation,
+            command: command,
+            child: child,
+            base: base,
+            port: port,
+            apiKey: apiKey,
+            signingSecret: signingSecret,
+            client: HttpClient()
+              ..connectionTimeout = const Duration(seconds: 15),
+          );
+          spawned = pool;
+          // Bind redaction to this pool's credentials before consuming any output.
+          unawaited(
+            child.exitCode.then(
+              (code) => _onPoolExit(pool, code),
+              onError: (Object _) {},
+            ),
+          );
+          for (final output in [
+            (child.stdout, 'stdout'),
+            (child.stderr, 'stderr'),
+          ]) {
+            engineLogs.capture(
+              output.$1,
+              engine: 'oMLX · ${release.tag}',
+              instance: _launchInstanceId ?? 'oMLX 服务 $generation',
+              channel: output.$2,
+              onBytes: output.$2 != 'stderr'
+                  ? null
+                  : (bytes) {
+                      stderrTail.write(
+                        utf8.decode(bytes, allowMalformed: true),
+                      );
+                      if (stderrTail.length > 4096) {
+                        final text = stderrTail.toString();
+                        stderrTail
+                          ..clear()
+                          ..write(text.substring(text.length - 4096));
+                      }
+                    },
+              redact: (line) =>
+                  sealDebugJson({
+                        'credentials': [
+                          {'api_key': pool.apiKey},
+                          {'api_key': pool.signingSecret},
+                          {'cookie': pool.cookie},
+                        ],
+                        'message': line,
+                      })['message']
+                      as String,
+            );
+          }
+          _startingPool = pool;
+          await _awaitHealth(pool);
+          portReservation.release();
+          portReservation = null;
+          pool.cookie = await _login(pool);
+          await _enforceFallback(pool);
+          await _reconcileStale(pool);
+          _startingPool = null;
+          return pool;
+        } catch (error) {
+          portReservation?.release();
+          portReservation = null;
+          if (spawned?.dead == true && stderrTail.isEmpty) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          final logText = '$error\n$stderrTail'.toLowerCase();
+          final isAddrInUse =
+              logText.contains('address already in use') ||
+              logText.contains('eaddrinuse');
+          if (portAttempt < 2 &&
+              !_closed &&
+              !_held &&
+              (spawned?.dead ?? false) &&
+              isAddrInUse) {
+            _startingPool = null;
+            spawned?.client.close(force: true);
+            spawned = null;
+            child?.kill(ProcessSignal.sigkill);
+            if (child != null) {
+              try {
+                await child.exitCode.timeout(_poolStopTimeout);
+              } catch (_) {}
+            }
+            child = null;
+            continue;
+          }
+          rethrow;
+        }
       }
-      _startingPool = pool;
-      await _awaitHealth(pool);
-      pool.cookie = await _login(pool);
-      await _enforceFallback(pool);
-      await _reconcileStale(pool);
-      _startingPool = null;
-      return pool;
+      throw const OmlxException('oMLX 服务端口分配失败');
     } catch (_) {
+      portReservation?.release();
       _startingPool = null;
       spawned?.client.close(force: true);
       child?.kill(ProcessSignal.sigkill);

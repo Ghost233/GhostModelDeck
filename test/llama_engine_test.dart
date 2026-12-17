@@ -1875,6 +1875,125 @@ void main() {
     expect(engine.state.error, '引擎下载 HTTP 503');
     expect(await binary.readAsString(), 'server fixture');
   });
+
+  test(
+    'symlinked GGUF passes identity check with resolved model_path',
+    () async {
+      final root = await Directory.systemTemp.createTemp('gmd-llama-symlink-');
+      addTearDown(() => root.delete(recursive: true));
+      final realDir = await Directory('${root.path}/blobs').create();
+      await writeDecisionKev(realDir);
+      final realFile = realDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .firstWhere((f) => f.path.endsWith('.gguf'));
+      final models = await Directory('${root.path}/models').create();
+      final linkFile = Link('${models.path}/linked.gguf');
+      await linkFile.create(realFile.path);
+      final library = ModelLibrary();
+      addTearDown(library.close);
+      final asset = (await library.scan(models, verifyFiles: true)).single;
+      final io = _InstallIO();
+      final archive = _archive();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) {
+        request.response.add(archive);
+        request.response.close();
+      });
+      final engine = LlamaEngine(
+        library: library,
+        installationDirectory: Directory('${root.path}/engines'),
+        io: io,
+        release: LlamaRelease(
+          tag: 'b11381',
+          commit: '836d57176',
+          url: Uri.parse('http://127.0.0.1:${server.port}/official.tar.gz'),
+          sha256: sha256.convert(archive).toString(),
+          sizeBytes: archive.length,
+        ),
+      );
+      addTearDown(engine.close);
+      await engine.install();
+
+      final instance = await engine.start(asset.id);
+      expect(instance.status, LlamaInstanceStatus.ready);
+      expect(
+        instance.properties['model_path'],
+        await realFile.resolveSymbolicLinks(),
+      );
+      await engine.shutdown();
+    },
+  );
+
+  test('stop during in-flight identity check keeps stopped status without overwriting to failed', () async {
+    final fixture = await _Fixture.create();
+    addTearDown(fixture.close);
+    final instance = await fixture.engine.start(fixture.asset.id);
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    fixture.io.holdIdentity = () async {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    };
+
+    final pending = fixture.engine
+        .generateText(instance.id, TextRequest(prompt: 'Hi'))
+        .then<Object>((value) => value, onError: (Object error) => error);
+    await entered.future.timeout(const Duration(seconds: 3));
+
+    final stopping = fixture.engine.stop(instance.id);
+    release.complete();
+    await stopping.timeout(const Duration(seconds: 3));
+
+    expect(await pending, isA<LlamaRequestException>());
+    final updated = fixture.engine.state.instances.single;
+    expect(updated.status, LlamaInstanceStatus.stopped);
+    expect(updated.error, isNull);
+  });
+
+  test(
+    'stopManaged preserves historical failed instance status and error',
+    () async {
+      final fixture = await _Fixture.create();
+      addTearDown(fixture.close);
+      await fixture.engine.start(fixture.asset.id);
+
+      final crashed = fixture.engine.changes.firstWhere(
+        (s) => s.instances.single.status == LlamaInstanceStatus.failed,
+      );
+      fixture.io.children.single.exited.complete(17);
+      await crashed.timeout(const Duration(seconds: 3));
+      final originalError = fixture.engine.state.instances.single.error;
+      expect(originalError, isNotNull);
+
+      await fixture.engine.stopManaged();
+      final after = fixture.engine.state.instances.single;
+      expect(after.status, LlamaInstanceStatus.failed);
+      expect(after.error, originalError);
+    },
+  );
+
+  test('concurrent refreshInstallation during start does not crash with null executablePath', () async {
+    final fixture = await _Fixture.create();
+    addTearDown(fixture.close);
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    fixture.io.holdIdentity = () async {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    };
+
+    final starting = fixture.engine.start(fixture.asset.id);
+    await entered.future.timeout(const Duration(seconds: 3));
+    final refreshing = fixture.engine.refreshInstallation();
+    release.complete();
+
+    final instance = await starting.timeout(const Duration(seconds: 5));
+    await refreshing.timeout(const Duration(seconds: 5));
+    expect(instance.status, LlamaInstanceStatus.ready);
+  });
 }
 
 class _Fixture {

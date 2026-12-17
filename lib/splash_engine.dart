@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 
 import 'engine_parameter_definitions.dart';
 import 'engine_parameter_recognition.dart';
+import 'ephemeral_port_allocator.dart';
 import 'engine_runtime.dart';
 import 'engine_logs.dart';
 import 'native_text_api.dart';
@@ -995,110 +996,140 @@ class SplashEngine
         if (!temporaryTest) {
           _bindings[artifactId] = binding;
         }
-        final reservation = await ServerSocket.bind(
-          InternetAddress.loopbackIPv4,
-          0,
-        );
-        final port = reservation.port;
-        await reservation.close();
         final id =
             'splash-${List.generate(16, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
-        final run = _SplashRun(
-          id,
-          binding,
-          composeLaunch(configuration, binding: binding, alias: id, port: port),
-          ++_generation,
-          Uri.parse('http://127.0.0.1:$port'),
-          _installation.observedVersion,
-          library.state.artifacts.singleWhere(
-            (asset) => asset.id == artifactId,
-          ),
-          _installation.supportsSystemone,
-          null,
-          _installation.recognition,
+        final asset = library.state.artifacts.singleWhere(
+          (asset) => asset.id == artifactId,
         );
-        run.temporaryTest = temporaryTest;
-        run.launchInstanceId = launchInstanceId;
-        run.launchRevision = launchRevision;
-        _runs[id] = run;
         final startupDone = Completer<void>();
         _startupById[id] = startupDone.future;
-        await _syncUses();
-        _publish();
+        late _SplashRun run;
+        PortReservation? portReservation;
         try {
-          run.child = await io.start(
-            run.command.executable,
-            run.command.arguments,
-          );
-          run.groupLive = true;
-          for (final output in [
-            (run.child!.stdout, 'stdout'),
-            (run.child!.stderr, 'stderr'),
-          ]) {
-            engineLogs.capture(
-              output.$1,
-              engine: 'Splash · ${run.version}',
-              instance: '${run.id} · ${run.asset.name}',
-              channel: output.$2,
-              redact: run.safe,
-              onBytes: output.$2 != 'stderr' ? null : run.appendStderr,
+          for (var portAttempt = 0; portAttempt < 3; portAttempt++) {
+            portReservation = await EphemeralPortAllocator.instance.reserve();
+            final port = portReservation.port;
+            run = _SplashRun(
+              id,
+              binding,
+              composeLaunch(
+                configuration,
+                binding: binding,
+                alias: id,
+                port: port,
+              ),
+              ++_generation,
+              Uri.parse('http://127.0.0.1:$port'),
+              _installation.observedVersion,
+              asset,
+              _installation.supportsSystemone,
+              null,
+              _installation.recognition,
             );
-          }
-          unawaited(
-            run.child!.exitCode.then((code) {
-              run.exit = code;
-              if (run.status == RuntimeInstanceStatus.ready) {
-                run.status = RuntimeInstanceStatus.failed;
-                final details = run.stderr.toString();
-                final tail = details.length > 4000
-                    ? details.substring(details.length - 4000)
-                    : details;
-                run.error = run.safe(
-                  tail.isEmpty
-                      ? 'Splash进程意外退出：$code'
-                      : 'Splash进程意外退出：$code $tail',
-                );
-                run.cancellation.cancel();
-                _publish();
-                unawaited(
-                  _serial(() async {
-                    try {
-                      await _stopRun(run);
-                    } catch (cleanup) {
-                      run.error = '${run.error}；收尾：$cleanup';
-                    }
-                    _publish();
-                  }),
-                );
-              }
-            }, onError: (Object _) {}),
-          );
-          final deadline = DateTime.now().add(const Duration(seconds: 600));
-          for (;;) {
-            if (run.exit != null ||
-                _shuttingDown ||
-                (cancellation?.isCancelled ?? false) ||
-                run.cancellation.isCancelled) {
-              throw SplashEngineException('Splash启动终止：${run.stderr}');
+            run.temporaryTest = temporaryTest;
+            run.launchInstanceId = launchInstanceId;
+            run.launchRevision = launchRevision;
+            _runs[id] = run;
+            await _syncUses();
+            _publish();
+            run.child = await io.start(
+              run.command.executable,
+              run.command.arguments,
+            );
+            run.groupLive = true;
+            for (final output in [
+              (run.child!.stdout, 'stdout'),
+              (run.child!.stderr, 'stderr'),
+            ]) {
+              engineLogs.capture(
+                output.$1,
+                engine: 'Splash · ${run.version}',
+                instance: '${run.id} · ${run.asset.name}',
+                channel: output.$2,
+                redact: run.safe,
+                onBytes: output.$2 != 'stderr' ? null : run.appendStderr,
+              );
             }
-            try {
-              await _identity(run, initial: true);
-              break;
-            } on SocketException {
-              if (DateTime.now().isAfter(deadline)) rethrow;
-            } on HttpException {
-              if (DateTime.now().isAfter(deadline)) rethrow;
-            } on _SplashLoading {
-              if (DateTime.now().isAfter(deadline)) {
-                throw const SplashEngineException('Splash启动超时');
+            final activeRun = run;
+            unawaited(
+              activeRun.child!.exitCode.then((code) {
+                activeRun.exit = code;
+                if (activeRun.status == RuntimeInstanceStatus.ready) {
+                  activeRun.status = RuntimeInstanceStatus.failed;
+                  final details = activeRun.stderr.toString();
+                  final tail = details.length > 4000
+                      ? details.substring(details.length - 4000)
+                      : details;
+                  activeRun.error = activeRun.safe(
+                    tail.isEmpty
+                        ? 'Splash进程意外退出：$code'
+                        : 'Splash进程意外退出：$code $tail',
+                  );
+                  activeRun.cancellation.cancel();
+                  _publish();
+                  unawaited(
+                    _serial(() async {
+                      try {
+                        await _stopRun(activeRun);
+                      } catch (cleanup) {
+                        activeRun.error = '${activeRun.error}；收尾：$cleanup';
+                      }
+                      _publish();
+                    }),
+                  );
+                }
+              }, onError: (Object _) {}),
+            );
+            final deadline = DateTime.now().add(const Duration(seconds: 600));
+            var addressInUseExit = false;
+            for (;;) {
+              if (run.exit != null ||
+                  _shuttingDown ||
+                  (cancellation?.isCancelled ?? false) ||
+                  run.cancellation.isCancelled) {
+                if (run.exit != null && run.stderr.isEmpty) {
+                  await Future<void>.delayed(const Duration(milliseconds: 20));
+                }
+                final lower = run.stderr.toString().toLowerCase();
+                if (portAttempt < 2 &&
+                    run.exit != null &&
+                    !_shuttingDown &&
+                    !(cancellation?.isCancelled ?? false) &&
+                    !run.cancellation.isCancelled &&
+                    epoch == _startEpoch &&
+                    (lower.contains('address already in use') ||
+                        lower.contains('eaddrinuse'))) {
+                  addressInUseExit = true;
+                  break;
+                }
+                throw SplashEngineException('Splash启动终止：${run.stderr}');
               }
-            } on SplashRequestException catch (error) {
-              if (error.kind != DecisionFailureKind.timedOut ||
-                  DateTime.now().isAfter(deadline)) {
-                rethrow;
+              try {
+                await _identity(run, initial: true);
+                break;
+              } on SocketException {
+                if (DateTime.now().isAfter(deadline)) rethrow;
+              } on HttpException {
+                if (DateTime.now().isAfter(deadline)) rethrow;
+              } on _SplashLoading {
+                if (DateTime.now().isAfter(deadline)) {
+                  throw const SplashEngineException('Splash启动超时');
+                }
+              } on SplashRequestException catch (error) {
+                if (error.kind != DecisionFailureKind.timedOut ||
+                    DateTime.now().isAfter(deadline)) {
+                  rethrow;
+                }
               }
+              await Future<void>.delayed(const Duration(milliseconds: 100));
             }
-            await Future<void>.delayed(const Duration(milliseconds: 100));
+            portReservation.release();
+            portReservation = null;
+            if (addressInUseExit) {
+              await _stopRun(run);
+              continue;
+            }
+            break;
           }
           if (run.exit != null ||
               run.cancellation.isCancelled ||
@@ -1166,6 +1197,7 @@ class SplashEngine
             cancelledByCaller ? message : (run.error ?? message),
           );
         } finally {
+          portReservation?.release();
           _startupById.remove(id);
           if (!startupDone.isCompleted) startupDone.complete();
         }
