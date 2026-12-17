@@ -111,11 +111,7 @@ class _CouncilPageState extends State<CouncilPage> {
                               ),
                             ),
                             subtitle: Text(
-                              widget.controller.models.isEvaluationLocked(
-                                    model.definition.name,
-                                  )
-                                  ? '评测中 · 配置与调用名已锁定'
-                                  : model.missingReason != null
+                              model.missingReason != null
                                   ? '引用失效 · ${model.missingReason}${model.available ? ' · 当前运行仍可调用' : ''}'
                                   : model.available
                                   ? model.reason == null
@@ -131,13 +127,7 @@ class _CouncilPageState extends State<CouncilPage> {
                                     'edit-model-${model.definition.name}',
                                   ),
                                   tooltip: '编辑模型配置',
-                                  onPressed:
-                                      widget.controller.models
-                                          .isEvaluationLocked(
-                                            model.definition.name,
-                                          )
-                                      ? null
-                                      : () => _editModel(model.definition),
+                                  onPressed: () => _editModel(model.definition),
                                   icon: const Icon(
                                     Icons.edit_outlined,
                                     size: 18,
@@ -148,14 +138,8 @@ class _CouncilPageState extends State<CouncilPage> {
                                     'delete-model-${model.definition.name}',
                                   ),
                                   tooltip: '删除模型配置',
-                                  onPressed:
-                                      widget.controller.models
-                                          .isEvaluationLocked(
-                                            model.definition.name,
-                                          )
-                                      ? null
-                                      : () =>
-                                            _deleteModel(model.definition.name),
+                                  onPressed: () =>
+                                      _deleteModel(model.definition.name),
                                   icon: const Icon(
                                     Icons.delete_outline,
                                     size: 18,

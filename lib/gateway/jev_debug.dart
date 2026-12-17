@@ -74,10 +74,6 @@ enum JevDebugProjection {
   llmEvidence,
   embeddingRequest,
   embeddingResponse,
-  embeddingEvidence,
-  benchmarkRun,
-  benchmarkQuestionRun,
-  benchmarkGameRun,
 }
 
 /// Redacts display copies only; actual engine input remains intact.
@@ -98,11 +94,6 @@ Map<String, Object?> sealDebugJson(
     JevDebugProjection.llmEvidence => _JevProjection.llmEvidence,
     JevDebugProjection.embeddingRequest => _JevProjection.embeddingRequest,
     JevDebugProjection.embeddingResponse => _JevProjection.embeddingResponse,
-    JevDebugProjection.embeddingEvidence => _JevProjection.embeddingEvidence,
-    JevDebugProjection.benchmarkRun => _JevProjection.benchmarkRun,
-    JevDebugProjection.benchmarkQuestionRun =>
-      _JevProjection.benchmarkQuestionRun,
-    JevDebugProjection.benchmarkGameRun => _JevProjection.benchmarkGameRun,
   };
   final redactor = _CredentialRedactor();
   for (final source in ioTraces) {
@@ -147,19 +138,9 @@ enum _JevProjection {
   llmEvidence,
   embeddingRequest,
   embeddingResponse,
-  embeddingEvidence,
   llmMessage,
   llmChoice,
   llmDelta,
-  benchmarkRun,
-  benchmarkQuestionRun,
-  benchmarkGameRun,
-  benchmarkGameItem,
-  benchmarkGameCall,
-  benchmarkQuestionItem,
-  benchmarkItem,
-  benchmarkResult,
-  benchmarkIdentity,
 }
 
 class _CredentialRedactor {
@@ -203,40 +184,8 @@ class _CredentialRedactor {
           _JevProjection.llmResponse,
           _JevProjection.embeddingRequest,
           _JevProjection.embeddingResponse,
-          _JevProjection.benchmarkRun,
-          _JevProjection.benchmarkQuestionRun,
-          _JevProjection.benchmarkGameRun,
-          _JevProjection.benchmarkIdentity,
         }.contains(context) &&
         key == 'model' &&
-        parent[key] is String) {
-      return true;
-    }
-    if (context == _JevProjection.benchmarkGameRun &&
-        const {'suite', 'source_summary', 'groups'}.contains(key)) {
-      return true;
-    }
-    if (context == _JevProjection.benchmarkGameItem &&
-        const {'id', 'recording', 'result'}.contains(key)) {
-      return true;
-    }
-    if (context == _JevProjection.benchmarkQuestionRun &&
-        const {'suite', 'source_summary', 'groups'}.contains(key)) {
-      return true;
-    }
-    if (context == _JevProjection.benchmarkQuestionItem &&
-        const {'id', 'metadata', 'source_result'}.contains(key)) {
-      return true;
-    }
-    if (context == _JevProjection.benchmarkItem &&
-        const {
-          'id',
-          'pair_id',
-          'gold',
-          'prediction',
-          'category',
-          'difficulty',
-        }.contains(key) &&
         parent[key] is String) {
       return true;
     }
@@ -328,71 +277,10 @@ class _CredentialRedactor {
     String key,
     _JevProjection context,
   ) => switch (context) {
-    _JevProjection.benchmarkGameRun => switch (key) {
-      'items' => _JevProjection.benchmarkGameItem,
-      'warmup_calls' => _JevProjection.benchmarkGameCall,
-      'identity' => _JevProjection.benchmarkIdentity,
-      _ => _JevProjection.none,
-    },
-    _JevProjection.benchmarkGameItem =>
-      key == 'calls' ? _JevProjection.benchmarkGameCall : _JevProjection.none,
-    _JevProjection.benchmarkGameCall => switch (key) {
-      'request' => _JevProjection.request,
-      'result' => _JevProjection.benchmarkResult,
-      _ => _JevProjection.none,
-    },
-    _JevProjection.benchmarkQuestionRun => switch (key) {
-      'items' => _JevProjection.benchmarkQuestionItem,
-      'identity' => _JevProjection.benchmarkIdentity,
-      _ => _JevProjection.none,
-    },
-    _JevProjection.benchmarkQuestionItem => switch (key) {
-      'request' ||
-      'request_json' ||
-      'original_request_json' => _JevProjection.request,
-      'result' => _JevProjection.benchmarkResult,
-      _ => _JevProjection.none,
-    },
-    _JevProjection.benchmarkRun => switch (key) {
-      'items' => _JevProjection.benchmarkItem,
-      'identity' => _JevProjection.benchmarkIdentity,
-      _ => _JevProjection.none,
-    },
-    _JevProjection.benchmarkIdentity =>
-      key == 'configuration'
-          ? _JevProjection.configuration
-          : _JevProjection.none,
-    _JevProjection.benchmarkItem => switch (key) {
-      'request' || 'request_json' => _JevProjection.request,
-      'result' => _JevProjection.benchmarkResult,
-      _ => _JevProjection.none,
-    },
-    _JevProjection.benchmarkResult => switch (key) {
-      'request' || 'request_json' => _JevProjection.request,
-      'output' =>
-        parent['status'] == 'success'
-            ? _JevProjection.response
-            : _JevProjection.none,
-      'debug' => _JevProjection.debug,
-      'raw_response' =>
-        parent['status'] == 'success' && parent['output'] is Map
-            ? _JevProjection.response
-            : _JevProjection.none,
-      _ => _JevProjection.none,
-    },
     _JevProjection.llmEvidence => switch (key) {
       'input' || 'request' || 'request_body' => _JevProjection.llmRequest,
       'response' || 'raw_response' => _JevProjection.llmResponse,
       'result' => _JevProjection.llmEvidence,
-      _ => _JevProjection.none,
-    },
-    _JevProjection.embeddingEvidence => switch (key) {
-      'input' ||
-      'input_json' ||
-      'request' ||
-      'request_body' => _JevProjection.embeddingRequest,
-      'response' || 'raw_response' => _JevProjection.embeddingResponse,
-      'result' => _JevProjection.embeddingEvidence,
       _ => _JevProjection.none,
     },
     _JevProjection.embeddingRequest ||

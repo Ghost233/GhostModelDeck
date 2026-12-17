@@ -188,7 +188,7 @@ List<EngineParameterDefinition> generationFields(EngineFamily family) =>
         )
         .toList();
 
-/// Used by instance defaults and the ordinary HTTP playground overrides.
+/// Used by instance default generation settings.
 class GenerationSettingsFields extends StatelessWidget {
   const GenerationSettingsFields({
     super.key,

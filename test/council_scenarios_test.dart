@@ -11,7 +11,6 @@ import 'package:ghost_model_deck/gateway/jev_models.dart';
 import 'package:ghost_model_deck/engines/launch_instances.dart';
 import 'package:ghost_model_deck/gateway/model_scenarios.dart';
 import 'package:ghost_model_deck/gateway/public_gateway.dart';
-import 'package:ghost_model_deck/gateway/decision_protocol.dart';
 
 import 'fixtures/council_runtime.dart';
 
@@ -463,80 +462,6 @@ void main() {
       {first.id: 'not_ready', second.id: 'ok'},
     );
     expect(runtime.io.requests.single['model'], secondRun.id);
-    final saving = controller.scenarios.save(
-      0,
-      ModelScenario(
-        displayName: 'Pending route',
-        modelName: 'long-v',
-        instanceId: second.id,
-      ),
-    );
-    final saved = saving.then<Object>(
-      (_) => true,
-      onError: (Object error) => error,
-    );
-    JevEvaluationLock? admitted;
-    final admission = controller.models.lockForEvaluation('long-v').then((
-      lock,
-    ) {
-      admitted = lock;
-      return lock;
-    });
-    try {
-      await expectLater(admission, throwsA(isA<DecisionProtocolException>()));
-    } finally {
-      admitted?.release();
-      await saved;
-    }
-    expect(await saved, isTrue);
-    await controller.scenarios.save(
-      0,
-      ModelScenario(
-        displayName: 'Selected committee',
-        modelName: 'long-v',
-        councilId: committee.id,
-      ),
-    );
-    final selection = await controller.models.lockForEvaluation('long-v');
-    try {
-      await controller.scenarios.save(
-        0,
-        ModelScenario(
-          displayName: '视觉仅作用户说明',
-          modelName: 'long-v',
-          councilId: committee.id,
-        ),
-      );
-      expect(selection.isCurrent, isTrue);
-      await expectLater(
-        controller.scenarios.save(
-          0,
-          ModelScenario(
-            displayName: 'Changed target',
-            modelName: 'long-v',
-            instanceId: first.id,
-          ),
-        ),
-        throwsStateError,
-      );
-      await expectLater(
-        controller.models.save(
-          JevModelDefinition.council(
-            name: 'actual-council',
-            seats: committee.bindings,
-            timeout: const Duration(seconds: 3),
-          ),
-          replacing: 'actual-council',
-        ),
-        throwsA(isA<DecisionProtocolException>()),
-      );
-      await expectLater(
-        controller.models.delete('actual-council'),
-        throwsA(isA<DecisionProtocolException>()),
-      );
-    } finally {
-      selection.release();
-    }
     final capacities = await http(gateway.baseUrl!.resolve('/api/v1/models'));
     final advertised = (capacities.$2['models'] as List).singleWhere(
       (row) => row['key'] == 'long-v',

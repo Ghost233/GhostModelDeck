@@ -55,14 +55,12 @@ class ModelScenarios {
     required this.names,
     this.instances,
     this.councilExists,
-    this.isModelLocked,
   });
 
   final File? file;
   final PublicModelNames names;
   final LaunchInstances? instances;
   final bool Function(String id)? councilExists;
-  final bool Function(String model)? isModelLocked;
   List<ModelScenario> _entries = const [
     ModelScenario(displayName: '短上下文'),
     ModelScenario(displayName: '长上下文'),
@@ -76,8 +74,6 @@ class ModelScenarios {
   bool _closed = false;
   Future<void>? _loading;
   Future<void> _operations = Future.value();
-  int _pendingWrites = 0;
-  bool get isSaving => _pendingWrites > 0;
 
   Future<void> load() {
     if (_closed) return Future.error(StateError('场景配置已关闭'));
@@ -127,63 +123,52 @@ class ModelScenarios {
 
   Future<void> save(int slot, ModelScenario scenario) {
     if (_closed) return Future.error(StateError('场景配置已关闭'));
-    _pendingWrites++;
-    final operation = _operations
-        .then((_) async {
-          await load();
-          if (slot < 0 || slot >= 4) throw RangeError.index(slot, _entries);
-          final previous = _entries[slot];
-          final routeChanged =
-              previous.modelName != scenario.modelName ||
-              previous.instanceId != scenario.instanceId ||
-              previous.councilId != scenario.councilId ||
-              previous.enabled != scenario.enabled;
-          if (routeChanged && isModelLocked?.call(previous.modelName) == true) {
-            throw StateError('模型正在参与评测，场景绑定与调用名已锁定');
-          }
-          if (scenario.instanceId != null &&
-              scenario.instanceId != previous.instanceId &&
-              instances?.find(scenario.instanceId!) == null) {
-            throw ArgumentError('请选择已保存实例');
-          }
-          if (scenario.councilId != null &&
-              scenario.councilId != previous.councilId &&
-              councilExists?.call(scenario.councilId!) != true) {
-            throw ArgumentError('请选择已保存委员会');
-          }
-          final next = [..._entries]..[slot] = scenario;
-          _validate(next);
-          final owner = 'scenario:$slot';
-          if (scenario.modelName.isNotEmpty) {
-            names.claim(owner, scenario.modelName);
-          }
-          try {
-            final destination = file;
-            if (destination != null) {
-              await destination.parent.create(recursive: true);
-              final temporary = File('${destination.path}.tmp');
-              await temporary.writeAsString(
-                jsonEncode({
-                  'schema': 1,
-                  'scenarios': [for (final entry in next) entry.toJson()],
-                }),
-                flush: true,
-              );
-              await temporary.rename(destination.path);
-            }
-          } catch (_) {
-            if (previous.modelName != scenario.modelName) {
-              names.release(owner, scenario.modelName);
-            }
-            rethrow;
-          }
-          if (previous.modelName != scenario.modelName) {
-            names.release(owner, previous.modelName);
-          }
-          _entries = List.unmodifiable(next);
-          if (!_changes.isClosed) _changes.add(null);
-        })
-        .whenComplete(() => _pendingWrites--);
+    final operation = _operations.then((_) async {
+      await load();
+      if (slot < 0 || slot >= 4) throw RangeError.index(slot, _entries);
+      final previous = _entries[slot];
+      if (scenario.instanceId != null &&
+          scenario.instanceId != previous.instanceId &&
+          instances?.find(scenario.instanceId!) == null) {
+        throw ArgumentError('请选择已保存实例');
+      }
+      if (scenario.councilId != null &&
+          scenario.councilId != previous.councilId &&
+          councilExists?.call(scenario.councilId!) != true) {
+        throw ArgumentError('请选择已保存委员会');
+      }
+      final next = [..._entries]..[slot] = scenario;
+      _validate(next);
+      final owner = 'scenario:$slot';
+      if (scenario.modelName.isNotEmpty) {
+        names.claim(owner, scenario.modelName);
+      }
+      try {
+        final destination = file;
+        if (destination != null) {
+          await destination.parent.create(recursive: true);
+          final temporary = File('${destination.path}.tmp');
+          await temporary.writeAsString(
+            jsonEncode({
+              'schema': 1,
+              'scenarios': [for (final entry in next) entry.toJson()],
+            }),
+            flush: true,
+          );
+          await temporary.rename(destination.path);
+        }
+      } catch (_) {
+        if (previous.modelName != scenario.modelName) {
+          names.release(owner, scenario.modelName);
+        }
+        rethrow;
+      }
+      if (previous.modelName != scenario.modelName) {
+        names.release(owner, previous.modelName);
+      }
+      _entries = List.unmodifiable(next);
+      if (!_changes.isClosed) _changes.add(null);
+    });
     _operations = operation.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},

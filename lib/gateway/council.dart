@@ -274,7 +274,6 @@ class CouncilController {
     councilExists: (id) => models.definitions.any(
       (model) => model.source == JevModelSource.council && model.id == id,
     ),
-    isModelLocked: (name) => models.isEvaluationLocked(name),
   );
   late final JevModels models = JevModels(
     controller: this,

@@ -191,7 +191,6 @@ class EngineCatalog {
     EngineProcessIO? io,
     bool runtimeEnabled = true,
     this.onRuntimeOpened,
-    this.onRuntimeClosing,
   }) : io = io ?? NativeEngineProcessIO(),
        _runtimeEnabled = runtimeEnabled {
     if (!runtimeEnabled) {
@@ -321,7 +320,6 @@ class EngineCatalog {
   final _linkedSubscriptions = <String, StreamSubscription<LlamaEngineState>>{};
   Future<void> _operations = Future.value();
   final Future<void> Function()? onRuntimeOpened;
-  final void Function()? onRuntimeClosing;
   bool _runtimeEnabled;
   int get runtimeGeneration => _runtimeIntent;
   bool get runtimeEnabled => _runtimeEnabled && !_shuttingDown;
@@ -389,7 +387,6 @@ class EngineCatalog {
     for (final runtime in runtimes) {
       _holdRuntime(runtime);
     }
-    onRuntimeClosing?.call();
     _publish();
     if (_runtimeStopping != null) return _runtimeStopping!;
     _runtimeError = null;
