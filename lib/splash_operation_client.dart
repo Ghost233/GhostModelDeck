@@ -160,7 +160,7 @@ class SplashOperationClient {
   final Map<String, String> headers;
   final Duration timeout;
   static final _id = RegExp(r'^[A-Za-z0-9._~-]{1,128}$');
-  static final _token = RegExp(r'^[0-9a-fA-F]{64}$');
+  static final _token = RegExp(r'^[0-9a-f]{64}$');
 
   /// The caller must bind the operation and own the runtime permit before
   /// submission. A response or transport error alone cannot prove release.

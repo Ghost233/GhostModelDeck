@@ -214,5 +214,26 @@ void main() {
       PublicPrefillRequest.parse(SplashOperationPath.systemone, valid).kind,
       PrefillOperationKind.consume,
     );
+    expect(
+      () => PublicPrefillRequest.parse(SplashOperationPath.systemone, {
+        ...input,
+        'images': ['invalid'],
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => PublicPrefillRequest.parse(SplashOperationPath.systemone, {
+        ...input,
+        'images': 'not-a-list',
+      }),
+      throwsFormatException,
+    );
+    expect(
+      PublicPrefillRequest.parse(SplashOperationPath.systemone, {
+        ...input,
+        'images': const <Object?>[],
+      }).kind,
+      PrefillOperationKind.prefill,
+    );
   });
 }

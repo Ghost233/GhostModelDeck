@@ -554,6 +554,7 @@ class PublicGatewayServer {
   static const defaultPort = 54841;
   static const ownedRequestHeader = 'x-gmd-owned-jev-request';
   static const _bodyLimit = 100 * 1024 * 1024;
+  static const _trackedBodyLimit = 1024 * 1024;
 
   final PublicModelRoutes _routes;
   final JevModels? jevModels;
@@ -1038,11 +1039,12 @@ class PublicGatewayServer {
       _sendPrefillForbidden(request.response);
       return;
     }
+    final PublicPrefillRequest parsed;
     try {
       final bytes = BytesBuilder(copy: false);
       await for (final chunk in request) {
         bytes.add(chunk);
-        if (bytes.length > _bodyLimit) {
+        if (bytes.length > _trackedBodyLimit) {
           request.response.persistentConnection = false;
           await _sendTrackedRejection(
             request.response,
@@ -1051,7 +1053,7 @@ class PublicGatewayServer {
             generation,
             413,
             'invalid_prefill_request',
-            '请求体超过 100MiB 上限',
+            '请求体超过 1MiB 上限',
           );
           await request.response.done;
           return;
@@ -1061,54 +1063,12 @@ class PublicGatewayServer {
       if (value is! Map || value.keys.any((key) => key is! String)) {
         throw const FormatException('请求需要 JSON 对象');
       }
-      final parsed = PublicPrefillRequest.parse(
+      parsed = PublicPrefillRequest.parse(
         path == '/v1/systemone'
             ? SplashOperationPath.systemone
             : SplashOperationPath.chat,
         Map<String, Object?>.from(value),
       );
-      final reply = await _prefillService!.submit(
-        operationId: id,
-        token: token,
-        generation: generation,
-        request: parsed,
-        cancellation: cancellation,
-      );
-      _sendJson(request.response, reply.status, reply.body);
-    } on PrefillOperationForbidden {
-      _sendPrefillForbidden(request.response);
-    } on PrefillCapacityUnavailable catch (error) {
-      final body = _prefillService!.control.toJson(error.operation);
-      body['error'] = {
-        'code': 'capacity_unavailable',
-        'stage': 'admission',
-        'message': '请求登记容量不足',
-      };
-      _sendJson(request.response, 503, body);
-    } on PrefillAdmissionNotAdmitted catch (error) {
-      _sendJson(
-        request.response,
-        409,
-        _prefillService!.control.toJson(error.operation),
-      );
-    } on PrefillCacheBusy {
-      await _sendTrackedRejection(
-        request.response,
-        id,
-        token,
-        generation,
-        409,
-        'prefill_context_busy',
-        '同一缓存仍被占用',
-      );
-    } on PrefillOperationConflict {
-      _sendJson(request.response, 409, {
-        'error': {'code': 'idempotency_conflict', 'message': '操作身份或运行绑定冲突'},
-      });
-    } on PrefillOperationExpired {
-      _sendJson(request.response, 409, {
-        'error': {'code': 'operation_expired', 'message': '操作身份已过期'},
-      });
     } on FormatException {
       await _sendTrackedRejection(
         request.response,
@@ -1119,18 +1079,99 @@ class PublicGatewayServer {
         'invalid_prefill_request',
         '请求格式或参数无效',
       );
-    } catch (_) {
-      _sendJson(request.response, 503, {
-        'error': {
-          'code': 'prefill_capability_unconfirmed',
-          'message': '操作状态暂不可确认',
-        },
-      });
+      return;
     }
+
+    await _withResponseSocket(
+      request,
+      cancellation,
+      (socket, peerClosed) async {
+        late (int, Object) result;
+        try {
+          final reply = await _prefillService!.submit(
+            operationId: id,
+            token: token,
+            generation: generation,
+            request: parsed,
+            cancellation: cancellation,
+          );
+          result = (reply.status, reply.body);
+        } on PrefillOperationForbidden {
+          result = (403, _prefillForbiddenBody);
+        } on PrefillCapacityUnavailable catch (error) {
+          final body = _prefillService!.control.toJson(error.operation);
+          body['error'] = {
+            'code': 'capacity_unavailable',
+            'stage': 'admission',
+            'message': '请求登记容量不足',
+          };
+          result = (503, body);
+        } on PrefillAdmissionNotAdmitted catch (error) {
+          result = (409, _prefillService!.control.toJson(error.operation));
+        } on PrefillCacheBusy {
+          result = await _buildTrackedRejection(
+            id,
+            token,
+            generation,
+            409,
+            'prefill_context_busy',
+            '同一缓存仍被占用',
+          );
+        } on PrefillOperationConflict {
+          result = (
+            409,
+            {
+              'error': {
+                'code': 'idempotency_conflict',
+                'message': '操作身份或运行绑定冲突',
+              },
+            },
+          );
+        } on PrefillOperationExpired {
+          result = (
+            409,
+            {
+              'error': {'code': 'operation_expired', 'message': '操作身份已过期'},
+            },
+          );
+        } on FormatException {
+          result = await _buildTrackedRejection(
+            id,
+            token,
+            generation,
+            400,
+            'invalid_prefill_request',
+            '请求格式或参数无效',
+          );
+        } catch (_) {
+          result = (
+            503,
+            {
+              'error': {
+                'code': 'prefill_capability_unconfirmed',
+                'message': '操作状态暂不可确认',
+              },
+            },
+          );
+        }
+        if (!peerClosed()) {
+          await _writeSocketJson(socket, result.$1, result.$2);
+        }
+      },
+      onPeerDisconnect: () {
+        unawaited(
+          _prefillService!.control.cancel(id, token).catchError((Object _) {
+            return PrefillOperationView(
+              id: id,
+              state: PrefillOperationState.unknown,
+            );
+          }),
+        );
+      },
+    );
   }
 
-  Future<void> _sendTrackedRejection(
-    HttpResponse response,
+  Future<(int, Object)> _buildTrackedRejection(
     String id,
     String token,
     String generation,
@@ -1151,17 +1192,42 @@ class PublicGatewayServer {
           'stage': 'admission',
           'message': message,
         };
-        _sendJson(response, status, body);
-      } else {
-        _sendJson(response, 409, {
-          'error': {'code': 'idempotency_conflict', 'message': '操作身份已登记'},
-        });
+        return (status, body);
       }
+      return (
+        409,
+        {
+          'error': {'code': 'idempotency_conflict', 'message': '操作身份已登记'},
+        },
+      );
     } catch (_) {
-      _sendJson(response, status, {
-        'error': {'code': code, 'message': message},
-      });
+      return (
+        status,
+        {
+          'error': {'code': code, 'message': message},
+        },
+      );
     }
+  }
+
+  Future<void> _sendTrackedRejection(
+    HttpResponse response,
+    String id,
+    String token,
+    String generation,
+    int status,
+    String code,
+    String message,
+  ) async {
+    final (codeStatus, body) = await _buildTrackedRejection(
+      id,
+      token,
+      generation,
+      status,
+      code,
+      message,
+    );
+    _sendJson(response, codeStatus, body);
   }
 
   Future<void> _systemone(
@@ -1253,12 +1319,15 @@ class PublicGatewayServer {
   Future<void> _withResponseSocket(
     HttpRequest request,
     DecisionCancellation cancellation,
-    Future<void> Function(Socket socket, bool Function() peerClosed) operation,
-  ) async {
+    Future<void> Function(Socket socket, bool Function() peerClosed)
+    operation, {
+    void Function()? onPeerDisconnect,
+  }) async {
     final socket = await request.response.detachSocket(writeHeaders: false);
     var peerClosed = false;
     void disconnected() {
       peerClosed = true;
+      onPeerDisconnect?.call();
       cancellation.cancel();
     }
 
@@ -1470,12 +1539,21 @@ class PublicGatewayServer {
     ) async {
       var started = false;
       var completed = false;
+      var dispatched = false;
       (PrefillLegacyLease?, bool) lease = (null, false);
       (int, Object)? reply;
       try {
         if (endpoint != NativeTextEndpoint.messagesCountTokens) {
-          lease = await _reserveSplashCache(target, call.body['cache_salt']);
+          lease = await _reserveSplashCache(
+            target,
+            call.body['cache_salt'],
+            cancellation: cancellation,
+          );
         }
+        if (cancellation.isCancelled) {
+          throw const PublicRequestException(409, 'cancelled', '本次调用已取消');
+        }
+        dispatched = true;
         await (target.runtime as NativeTextRuntime).runNativeText(
           target.instance.id,
           expectedGeneration: target.instance.generation,
@@ -1486,7 +1564,12 @@ class PublicGatewayServer {
             if (endpoint == NativeTextEndpoint.chat) {
               started = true;
               await _relayChatResponse(socket, upstream, permit);
-              completed = status == HttpStatus.ok;
+              completed =
+                  status == HttpStatus.ok ||
+                  (status >= 400 &&
+                      status < 500 &&
+                      status != 408 &&
+                      status != 429);
               return;
             }
             final chunks = nativeTextChunks(upstream);
@@ -1566,7 +1649,12 @@ class PublicGatewayServer {
                 );
               }
               reply = (status, value);
-              completed = status == 200 && value['status'] != 'failed';
+              completed =
+                  (status == 200 && value['status'] != 'failed') ||
+                  (status >= 400 &&
+                      status < 500 &&
+                      status != 408 &&
+                      status != 429);
               if (completed && rememberResponse) {
                 _routedResponses.remember(
                   target.publicId,
@@ -1595,7 +1683,7 @@ class PublicGatewayServer {
           endpoint.errorBody(status, details['type']!, details['message']!),
         );
       } finally {
-        await _finishSplashCache(lease, completed);
+        await _finishSplashCache(lease, completed, dispatched: dispatched);
       }
       final result = reply;
       if (!peerClosed() && !started && result != null) {
@@ -1606,19 +1694,22 @@ class PublicGatewayServer {
 
   Future<(PrefillLegacyLease?, bool)> _reserveSplashCache(
     PublicRouteTarget target,
-    Object? salt,
-  ) async {
+    Object? salt, {
+    DecisionCancellation? cancellation,
+  }) async {
     PrefillLegacyLease? lease;
     var protocolConfirmed = false;
+    SplashOperationIdentity? runtimeIdentity;
     if (_prefillService?.enabled == true &&
         target.runtime is SplashEngine &&
         salt is String &&
         salt.isNotEmpty) {
       var definitelyUnsupported = false;
       try {
-        final runtime = await _prefillService!.resolve(
+        final runtime = await _prefillService!.resolveRuntime(
           SplashOperationPath.chat,
           target.instancePublicId ?? target.publicId,
+          cancellation: cancellation,
         );
         if (runtime is SplashPublicPrefillRuntime &&
             identical(runtime.engine, target.runtime) &&
@@ -1626,6 +1717,7 @@ class PublicGatewayServer {
             runtime.instance.generation == target.instance.generation &&
             await runtime.isCurrent() &&
             runtime.identity.capabilities.declared) {
+          runtimeIdentity = runtime.identity;
           protocolConfirmed =
               runtime.supportsPrefill(SplashOperationPath.chat) ||
               runtime.supportsPrefill(SplashOperationPath.systemone);
@@ -1641,6 +1733,13 @@ class PublicGatewayServer {
       }
       try {
         final owner = SplashPublicPrefillRuntime.ownerFor(target.instance);
+        if (runtimeIdentity != null) {
+          await _prefillService!.ledger.reconcileRuntime(
+            owner: owner,
+            serviceInstance: runtimeIdentity.serviceInstance,
+            runtimeGeneration: runtimeIdentity.runtimeGeneration,
+          );
+        }
         if (definitelyUnsupported) {
           await _prefillService!.ledger.assertNoTracked(
             owner: owner,
@@ -1650,6 +1749,9 @@ class PublicGatewayServer {
           lease = await _prefillService!.ledger.reserveLegacy(
             owner: owner,
             cacheSalt: salt,
+            serviceInstance: runtimeIdentity?.serviceInstance,
+            runtimeGeneration: runtimeIdentity?.runtimeGeneration,
+            bindToBoot: true,
           );
         }
       } on PrefillCacheBusy {
@@ -1671,14 +1773,15 @@ class PublicGatewayServer {
 
   Future<void> _finishSplashCache(
     (PrefillLegacyLease?, bool) reservation,
-    bool completed,
-  ) async {
+    bool completed, {
+    bool dispatched = true,
+  }) async {
     final (lease, protocolConfirmed) = reservation;
     if (lease == null) return;
     try {
       await _prefillService!.ledger.finishLegacy(
         lease,
-        released: protocolConfirmed && completed,
+        released: !dispatched || (protocolConfirmed && completed),
       );
     } catch (_) {
       _error = '普通请求缓存占用记录无法更新，释放状态未确认';
@@ -1860,14 +1963,16 @@ class PublicGatewayServer {
     });
   }
 
+  static const _prefillForbiddenBody = {
+    'error': {
+      'code': 'operation_forbidden',
+      'type': 'operation_forbidden',
+      'message': '操作不可查询或凭证无效',
+    },
+  };
+
   void _sendPrefillForbidden(HttpResponse response) {
-    _sendJson(response, 403, {
-      'error': {
-        'code': 'operation_forbidden',
-        'type': 'operation_forbidden',
-        'message': '操作不可查询或凭证无效',
-      },
-    });
+    _sendJson(response, 403, _prefillForbiddenBody);
   }
 
   void _setState(PublicGatewayState state) {

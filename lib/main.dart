@@ -233,6 +233,7 @@ class _ManagerShellState extends State<_ManagerShell>
           return PublicPrefillService(
             ledger: ledger,
             resolve: resolver.resolve,
+            resolveCancellable: resolver.resolve,
             enabled: true,
           );
         } catch (_) {

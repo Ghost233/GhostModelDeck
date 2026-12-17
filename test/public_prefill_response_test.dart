@@ -264,6 +264,55 @@ void main() {
         ),
         throwsFormatException,
       );
+      final twoQuestionConsume = PublicPrefillRequest.parse(
+        SplashOperationPath.systemone,
+        {
+          'model': 'public-decision',
+          'cache_salt': 'decision-scope',
+          'state': {'text': '材料'},
+          'prefill_only': false,
+          'questions': {
+            'q1': {
+              'type': 'choice',
+              'instructions': '选择1',
+              'criteria': {'a': 'A', 'b': 'B'},
+            },
+            'q2': {
+              'type': 'choice',
+              'instructions': '选择2',
+              'criteria': {'a': 'A', 'b': 'B'},
+            },
+          },
+        },
+      );
+      final twoQuestionRaw = jsonEncode({
+        'model': 'native-decision',
+        'usage': {'input_tokens': 12, 'output_tokens': 0},
+        'answers': {
+          'q1': {
+            'type': 'choice',
+            'choice': 'a',
+            'confidence': 0.6,
+            'probabilities': {'a': 0.6, 'b': 0.4},
+          },
+          'q2': {
+            'type': 'choice',
+            'choice': 'b',
+            'confidence': 0.7,
+            'probabilities': {'a': 0.3, 'b': 0.7},
+          },
+        },
+      });
+      expect(
+        () => PublicPrefillResponse.consume(
+          request: twoQuestionConsume,
+          nativeModel: 'native-decision',
+          nativeBody: twoQuestionRaw,
+          evidence: decisionEvidence,
+          generation: 'public-generation',
+        ),
+        throwsFormatException,
+      );
     }, _NetworkBoundary());
   });
 }

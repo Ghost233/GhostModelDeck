@@ -122,6 +122,9 @@ class PublicPrefillResponse {
         }
         promptTokens += child.promptTokens!;
       }
+      if (seen.length != parsed.request.questions.length) {
+        throw const FormatException('决策结果与原生问题子请求数量不一致');
+      }
       if (promptTokens != result.inputTokens) {
         throw const FormatException('决策用量与原生子请求不一致');
       }

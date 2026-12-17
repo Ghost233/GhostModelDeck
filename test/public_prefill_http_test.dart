@@ -721,6 +721,8 @@ void main() {
       var failNextStatus = false;
       var loseNextReply = false;
       var corruptNextReply = false;
+      var non200NextReply = false;
+      var ackCount = 0;
       server.listen((request) async {
         request.response.headers.contentType = ContentType.json;
         if (request.uri.path == '/v1/splash/runtime') {
@@ -739,6 +741,8 @@ void main() {
           jobs[id] = {'zero': zero};
           final corrupt = corruptNextReply;
           corruptNextReply = false;
+          final non200 = non200NextReply;
+          non200NextReply = false;
           if (loseNextReply) {
             loseNextReply = false;
             final socket = await request.response.detachSocket(
@@ -746,6 +750,9 @@ void main() {
             );
             socket.destroy();
             return;
+          }
+          if (non200) {
+            request.response.statusCode = 500;
           }
           request.response.write(
             jsonEncode({
@@ -802,35 +809,42 @@ void main() {
           );
         } else if (request.uri.path.startsWith('/v1/splash/operations/')) {
           final id = request.uri.pathSegments.last;
-          final job = jobs[id];
-          if (job == null || failNextStatus) {
-            failNextStatus = false;
-            request.response.statusCode = 404;
-            request.response.write('{}');
-          } else {
-            final zero = job['zero'] == true;
-            final decision = job['decision'] == true;
+          if (request.method == 'DELETE') {
+            ackCount++;
             request.response.write(
-              jsonEncode({
-                'operation_id': id,
-                'service_instance': 'service',
-                'state': 'completed',
-                'terminal': true,
-                'lease_released': true,
-                'children': [
-                  {
-                    'question_id': decision && !zero ? 'q' : null,
-                    'native_request_id': submissions,
-                    'runtime_generation': 1,
-                    'state': zero ? 'length' : 'stop',
-                    'lease_released': true,
-                    'prompt_tokens': 12,
-                    'completion_tokens': zero || decision ? 0 : 2,
-                    'matched_prompt_tokens': 4,
-                  },
-                ],
-              }),
+              jsonEncode({'operation_id': id, 'acknowledged': true}),
             );
+          } else {
+            final job = jobs[id];
+            if (job == null || failNextStatus) {
+              failNextStatus = false;
+              request.response.statusCode = 404;
+              request.response.write('{}');
+            } else {
+              final zero = job['zero'] == true;
+              final decision = job['decision'] == true;
+              request.response.write(
+                jsonEncode({
+                  'operation_id': id,
+                  'service_instance': 'service',
+                  'state': 'completed',
+                  'terminal': true,
+                  'lease_released': true,
+                  'children': [
+                    {
+                      'question_id': decision && !zero ? 'q' : null,
+                      'native_request_id': submissions,
+                      'runtime_generation': 1,
+                      'state': zero ? 'length' : 'stop',
+                      'lease_released': true,
+                      'prompt_tokens': 12,
+                      'completion_tokens': zero || decision ? 0 : 2,
+                      'matched_prompt_tokens': 4,
+                    },
+                  ],
+                }),
+              );
+            }
           }
         } else {
           request.response.statusCode = 404;
@@ -861,6 +875,7 @@ void main() {
         String token,
         int budget, {
         String? operationId,
+        String cacheSalt = 'same-scope',
       }) async {
         final req = await client.postUrl(
           gateway.baseUrl!.resolve('/v1/chat/completions'),
@@ -872,7 +887,7 @@ void main() {
         req.write(
           jsonEncode({
             'model': 'public-model',
-            'cache_salt': 'same-scope',
+            'cache_salt': cacheSalt,
             'messages': [
               {'role': 'user', 'content': '累计材料'},
             ],
@@ -1013,7 +1028,8 @@ void main() {
         expect(submissions, 7);
         corruptNextReply = true;
         final invalid = await post(tokenI, 0);
-        expect(invalid.$1, 202);
+        expect(invalid.$1, 409);
+        expect(invalid.$2['error']['code'], 'invalid_response');
         final invalidStatus = await client.getUrl(
           gateway.baseUrl!.resolve('/api/v1/inference/requests/${id(tokenI)}'),
         );
@@ -1031,8 +1047,144 @@ void main() {
         expect(unconfirmed.$2['state'], 'unknown');
         expect(unconfirmed.$2['lease_released'], isFalse);
         expect(submissions, 9);
+
+        // Non-200 native reply with completed evidence records failed (result_unavailable) + acknowledges.
+        runtime.failAfterWork = false;
+        const tokenJ =
+            '4444444444444444444444444444444444444444444444444444444444444444';
+        non200NextReply = true;
+        final failedReply = await post(tokenJ, 0, cacheSalt: 'other-scope');
+        expect(failedReply.$1, 409);
+        expect(failedReply.$2['state'], 'failed');
+        expect(failedReply.$2['lease_released'], isTrue);
+        expect(failedReply.$2['error']['code'], 'result_unavailable');
+
+        // failNextStatus + corruptNextReply returns 202 then recovers to failed/invalid_response.
+        const tokenK =
+            '5555555555555555555555555555555555555555555555555555555555555555';
+        failNextStatus = true;
+        corruptNextReply = true;
+        final delayedInvalid = await post(tokenK, 0, cacheSalt: 'other-scope');
+        expect(delayedInvalid.$1, 202);
+        final delayedStatus = await client.getUrl(
+          gateway.baseUrl!.resolve('/api/v1/inference/requests/${id(tokenK)}'),
+        );
+        delayedStatus.headers.set('X-GMD-Operation-Token', tokenK);
+        final delayedResponse = await delayedStatus.close();
+        final delayedBody =
+            jsonDecode(await utf8.decoder.bind(delayedResponse).join()) as Map;
+        expect(delayedBody['state'], 'failed');
+        expect(delayedBody['error']['code'], 'invalid_response');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(ackCount, greaterThan(0));
       } finally {
         client.close(force: true);
+        await gateway.stop();
+        await service.close();
+        gateway.close();
+        routes.close();
+        await ledger.close();
+        await server.close(force: true);
+        await fixture.close();
+      }
+    }, _NetworkBoundary());
+  });
+  test('tracked prefill client disconnect cancels in-flight native submit', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final fixture = await CouncilRuntime.create(modelCount: 1);
+      final routes = PublicModelRoutes(library: fixture.library, runtimes: []);
+      final ledger = await PrefillOperationLedger.open(
+        File('${fixture.root.path}/disconnect.json'),
+        wallClock: () => 1000000,
+      );
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final runtime = _FakeRuntime(
+        ledger.publicGeneration('fixture-instance'),
+        SplashOperationClient(
+          endpoint: Uri.parse('http://127.0.0.1:${server.port}'),
+        ),
+      );
+      final service = PublicPrefillService(
+        enabled: true,
+        ledger: ledger,
+        resolve: (path, model) async => runtime,
+      );
+      final gateway = PublicGatewayServer(
+        routes: routes,
+        port: 0,
+        prefillService: service,
+      );
+      final entered = Completer<void>();
+      final cancelSeen = Completer<void>();
+      final release = Completer<void>();
+      const token =
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final id =
+          'gmd1.${sha256.convert(utf8.encode(runtime.generation))}.1000000.${PrefillOperationId.nonceForToken(token)}';
+      server.listen((request) async {
+        if (request.uri.path == '/v1/splash/runtime') {
+          request.response.write(
+            jsonEncode({
+              'service_instance': 'service',
+              'runtime_generation': 1,
+            }),
+          );
+          await request.response.close();
+        } else if (request.uri.path == '/v1/splash/operations/$id/cancel') {
+          if (!cancelSeen.isCompleted) cancelSeen.complete();
+          request.response.write(
+            jsonEncode({
+              'operation_id': id,
+              'service_instance': 'service',
+              'state': 'cancelled',
+              'terminal': true,
+              'lease_released': true,
+              'children': const [],
+            }),
+          );
+          await request.response.close();
+        } else if (request.uri.path == '/v1/chat/completions') {
+          await request.drain<void>();
+          if (!entered.isCompleted) entered.complete();
+          await release.future;
+          try {
+            await request.response.close();
+          } catch (_) {}
+        } else {
+          request.response.statusCode = 404;
+          await request.response.close();
+        }
+      });
+      try {
+        await gateway.start();
+        final uri = gateway.baseUrl!;
+        final socket = await Socket.connect(uri.host, uri.port);
+        final payload = jsonEncode({
+          'model': 'public-model',
+          'cache_salt': 'disconnect-scope',
+          'messages': [
+            {'role': 'user', 'content': 'A'},
+          ],
+          'max_tokens': 0,
+        });
+        socket.write(
+          'POST /v1/chat/completions HTTP/1.1\r\n'
+          'Host: ${uri.host}:${uri.port}\r\n'
+          'Content-Type: application/json\r\n'
+          'Idempotency-Key: $id\r\n'
+          'X-GMD-Operation-Token: $token\r\n'
+          'X-GMD-Runtime-Generation: ${runtime.generation}\r\n'
+          'Content-Length: ${utf8.encode(payload).length}\r\n\r\n'
+          '$payload',
+        );
+        await socket.flush();
+        await entered.future.timeout(const Duration(seconds: 5));
+        socket.destroy();
+        await cancelSeen.future.timeout(const Duration(seconds: 5));
+        final view = await ledger.query(id, token);
+        expect(view.cancelRequested, isTrue);
+      } finally {
+        if (!release.isCompleted) release.complete();
         await gateway.stop();
         await service.close();
         gateway.close();
@@ -1061,6 +1213,8 @@ class _FakeRuntime implements PublicPrefillRuntime {
   GenerationConfiguration get defaults =>
       defaultsOverride ?? const GenerationConfiguration.empty();
   @override
+  SplashOperationIdentity? get identity => null;
+  @override
   bool supportsPrefill(SplashOperationPath path) => true;
   @override
   Future<bool> isCurrent() async => active;
@@ -1074,6 +1228,7 @@ class _FakeRuntime implements PublicPrefillRuntime {
     )
     work, {
     DecisionCancellation? cancellation,
+    Duration? timeout,
   }) async {
     final result = await work(
       client,

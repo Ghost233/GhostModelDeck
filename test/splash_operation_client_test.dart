@@ -546,6 +546,21 @@ void main() {
           ),
           throwsA(isA<SplashOperationUnavailable>()),
         );
+        await expectLater(
+          client.submit(
+            path: SplashOperationPath.chat,
+            kind: SplashOperationKind.prefill,
+            operationId: 'op',
+            token: 'A' * 64,
+            expected: identity,
+            body: {'model': 'model', 'max_tokens': 0},
+          ),
+          throwsFormatException,
+        );
+        await expectLater(
+          client.query(operationId: 'op', token: 'A' * 64, expected: identity),
+          throwsA(isA<SplashOperationUnavailable>()),
+        );
       }, _NetworkBoundary());
     },
   );

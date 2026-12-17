@@ -55,12 +55,25 @@ class PrefillLegacyLease {
 }
 
 class _LegacyUse {
-  const _LegacyUse(this.id, this.owner, this.saltHash);
+  const _LegacyUse(
+    this.id,
+    this.owner,
+    this.saltHash, {
+    this.serviceInstance,
+    this.runtimeGeneration,
+    this.bootIdentity,
+  });
   final String id, owner, saltHash;
+  final String? serviceInstance;
+  final int? runtimeGeneration;
+  final String? bootIdentity;
   Map<String, Object> toJson() => {
     'id': id,
     'owner': owner,
     'salt_hash': saltHash,
+    'service_instance': ?serviceInstance,
+    'runtime_generation': ?runtimeGeneration,
+    'boot_identity': ?bootIdentity,
   };
   static _LegacyUse parse(Object? value) {
     if (value is! Map ||
@@ -73,10 +86,26 @@ class _LegacyUse {
         !_hashPattern.hasMatch(value['salt_hash'] as String)) {
       throw const FormatException('普通请求占用记录无效');
     }
+    final serviceInstance = value['service_instance'];
+    final runtimeGeneration = value['runtime_generation'];
+    final bootIdentity = value['boot_identity'];
+    if ((serviceInstance == null) != (runtimeGeneration == null) ||
+        serviceInstance != null &&
+            (serviceInstance is! String ||
+                !_idPattern.hasMatch(serviceInstance)) ||
+        runtimeGeneration != null &&
+            (runtimeGeneration is! int || runtimeGeneration < 1) ||
+        bootIdentity != null &&
+            (bootIdentity is! String || !_bootPattern.hasMatch(bootIdentity))) {
+      throw const FormatException('普通请求运行绑定无效');
+    }
     return _LegacyUse(
       value['id'] as String,
       value['owner'] as String,
       value['salt_hash'] as String,
+      serviceInstance: serviceInstance as String?,
+      runtimeGeneration: runtimeGeneration as int?,
+      bootIdentity: bootIdentity as String?,
     );
   }
 }
@@ -200,6 +229,25 @@ class _Record {
     );
   }
 
+  _Record evictResponse() => _Record(
+    id: id,
+    tokenHash: tokenHash,
+    model: model,
+    owner: owner,
+    generation: generation,
+    saltHash: saltHash,
+    requestHash: requestHash,
+    kind: kind,
+    state: state,
+    nativeServiceInstance: nativeServiceInstance,
+    nativeRuntimeGeneration: nativeRuntimeGeneration,
+    finishedAtMs: finishedAtMs,
+    finishedAtElapsedMs: finishedAtElapsedMs,
+    nativeEvidence: nativeEvidence,
+    cancelRequested: cancelRequested,
+    resultFailure: resultFailure,
+  );
+
   _Record update({
     PrefillOperationState? state,
     String? nativeServiceInstance,
@@ -311,8 +359,9 @@ class _Record {
 }
 
 final _idPattern = RegExp(r'^[A-Za-z0-9._~-]{1,128}$');
-final _tokenPattern = RegExp(r'^[0-9a-fA-F]{64}$');
+final _tokenPattern = RegExp(r'^[0-9a-f]{64}$');
 final _hashPattern = RegExp(r'^[0-9a-f]{64}$');
+final _bootPattern = RegExp(r'^[0-9a-f]{32}$');
 String _hash(String input) => sha256.convert(utf8.encode(input)).toString();
 String _requestDigest(Map<String, Object?> request) =>
     _hash(encodeGenerationRequest(_canonical(request) as Map<String, Object?>));
@@ -334,6 +383,7 @@ class PrefillOperationLedger {
     this.maxOperations,
     this.maxPrefills,
     this.maxRejections,
+    this.maxResponseCacheBytes,
     this._clock,
     this._monotonicClock,
   );
@@ -342,7 +392,7 @@ class PrefillOperationLedger {
   final File file;
   final RandomAccessFile _lock;
   final String _lockPath;
-  final int maxOperations, maxPrefills, maxRejections;
+  final int maxOperations, maxPrefills, maxRejections, maxResponseCacheBytes;
   final PrefillOperationClock _clock;
   int _rejectionWatermarkMs = -1;
 
@@ -376,13 +426,15 @@ class PrefillOperationLedger {
     int maxOperations = 4096,
     int maxPrefills = 3584,
     int maxRejections = 4096,
+    int maxResponseCacheBytes = 16 * 1024 * 1024,
     int Function()? wallClock,
     int Function()? monotonicClock,
   }) async {
     if (maxOperations < 1 ||
         maxPrefills < 0 ||
         maxPrefills >= maxOperations ||
-        maxRejections < 1) {
+        maxRejections < 1 ||
+        maxResponseCacheBytes < 0) {
       throw ArgumentError('操作容量配置无效');
     }
     await file.parent.create(recursive: true);
@@ -401,6 +453,7 @@ class PrefillOperationLedger {
         maxOperations,
         maxPrefills,
         maxRejections,
+        maxResponseCacheBytes,
         PrefillOperationClock(
           wallClock ?? () => DateTime.now().millisecondsSinceEpoch,
         ),
@@ -428,6 +481,10 @@ class PrefillOperationLedger {
           final use = _LegacyUse.parse(item);
           if (ledger._legacy.containsKey(use.id)) {
             throw const FormatException('普通请求占用记录重复');
+          }
+          if (use.bootIdentity != null &&
+              use.bootIdentity != ledger._bootIdentity) {
+            continue;
           }
           ledger._legacy[use.id] = use;
         }
@@ -458,18 +515,28 @@ class PrefillOperationLedger {
     Map<String, _LegacyUse>? legacy,
   }) async {
     final temporary = File('${file.path}.tmp');
-    await temporary.writeAsString(
-      jsonEncode({
-        'version': 1,
-        'admission_fence_ms': watermark ?? _rejectionWatermarkMs,
-        'operations': [for (final record in records.values) record.toJson()],
-        'legacy_uses': [
-          for (final use in (legacy ?? _legacy).values) use.toJson(),
-        ],
-      }),
-      flush: true,
-    );
-    await temporary.rename(file.path);
+    try {
+      await temporary.writeAsString(
+        jsonEncode({
+          'version': 1,
+          'admission_fence_ms': watermark ?? _rejectionWatermarkMs,
+          'operations': [for (final record in records.values) record.toJson()],
+          'legacy_uses': [
+            for (final use in (legacy ?? _legacy).values) use.toJson(),
+          ],
+        }),
+        flush: true,
+      );
+      await temporary.rename(file.path);
+    } catch (_) {
+      try {
+        if (await FileSystemEntity.type(temporary.path, followLinks: false) ==
+            FileSystemEntityType.file) {
+          await temporary.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   bool _matches(String expected, String token) {
@@ -620,11 +687,17 @@ class PrefillOperationLedger {
   Future<PrefillLegacyLease> reserveLegacy({
     required String owner,
     required String cacheSalt,
+    String? serviceInstance,
+    int? runtimeGeneration,
+    bool bindToBoot = false,
   }) => _serial(() async {
     if (owner.isEmpty ||
         owner.length > 2048 ||
         cacheSalt.isEmpty ||
-        cacheSalt.length > 2048) {
+        cacheSalt.length > 2048 ||
+        (serviceInstance == null) != (runtimeGeneration == null) ||
+        serviceInstance != null &&
+            (!_idPattern.hasMatch(serviceInstance) || runtimeGeneration! < 1)) {
       throw const FormatException('普通请求缓存绑定无效');
     }
     final saltHash = _hash(cacheSalt);
@@ -643,10 +716,87 @@ class PrefillOperationLedger {
     while (_legacy.containsKey(id)) {
       id = _newBootIdentity();
     }
-    final next = {..._legacy, id: _LegacyUse(id, owner, saltHash)};
+    final stampedBoot = (serviceInstance != null || bindToBoot)
+        ? _bootIdentity
+        : null;
+    final next = {
+      ..._legacy,
+      id: _LegacyUse(
+        id,
+        owner,
+        saltHash,
+        serviceInstance: serviceInstance,
+        runtimeGeneration: runtimeGeneration,
+        bootIdentity: stampedBoot,
+      ),
+    };
     await _persist(_records, legacy: next);
     _legacy = next;
     return PrefillLegacyLease._(id);
+  });
+
+  /// Reconcile stale bound legacy leases and prior-generation tracked records
+  /// when an owner's current live native identity is observed.
+  Future<void> reconcileRuntime({
+    required String owner,
+    required String serviceInstance,
+    required int runtimeGeneration,
+  }) => _serial(() async {
+    if (owner.isEmpty ||
+        owner.length > 2048 ||
+        !_idPattern.hasMatch(serviceInstance) ||
+        runtimeGeneration < 1) {
+      throw const FormatException('运行代次对账参数无效');
+    }
+    var legacyChanged = false;
+    final nextLegacy = <String, _LegacyUse>{};
+    for (final entry in _legacy.entries) {
+      final use = entry.value;
+      final stale =
+          use.owner == owner &&
+          ((use.bootIdentity != null && use.bootIdentity != _bootIdentity) ||
+              (use.serviceInstance != null &&
+                  (use.serviceInstance != serviceInstance ||
+                      use.runtimeGeneration != runtimeGeneration)));
+      if (stale) {
+        legacyChanged = true;
+      } else {
+        nextLegacy[entry.key] = use;
+      }
+    }
+    var recordsChanged = false;
+    final nextRecords = <String, _Record>{};
+    for (final entry in _records.entries) {
+      final record = entry.value;
+      if (record.owner == owner && !record.view.terminal) {
+        final nativeChanged =
+            record.nativeServiceInstance != null &&
+            (record.nativeServiceInstance != serviceInstance ||
+                record.nativeRuntimeGeneration != runtimeGeneration);
+        final priorBootGeneration =
+            record.generation.startsWith('gmd1b-') &&
+            !_ownsGeneration(record.generation);
+        if (nativeChanged || priorBootGeneration) {
+          recordsChanged = true;
+          nextRecords[entry.key] = record.update(
+            state: record.cancelRequested
+                ? PrefillOperationState.cancelled
+                : PrefillOperationState.failed,
+            finishedAtMs: _clock.nowMs,
+            finishedAtElapsedMs: _elapsedNow,
+            resultFailure: record.cancelRequested
+                ? null
+                : PrefillResultFailure.unavailable,
+          );
+          continue;
+        }
+      }
+      nextRecords[entry.key] = record;
+    }
+    if (!legacyChanged && !recordsChanged) return;
+    await _persist(nextRecords, legacy: nextLegacy);
+    _records = nextRecords;
+    _legacy = nextLegacy;
   });
 
   /// Release only with evidence that this request's native work has ended.
@@ -905,6 +1055,30 @@ class PrefillOperationLedger {
       finishedAtElapsedMs: _elapsedNow,
     );
     final next = {..._records, id: nextRecord};
+    if (response != null && !cancelledByOwner) {
+      var totalBytes = 0;
+      for (final item in next.values) {
+        if (item.response != null) {
+          totalBytes += utf8.encode(item.response!).length;
+        }
+      }
+      if (totalBytes > maxResponseCacheBytes) {
+        final candidates =
+            next.entries
+                .where((e) => e.key != id && e.value.response != null)
+                .toList()
+              ..sort(
+                (a, b) => (a.value.finishedAtElapsedMs ?? 0).compareTo(
+                  b.value.finishedAtElapsedMs ?? 0,
+                ),
+              );
+        for (final candidate in candidates) {
+          if (totalBytes <= maxResponseCacheBytes) break;
+          totalBytes -= utf8.encode(candidate.value.response!).length;
+          next[candidate.key] = candidate.value.evictResponse();
+        }
+      }
+    }
     await _persist(next);
     _records = next;
     return nextRecord.view;

@@ -19,8 +19,9 @@ class PublicPrefillRouteResolver {
 
   Future<PublicPrefillRuntime> resolve(
     SplashOperationPath path,
-    String model,
-  ) async {
+    String model, {
+    DecisionCancellation? cancellation,
+  }) async {
     final target = routes.resolve(
       model,
       requiredCapability: path == SplashOperationPath.systemone
@@ -59,6 +60,7 @@ class PublicPrefillRouteResolver {
       instance: target.instance,
       ledger: ledger,
       defaults: target.generationDefaults,
+      cancellation: cancellation,
     );
   }
 }

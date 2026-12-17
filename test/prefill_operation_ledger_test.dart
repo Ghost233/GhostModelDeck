@@ -1177,6 +1177,225 @@ void main() {
       );
     },
   );
+
+  test('reconcileRuntime clears stale native/boot records and bound legacy leases while keeping unbound legacy leases', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'gmd-prefill-reconcile-',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final file = File('${root.path}/operations.json');
+    const token =
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    final ledger = await PrefillOperationLedger.open(
+      file,
+      wallClock: () => 1000000,
+    );
+    await ledger.reserveLegacy(
+      owner: 'splash-a',
+      cacheSalt: 'bound-salt',
+      serviceInstance: 'svc-1',
+      runtimeGeneration: 1,
+    );
+    await ledger.reserveLegacy(owner: 'splash-a', cacheSalt: 'unbound-salt');
+    final gen1 = 'generation-1';
+    final op1 = operationId('op1', gen1, 1000000);
+    await ledger.admit(
+      operationId: op1,
+      token: token,
+      model: 'm',
+      owner: 'splash-a',
+      generation: gen1,
+      cacheSalt: 'tracked-salt',
+      request: {'text': 'hello'},
+      kind: PrefillOperationKind.prefill,
+    );
+    await ledger.bindNative(
+      op1,
+      token,
+      const SplashOperationIdentity('svc-1', 1),
+    );
+    await ledger.markUnknown(op1, token);
+
+    // Same serviceInstance + generation keeps everything busy.
+    await ledger.reconcileRuntime(
+      owner: 'splash-a',
+      serviceInstance: 'svc-1',
+      runtimeGeneration: 1,
+    );
+    expect(
+      (await ledger.query(op1, token)).state,
+      PrefillOperationState.unknown,
+    );
+
+    // New runtimeGeneration clears bound legacy lease and old-gen tracked op.
+    await ledger.reconcileRuntime(
+      owner: 'splash-a',
+      serviceInstance: 'svc-1',
+      runtimeGeneration: 2,
+    );
+    expect(
+      (await ledger.query(op1, token)).state,
+      PrefillOperationState.failed,
+    );
+
+    final gen2 = 'generation-2';
+    expect(
+      (await ledger.admit(
+        operationId: operationId('op2', gen2, 1000000),
+        token: token,
+        model: 'm',
+        owner: 'splash-a',
+        generation: gen2,
+        cacheSalt: 'bound-salt',
+        request: {'text': 'hello'},
+        kind: PrefillOperationKind.prefill,
+      )).created,
+      isTrue,
+    );
+    await expectLater(
+      ledger.admit(
+        operationId: operationId('op3', gen2, 1000000),
+        token: token,
+        model: 'm',
+        owner: 'splash-a',
+        generation: gen2,
+        cacheSalt: 'unbound-salt',
+        request: {'text': 'hello'},
+        kind: PrefillOperationKind.prefill,
+      ),
+      throwsA(isA<PrefillCacheBusy>()),
+    );
+    await ledger.close();
+
+    // Prior-boot bound legacy lease is dropped on ledger reopen.
+    final bootFile = File('${root.path}/boot-bound.json');
+    final boot1 = await PrefillOperationLedger.open(
+      bootFile,
+      wallClock: () => 1000000,
+    );
+    await boot1.reserveLegacy(
+      owner: 'splash-a',
+      cacheSalt: 'boot-salt',
+      bindToBoot: true,
+    );
+    await boot1.close();
+    final boot2 = await PrefillOperationLedger.open(
+      bootFile,
+      wallClock: () => 1000000,
+    );
+    try {
+      final nextGen = boot2.publicGeneration('svc:1');
+      final opId =
+          'gmd1.${sha256.convert(utf8.encode(nextGen))}.1000000.${PrefillOperationId.nonceForToken(token)}';
+      expect(
+        (await boot2.admit(
+          operationId: opId,
+          token: token,
+          model: 'm',
+          owner: 'splash-a',
+          generation: nextGen,
+          cacheSalt: 'boot-salt',
+          request: {'text': 'hello'},
+          kind: PrefillOperationKind.prefill,
+        )).created,
+        isTrue,
+      );
+    } finally {
+      await boot2.close();
+    }
+  });
+
+  test('response cache eviction caps total in-memory response bytes and rejects uppercase tokens', () async {
+    final root = await Directory.systemTemp.createTemp('gmd-prefill-evict-');
+    addTearDown(() => root.delete(recursive: true));
+    var now = 1000000;
+    final ledger = await PrefillOperationLedger.open(
+      File('${root.path}/operations.json'),
+      maxResponseCacheBytes: 40,
+      wallClock: () => now,
+      monotonicClock: () => now,
+    );
+    addTearDown(ledger.close);
+    const token =
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    await expectLater(
+      ledger.admit(
+        operationId: operationId('bad-token', 'gen', now),
+        token: 'A' * 64,
+        model: 'm',
+        owner: 'owner',
+        generation: 'gen',
+        cacheSalt: 's',
+        request: {'text': 'hi'},
+        kind: PrefillOperationKind.consume,
+      ),
+      throwsFormatException,
+    );
+
+    // Use HttpOverrides + tiny server to produce valid SplashOperationSnapshot
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        final opId = req.uri.pathSegments.last;
+        req.response.write(
+          jsonEncode({
+            'operation_id': opId,
+            'service_instance': 'svc',
+            'state': 'completed',
+            'terminal': true,
+            'lease_released': true,
+            'children': const [],
+          }),
+        );
+        await req.response.close();
+      });
+      final client = SplashOperationClient(
+        endpoint: Uri.parse('http://127.0.0.1:${server.port}'),
+      );
+      for (final name in ['first', 'second']) {
+        now += 100;
+        final id = operationId(name, 'gen', 1000000);
+        await ledger.admit(
+          operationId: id,
+          token: token,
+          model: 'm',
+          owner: 'owner',
+          generation: 'gen',
+          cacheSalt: name,
+          request: {'text': name},
+          kind: PrefillOperationKind.consume,
+        );
+        await ledger.bindNative(
+          id,
+          token,
+          const SplashOperationIdentity('svc', 1),
+        );
+        final evidence = await client.query(
+          operationId: id,
+          token: token,
+          expected: const SplashOperationIdentity('svc', 1),
+        );
+        await ledger.recordTerminal(
+          id,
+          token,
+          evidence,
+          response: '{"data":"${'x' * 20}"}',
+        );
+      }
+      final firstView = await ledger.query(
+        operationId('first', 'gen', 1000000),
+        token,
+      );
+      final secondView = await ledger.query(
+        operationId('second', 'gen', 1000000),
+        token,
+      );
+      expect(firstView.response, isNull);
+      expect(firstView.resultFailure, PrefillResultFailure.unavailable);
+      expect(secondView.response, isNotNull);
+    }, _NetworkBoundary());
+  });
 }
 
 class _NetworkBoundary extends HttpOverrides {}

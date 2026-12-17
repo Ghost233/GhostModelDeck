@@ -146,6 +146,10 @@ class PublicPrefillRequest {
         if (questions != null && (questions is! Map || questions.isNotEmpty)) {
           throw const FormatException('决策预填不能包含问题');
         }
+        final images = input['images'];
+        if (images != null && (images is! List || images.isNotEmpty)) {
+          throw const FormatException('当前 JEV 输入仅支持 images 为 null 或空数组');
+        }
       } else {
         try {
           JevModelRequest.parse({

@@ -645,6 +645,8 @@ class SplashEngine
     work,
     Duration timeout = const Duration(seconds: 60),
     DecisionCancellation? cancellation,
+    bool checkIdentityBefore = true,
+    bool checkIdentityAfter = true,
   }) async {
     if (timeout <= Duration.zero) {
       throw const FormatException('Splash追踪请求时限无效');
@@ -659,7 +661,9 @@ class SplashEngine
     final permit = _permit(run, cancellation);
     final budget = _SplashBudget(timeout, permit.cancellation);
     try {
-      await _checkedIdentity(run, budget: budget);
+      if (checkIdentityBefore) {
+        await _checkedIdentity(run, budget: budget);
+      }
       final client = SplashOperationClient(
         endpoint: run.endpoint,
         headers: run.headers,
@@ -676,7 +680,9 @@ class SplashEngine
         permit.cancellation,
       );
       budget.remaining;
-      await _checkedIdentity(run, budget: budget);
+      if (checkIdentityAfter) {
+        await _checkedIdentity(run, budget: budget);
+      }
       return result;
     } finally {
       budget.close();

@@ -338,6 +338,69 @@ void main() {
           ),
           throwsA(isA<PrefillCacheBusy>()),
         );
+        // 400 client error releases the bound legacy lease immediately.
+        environment.io.nativeText = (request, _) async {
+          await request.drain<void>();
+          request.response.statusCode = HttpStatus.badRequest;
+          request.response.headers.contentType = ContentType.json;
+          request.response.write('{"error":{"type":"invalid_request"}}');
+          await request.response.close();
+        };
+        expect((await ordinary('client-400', 'hello')).$1, 400);
+        expect((await ordinary('client-400', 'hello')).$1, 400);
+        // Splash restart (stop + startRuntime -> new runtime generation) reconciles
+        // the stale same-owner 502 lease so 'unconfirmed' can be used again.
+        environment.io.nativeText = null;
+        await engine.stop(run.id);
+        environment.io.transportRestarts = 1;
+        final restarted = await engine.startRuntime(environment.asset.id);
+        final routes2 = PublicModelRoutes(
+          library: environment.library,
+          runtimes: [engine],
+          instanceIds: {restarted.id},
+        );
+        await routes2.enable(environment.asset.id);
+        final resolver2 = PublicPrefillRouteResolver(
+          routes: routes2,
+          ledger: ledger,
+        );
+        final service2 = PublicPrefillService(
+          enabled: true,
+          ledger: ledger,
+          resolve: resolver2.resolve,
+          resolveCancellable: resolver2.resolve,
+        );
+        final gateway2 = PublicGatewayServer(
+          routes: routes2,
+          port: 0,
+          prefillControl: service2.control,
+          prefillService: service2,
+        );
+        try {
+          await gateway2.start();
+          final req = await client.postUrl(
+            gateway2.baseUrl!.resolve('/v1/chat/completions'),
+          );
+          req.headers.contentType = ContentType.json;
+          req.write(
+            jsonEncode({
+              'model': routes2.publicIdFor(environment.asset.id),
+              'cache_salt': 'unconfirmed',
+              'max_tokens': 32,
+              'messages': [
+                {'role': 'user', 'content': 'hello'},
+              ],
+            }),
+          );
+          final resp = await req.close();
+          await resp.drain<void>();
+          expect(resp.statusCode, 200);
+        } finally {
+          await gateway2.stop();
+          await service2.close();
+          gateway2.close();
+          routes2.close();
+        }
       } finally {
         if (!environment.io.releaseHeld.isCompleted) {
           environment.io.releaseHeld.complete();

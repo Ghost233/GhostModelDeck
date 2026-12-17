@@ -275,6 +275,8 @@ class _SyntheticRuntime implements PublicPrefillRuntime {
   @override
   GenerationConfiguration get defaults => const GenerationConfiguration.empty();
   @override
+  SplashOperationIdentity? get identity => null;
+  @override
   bool supportsPrefill(SplashOperationPath path) => true;
   @override
   Future<bool> isCurrent() async => true;
@@ -288,6 +290,7 @@ class _SyntheticRuntime implements PublicPrefillRuntime {
     )
     work, {
     DecisionCancellation? cancellation,
+    Duration? timeout,
   }) => work(
     client,
     'fixture-native-request',
