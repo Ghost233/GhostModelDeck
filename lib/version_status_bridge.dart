@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:maclauncher_sdk/maclauncher_sdk.dart';
 
 import 'update_checker.dart';
@@ -21,6 +23,7 @@ class VersionStatusBridge {
   /// 注入，与设置页共用同一查询实现，不复制查询逻辑；测试注入固定结果。
   final Future<UpdateCheckResult> Function(String currentVersion)
   checkForUpdates;
+  Future<VersionStatus>? _inFlight;
 
   /// 执行一次更新检查并映射为 [VersionStatus]。映射规则（#28）：
   /// - [UpdateAvailable] → success，hasUpdate: true，带最新版本号、下载地址，
@@ -29,7 +32,20 @@ class VersionStatusBridge {
   /// - [UpdateNoReleaseYet] → unsupported（如实：当前无更新渠道——仓库尚未
   ///   发布任何正式版本），原因写入 failureReason 供启动器原样展示；
   /// - [UpdateCheckFailure] → failure，如实携带失败原因。
-  Future<VersionStatus> query() async {
+  Future<VersionStatus> query() {
+    final existing = _inFlight;
+    if (existing != null) return existing;
+    final future = _queryOnce();
+    _inFlight = future;
+    unawaited(
+      future
+          .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+          .whenComplete(() => _inFlight = null),
+    );
+    return future;
+  }
+
+  Future<VersionStatus> _queryOnce() async {
     try {
       final current = currentVersion();
       if (current == null || current.isEmpty) {

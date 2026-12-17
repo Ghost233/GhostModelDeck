@@ -4,9 +4,8 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
-
 import 'llama_engine.dart';
+import 'model_io_worker.dart';
 
 enum EngineSourceBuildPhase {
   validating,
@@ -208,8 +207,7 @@ int main(int argc,char **argv) {
       if (_closed || cancellation.isCancelled) {
         throw const EngineSourceBuildCancelled();
       }
-      if ((await sha256.bind(File(runner).openRead()).first).toString() !=
-          _runnerSha) {
+      if (await sha256FileInIsolate(runner) != _runnerSha) {
         throw const EngineSourceBuildException('自有进程启动器内容发生改变');
       }
       final environment = Map<String, String>.of(Platform.environment)
@@ -303,7 +301,10 @@ int main(int argc,char **argv) {
           await process.exitCode.timeout(const Duration(seconds: 5));
         }
         await subscription.cancel();
-        await process.stdout.drain<void>();
+        await process.stdout.drain<void>().timeout(
+          const Duration(seconds: 2),
+          onTimeout: () {},
+        );
         unawaited(stderr.close());
         Error.throwWithStackTrace(error, stack);
       } finally {
@@ -317,12 +318,14 @@ int main(int argc,char **argv) {
   }
 
   Future<String> _compileRunner(DecisionCancellation cancellation) async {
+    Directory? createdDir;
     try {
       final root =
           toolsDirectory ??
           Directory(await Directory.systemTemp.resolveSymbolicLinks());
       await _realRoot(root);
       final directory = await root.createTemp('.source-process-');
+      createdDir = directory;
       _ownedTools = directory;
       final source = File('${directory.path}/session.c');
       await source.writeAsString(_runnerCode);
@@ -334,8 +337,16 @@ int main(int argc,char **argv) {
         output,
       ]);
       _bootstrap = compiler;
-      final stdout = compiler.stdout.transform(utf8.decoder).join();
-      final stderr = compiler.stderr.transform(utf8.decoder).join();
+      final stdout = compiler.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(const Duration(seconds: 2), onTimeout: () => '')
+          .catchError((_) => '');
+      final stderr = compiler.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(const Duration(seconds: 2), onTimeout: () => '')
+          .catchError((_) => '');
       final unlink = cancellation.listen(
         () => compiler.kill(ProcessSignal.sigstop),
       );
@@ -357,8 +368,7 @@ int main(int argc,char **argv) {
             exitCode: result as int,
           );
         }
-        _runnerSha = (await sha256.bind(File(output).openRead()).first)
-            .toString();
+        _runnerSha = await sha256FileInIsolate(output);
         _bootstrap = null;
         return output;
       } catch (error, stack) {
@@ -378,6 +388,14 @@ int main(int argc,char **argv) {
       }
     } catch (_) {
       _runner = null;
+      if (createdDir != null && identical(_ownedTools, createdDir)) {
+        _ownedTools = null;
+        try {
+          await createdDir.delete(recursive: true);
+        } on FileSystemException {
+          // Best-effort cleanup of failed launcher compilation dir.
+        }
+      }
       rethrow;
     }
   }
@@ -402,7 +420,10 @@ int main(int argc,char **argv) {
   Future<void> _stopBootstrapOwned(Process process) async {
     process.kill(ProcessSignal.sigstop);
     Future<void> collect(int parent) async {
-      final found = await Process.run('/usr/bin/pgrep', ['-P', '$parent']);
+      final found = await Process.run('/usr/bin/pgrep', [
+        '-P',
+        '$parent',
+      ]).timeout(const Duration(seconds: 10));
       if (found.exitCode != 0 && found.exitCode != 1) {
         throw const EngineSourceBuildException('无法读取自有编译子进程');
       }
@@ -494,11 +515,11 @@ final _sourceKill = DynamicLibrary.process()
     );
 final _sourceGroupOf = DynamicLibrary.process()
     .lookupFunction<Int32 Function(Int32), int Function(int)>('getpgid');
-int _sourceErrno() => DynamicLibrary.process()
+final _sourceErrnoPtr = DynamicLibrary.process()
     .lookupFunction<Pointer<Int32> Function(), Pointer<Int32> Function()>(
       '__error',
-    )()
-    .value;
+    );
+int _sourceErrno() => _sourceErrnoPtr().value;
 
 class EngineSourceBuilder {
   EngineSourceBuilder(
@@ -519,7 +540,12 @@ class EngineSourceBuilder {
   DecisionCancellation? _building;
   bool _closed = false;
   Future<void>? _closing;
-  String _log = '';
+  final _logChunks = <String>[];
+  int _logLength = 0;
+  static const _maxLogChars = 256 * 1024;
+  Timer? _emitTimer;
+  bool _hasPendingEmit = false;
+  DateTime? _lastEmit;
   File? _logFile;
   RandomAccessFile? _logHandle;
   Future<void> _logWrites = Future.value();
@@ -598,7 +624,7 @@ class EngineSourceBuilder {
         }
       }
       final requested = cmakePath ?? this.cmakePath;
-      final cmake = _findCmake(requested);
+      final cmake = await _findCmake(requested);
       await probe('cmake', cmake, ['--version']);
       if (!executables.containsKey('cmake')) {
         missing.add('请指定已安装的 CMake 可执行路径；不会自动安装');
@@ -625,7 +651,8 @@ class EngineSourceBuilder {
     _building = token;
     _tokens.add(token);
     _operations.add(done);
-    _log = '';
+    _logChunks.clear();
+    _logLength = 0;
     _logWrites = Future.value();
     _commands.clear();
     _progress = onProgress;
@@ -643,33 +670,36 @@ class EngineSourceBuilder {
       final root = managedRoot.absolute;
       await _realRoot(root);
       _check(token);
-      final rootIdentity = _directoryIdentity(root);
-      final job = root.createTempSync('llama-source-');
-      paths = _SourceBuildPaths(root, rootIdentity, job);
-      paths.verifyJob();
+      final rootIdentity = await _directoryIdentity(root);
+      final job = await root.createTemp('llama-source-');
+      paths = await _SourceBuildPaths.create(root, rootIdentity, job);
+      await paths.verifyJob();
       _logFile = File('${job.path}/build.log');
-      _logFile!.createSync(exclusive: true);
-      final logIdentity = _pathIdentity(_logFile!);
-      _logHandle = _logFile!.openSync(mode: FileMode.append);
-      await _logHandle!.writeString(_log);
+      await _logFile!.create(exclusive: true);
+      final logIdentity = await _pathIdentity(_logFile!);
+      _logHandle = await _logFile!.open(mode: FileMode.append);
+      final initialLog = _logText();
+      if (initialLog.isNotEmpty) {
+        await _logHandle!.writeString(initialLog);
+      }
       final source = paths.source;
       final build = Directory('${job.path}/build');
       _emit(EngineSourceBuildPhase.cloning);
-      paths.verifyJob();
+      await paths.verifyJob();
       final objectCache = await _objectCache(
         request.source,
         tools.executables['git']!,
         token,
       );
-      paths.verifyJob();
+      await paths.verifyJob();
       // Git accepts an empty destination. Record its identity before handing
       // it to Git so a replacement during cloning can never become our source.
-      if (FileSystemEntity.typeSync(source.path, followLinks: false) !=
+      if (await FileSystemEntity.type(source.path, followLinks: false) !=
           FileSystemEntityType.notFound) {
         throw const EngineSourceBuildException('源码克隆目录已存在');
       }
-      source.createSync();
-      final sourceIdentity = _directoryIdentity(source);
+      await source.create();
+      final sourceIdentity = await _directoryIdentity(source);
       await _command(tools.executables['git']!, [
         'clone',
         '--no-hardlinks',
@@ -683,14 +713,14 @@ class EngineSourceBuilder {
         request.source,
         source.path,
       ], token);
-      paths.verifyDirectory(source, sourceIdentity);
+      await paths.verifyDirectory(source, sourceIdentity);
       final alternates = File('${source.path}/.git/objects/info/alternates');
       if (await alternates.exists() &&
           (await alternates.readAsString()).trim().isNotEmpty) {
         throw const EngineSourceBuildException('新源码克隆仍依赖旧Git对象库');
       }
       _emit(EngineSourceBuildPhase.checkout);
-      paths.verifyDirectory(source, sourceIdentity);
+      await paths.verifyDirectory(source, sourceIdentity);
       String commit;
       try {
         commit = (await _command(tools.executables['git']!, [
@@ -709,7 +739,7 @@ class EngineSourceBuilder {
             !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$').hasMatch(ref)) {
           rethrow;
         }
-        paths.verifyDirectory(source, sourceIdentity);
+        await paths.verifyDirectory(source, sourceIdentity);
         // Clone creates only its default local branch. An explicitly selected
         // ordinary branch may exist solely as refs/remotes/origin/<branch>.
         commit = (await _command(tools.executables['git']!, [
@@ -723,7 +753,7 @@ class EngineSourceBuilder {
       if (!RegExp(r'^[a-f0-9]{40}$').hasMatch(commit)) {
         throw const EngineSourceBuildException('Git 未返回完整40位 commit');
       }
-      paths.verifyDirectory(source, sourceIdentity);
+      await paths.verifyDirectory(source, sourceIdentity);
       await _command(tools.executables['git']!, [
         '-C',
         source.path,
@@ -731,7 +761,7 @@ class EngineSourceBuilder {
         '--detach',
         commit,
       ], token);
-      paths.verifyDirectory(source, sourceIdentity);
+      await paths.verifyDirectory(source, sourceIdentity);
       await _command(tools.executables['git']!, [
         '-C',
         source.path,
@@ -756,17 +786,17 @@ class EngineSourceBuilder {
         '-DCMAKE_CXX_COMPILER=${tools.executables['clang++']}',
       ];
       _emit(EngineSourceBuildPhase.configuring);
-      paths.verifyDirectory(source, sourceIdentity);
-      if (FileSystemEntity.typeSync(build.path, followLinks: false) !=
+      await paths.verifyDirectory(source, sourceIdentity);
+      if (await FileSystemEntity.type(build.path, followLinks: false) !=
           FileSystemEntityType.notFound) {
         throw _buildError('任务的编译目录已存在');
       }
-      build.createSync();
-      final buildIdentity = _directoryIdentity(build);
+      await build.create();
+      final buildIdentity = await _directoryIdentity(build);
       await _command(tools.executables['cmake']!, configure, token);
       _emit(EngineSourceBuildPhase.building);
-      paths.verifyDirectory(source, sourceIdentity);
-      paths.verifyDirectory(build, buildIdentity);
+      await paths.verifyDirectory(source, sourceIdentity);
+      await paths.verifyDirectory(build, buildIdentity);
       await _command(
         tools.executables['cmake']!,
         [
@@ -785,8 +815,8 @@ class EngineSourceBuilder {
       _check(token);
       _emit(EngineSourceBuildPhase.inspecting);
       _check(token);
-      paths.verifyDirectory(build, buildIdentity);
-      final staged = paths.stageSource(sourceIdentity);
+      await paths.verifyDirectory(build, buildIdentity);
+      final staged = await paths.stageSource(sourceIdentity);
       var deletionStarted = false;
       try {
         final result = await _inspectAndRecord(
@@ -804,16 +834,16 @@ class EngineSourceBuilder {
           logIdentity,
         );
         _check(token);
-        paths.verifyStaged(staged, sourceIdentity);
+        await paths.verifyStaged(staged, sourceIdentity);
         deletionStarted = true;
         try {
           // dart:io recursive deletion unlinks directory entries that are
           // symbolic links instead of descending through their targets.
           await staged.delete(recursive: true);
-          paths.verifyJob();
-          if (FileSystemEntity.typeSync(staged.path, followLinks: false) !=
+          await paths.verifyJob();
+          if (await FileSystemEntity.type(staged.path, followLinks: false) !=
                   FileSystemEntityType.notFound ||
-              FileSystemEntity.typeSync(source.path, followLinks: false) !=
+              await FileSystemEntity.type(source.path, followLinks: false) !=
                   FileSystemEntityType.notFound) {
             throw const EngineSourceBuildException('源码路径发生变化');
           }
@@ -831,7 +861,7 @@ class EngineSourceBuilder {
       } catch (error, stack) {
         if (!deletionStarted) {
           try {
-            paths.restoreSource(staged, sourceIdentity);
+            await paths.restoreSource(staged, sourceIdentity);
           } catch (restoreError) {
             Error.throwWithStackTrace(
               _withDiagnostic(error, '源码目录恢复失败：$restoreError'),
@@ -849,19 +879,28 @@ class EngineSourceBuilder {
       );
       try {
         if (paths != null) {
-          paths.verifyJob();
+          await paths.verifyJob();
           await _closeLog();
-          paths.verifyJob();
-          File('${paths.job.path}/failure.json')
-            ..createSync(exclusive: true)
-            ..writeAsStringSync(
-              jsonEncode({
-                'error': error.toString(),
-                'commands': _commands,
-                'log_path': _logFile?.path,
-              }),
-              flush: true,
-            );
+          await paths.verifyJob();
+          final failureFile = File('${paths.job.path}/failure.json');
+          await failureFile.create(exclusive: true);
+          await failureFile.writeAsString(
+            jsonEncode({
+              'error': error.toString(),
+              'commands': _commands,
+              'log_path': _logFile?.path,
+            }),
+            flush: true,
+          );
+          final buildDir = Directory('${paths.job.path}/build');
+          if (await FileSystemEntity.type(buildDir.path, followLinks: false) ==
+              FileSystemEntityType.directory) {
+            try {
+              await buildDir.delete(recursive: true);
+            } on FileSystemException {
+              // Best-effort cleanup of failed/cancelled build artifacts.
+            }
+          }
         }
       } catch (recordError) {
         Error.throwWithStackTrace(
@@ -871,6 +910,9 @@ class EngineSourceBuilder {
       }
       rethrow;
     } finally {
+      _emitTimer?.cancel();
+      _emitTimer = null;
+      _hasPendingEmit = false;
       try {
         await _closeLog();
       } finally {
@@ -915,17 +957,17 @@ class EngineSourceBuilder {
     String logIdentity,
   ) async {
     final bin = Directory('${build.path}/bin');
-    final binIdentity = _directoryIdentity(bin);
+    final binIdentity = await _directoryIdentity(bin);
     final executable = File('${build.path}/bin/llama-server');
     if (await FileSystemEntity.type(executable.path, followLinks: false) !=
         FileSystemEntityType.file) {
       throw const EngineSourceBuildException('构建未生成 build/bin/llama-server');
     }
-    final binaryIdentity = _pathIdentity(executable);
+    final binaryIdentity = await _pathIdentity(executable);
     await _verifyArm64(executable.path, token);
     final runtime = await _inspectRuntimeFiles(bin, token);
     final cacheFile = File('${build.path}/CMakeCache.txt');
-    if (FileSystemEntity.typeSync(cacheFile.path, followLinks: false) !=
+    if (await FileSystemEntity.type(cacheFile.path, followLinks: false) !=
         FileSystemEntityType.file) {
       throw _buildError('无法读取构建任务的 CMakeCache.txt');
     }
@@ -945,8 +987,8 @@ class EngineSourceBuilder {
     final installation = await inspectLinkedLlama(executable, inspection);
     if (inspection.probeFailure case final error?) throw error;
     _check(token);
-    final hash = (await sha256.bind(executable.openRead()).first).toString();
-    paths.verifyStaged(staged, sourceIdentity);
+    final hash = await sha256FileInIsolate(executable.path);
+    await paths.verifyStaged(staged, sourceIdentity);
     await _verifyUnchangedCheckout(
       tools.executables['git']!,
       staged,
@@ -975,17 +1017,17 @@ class EngineSourceBuilder {
     };
     await _closeLog();
     _check(token);
-    paths.verifyStaged(staged, sourceIdentity);
-    if (_directoryIdentity(bin) != binIdentity ||
-        _pathIdentity(executable) != binaryIdentity) {
+    await paths.verifyStaged(staged, sourceIdentity);
+    if (await _directoryIdentity(bin) != binIdentity ||
+        await _pathIdentity(executable) != binaryIdentity) {
       throw _buildError('构建产物路径发生变化');
     }
-    if (_pathIdentity(_logFile!) != logIdentity) {
+    if (await _pathIdentity(_logFile!) != logIdentity) {
       throw _buildError('构建日志路径发生变化');
     }
-    File('${paths.job.path}/build-receipt.json')
-      ..createSync(exclusive: true)
-      ..writeAsStringSync(jsonEncode(provenance), flush: true);
+    final receiptFile = File('${paths.job.path}/build-receipt.json');
+    await receiptFile.create(exclusive: true);
+    await receiptFile.writeAsString(jsonEncode(provenance), flush: true);
     return EngineSourceBuildResult(
       executablePath: executable.path,
       buildDirectory: build,
@@ -1097,9 +1139,7 @@ class EngineSourceBuilder {
         }
       }
       if (isLibrary || isMetal) {
-        final hash =
-            cached ??
-            (await sha256.bind(File(canonical).openRead()).first).toString();
+        final hash = cached ?? await sha256FileInIsolate(canonical);
         canonicalHashes[canonical] = hash;
         hashes[entry.path.substring(bin.path.length + 1)] = hash;
       }
@@ -1244,6 +1284,9 @@ class EngineSourceBuilder {
     return result.stdout;
   }
 
+  Future<String> _workingDirectory() async =>
+      await managedRoot.exists() ? managedRoot.path : Directory.systemTemp.path;
+
   Future<EngineCommandResult> _commandResult(
     String executable,
     List<String> args,
@@ -1255,7 +1298,7 @@ class EngineSourceBuilder {
     final child = await io.start(
       executable,
       args,
-      workingDirectory: Directory.current.path,
+      workingDirectory: await _workingDirectory(),
     );
     _children.add(child);
     final release = token.listen(() {
@@ -1273,8 +1316,8 @@ class EngineSourceBuilder {
       )) {
         buffer.write(text);
         if (logOutput) {
-          _log += text;
-          _emit(_phase);
+          _appendLog(text);
+          _emit(_phase, immediate: false);
           if (_logHandle case final log?) {
             _logWrites = _logWrites.then((_) async {
               await log.writeString(text);
@@ -1294,9 +1337,17 @@ class EngineSourceBuilder {
       ]).timeout(timeout);
       if (result is EngineSourceBuildCancelled) throw result;
       if (child.groupAlive) {
-        throw const EngineSourceBuildException('构建命令退出后仍有自有子进程');
+        final grace = Stopwatch()..start();
+        while (child.groupAlive &&
+            grace.elapsed < const Duration(milliseconds: 250)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        if (child.groupAlive) {
+          throw const EngineSourceBuildException('构建命令退出后仍有自有子进程');
+        }
       }
       await Future.wait([stdout, stderr]);
+      if (_hasPendingEmit) _emit(_phase);
       _commands.add({
         'executable': executable,
         'arguments': List.of(args),
@@ -1314,7 +1365,8 @@ class EngineSourceBuilder {
           logPath: _logFile?.path,
         );
       }
-      await Future.wait([stdout, stderr]);
+      await Future.wait([stdout, stderr])
+          .timeout(const Duration(seconds: 2), onTimeout: () => const []);
       rethrow;
     } finally {
       release();
@@ -1350,11 +1402,81 @@ class EngineSourceBuilder {
     if (token.isCancelled || _closed) throw const EngineSourceBuildCancelled();
   }
 
-  void _emit(EngineSourceBuildPhase phase) {
+  void _appendLog(String text) {
+    if (text.isEmpty) return;
+    _logChunks.add(text);
+    _logLength += text.length;
+    while (_logLength > _maxLogChars && _logChunks.isNotEmpty) {
+      final excess = _logLength - _maxLogChars;
+      final head = _logChunks.first;
+      if (head.length <= excess) {
+        _logChunks.removeAt(0);
+        _logLength -= head.length;
+      } else {
+        _logChunks[0] = head.substring(excess);
+        _logLength -= excess;
+      }
+    }
+  }
+
+  String _logText() => _logChunks.join();
+
+  void _emit(EngineSourceBuildPhase phase, {bool immediate = true}) {
+    final now = DateTime.now();
+    final changed = phase != _phase;
     _phase = phase;
-    final event = EngineSourceBuildProgress(phase, _log);
+    if (!immediate &&
+        !changed &&
+        _lastEmit != null &&
+        now.difference(_lastEmit!) < const Duration(milliseconds: 100)) {
+      _hasPendingEmit = true;
+      final remaining =
+          const Duration(milliseconds: 100) - now.difference(_lastEmit!);
+      _emitTimer ??= Timer(remaining, () => _emit(_phase));
+      return;
+    }
+    _emitTimer?.cancel();
+    _emitTimer = null;
+    _hasPendingEmit = false;
+    _lastEmit = now;
+    final event = EngineSourceBuildProgress(phase, _logText());
     _progress?.call(event);
     if (!_changes.isClosed) _changes.add(event);
+  }
+
+  Future<void> removeManagedBuildDirectory(
+    Map<String, Object?>? provenance,
+  ) async {
+    final buildPath = provenance?['build_directory'];
+    if (buildPath is! String || buildPath.isEmpty) return;
+    final buildDir = Directory(buildPath);
+    if (buildDir.uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull !=
+        'build') {
+      return;
+    }
+    final jobDir = buildDir.parent;
+    final jobName = jobDir.uri.pathSegments
+        .where((s) => s.isNotEmpty)
+        .lastOrNull;
+    if (jobName == null || !jobName.startsWith('llama-source-')) return;
+    if (await FileSystemEntity.type(jobDir.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return;
+    }
+    final String rootCanonical;
+    final String jobCanonical;
+    try {
+      rootCanonical = await managedRoot.resolveSymbolicLinks();
+      jobCanonical = await jobDir.resolveSymbolicLinks();
+    } on PathNotFoundException {
+      return;
+    }
+    if (jobCanonical != '$rootCanonical/$jobName') return;
+    try {
+      await jobDir.delete(recursive: true);
+    } on PathNotFoundException {
+      // Already removed.
+    }
   }
 
   Future<void> close() {
@@ -1374,6 +1496,9 @@ class EngineSourceBuilder {
 
   Future<void> _close() async {
     _closed = true;
+    _emitTimer?.cancel();
+    _emitTimer = null;
+    _hasPendingEmit = false;
     for (final token in _tokens.toList()) {
       token.cancel();
     }
@@ -1389,7 +1514,7 @@ class EngineSourceBuilder {
   }
 }
 
-String _findCmake(String? requested) {
+Future<String> _findCmake(String? requested) async {
   if (requested != null && requested != 'cmake') return requested;
   final paths = [
     for (final folder in (Platform.environment['PATH'] ?? '').split(':'))
@@ -1399,7 +1524,7 @@ String _findCmake(String? requested) {
     '/Applications/CMake.app/Contents/bin/cmake',
   ];
   for (final path in paths) {
-    if (File(path).existsSync()) return path;
+    if (await File(path).exists()) return path;
   }
   return 'cmake';
 }
@@ -1415,30 +1540,37 @@ Future<void> _realRoot(Directory root) async {
   }
 }
 
-// macOS stat defaults to lstat and supplies the device/inode missing from
-// Dart FileStat. Capture the identity at creation, then recheck before each
-// destructive operation, including when an ordinary directory replaces it.
-String _pathIdentity(FileSystemEntity entity) {
-  final stat = Process.runSync('/usr/bin/stat', ['-f', '%d:%i', entity.path]);
-  if (stat.exitCode != 0) {
+Future<String> _pathIdentity(FileSystemEntity entity) async {
+  final identity = await statFileIdentity(entity.path, followLinks: false);
+  if (identity == null || identity.device == null || identity.inode == null) {
     throw EngineSourceBuildException('无法确认路径身份：${entity.path}');
   }
-  return (stat.stdout as String).trim();
+  return '${identity.device}:${identity.inode}';
 }
 
-String _directoryIdentity(Directory directory) {
-  if (FileSystemEntity.typeSync(directory.path, followLinks: false) !=
+Future<String> _directoryIdentity(Directory directory) async {
+  if (await FileSystemEntity.type(directory.path, followLinks: false) !=
           FileSystemEntityType.directory ||
-      directory.resolveSymbolicLinksSync() != directory.path) {
+      await directory.resolveSymbolicLinks() != directory.path) {
     throw EngineSourceBuildException('受管构建目录路径发生变化：${directory.path}');
   }
   return _pathIdentity(directory);
 }
 
 class _SourceBuildPaths {
-  _SourceBuildPaths(this.root, this.rootIdentity, this.job)
-    : jobIdentity = _directoryIdentity(job),
-      source = Directory('${job.path}/source');
+  _SourceBuildPaths._(this.root, this.rootIdentity, this.job, this.jobIdentity)
+    : source = Directory('${job.path}/source');
+
+  static Future<_SourceBuildPaths> create(
+    Directory root,
+    String rootIdentity,
+    Directory job,
+  ) async => _SourceBuildPaths._(
+    root,
+    rootIdentity,
+    job,
+    await _directoryIdentity(job),
+  );
 
   final Directory root;
   final String rootIdentity;
@@ -1446,39 +1578,39 @@ class _SourceBuildPaths {
   final String jobIdentity;
   final Directory source;
 
-  void verifyJob() {
-    if (_directoryIdentity(root) != rootIdentity ||
-        _directoryIdentity(job) != jobIdentity) {
+  Future<void> verifyJob() async {
+    if (await _directoryIdentity(root) != rootIdentity ||
+        await _directoryIdentity(job) != jobIdentity) {
       throw const EngineSourceBuildException('受管根或构建任务目录的身份发生变化');
     }
   }
 
-  void verifyDirectory(Directory directory, String identity) {
-    verifyJob();
-    if (_directoryIdentity(directory) != identity) {
+  Future<void> verifyDirectory(Directory directory, String identity) async {
+    await verifyJob();
+    if (await _directoryIdentity(directory) != identity) {
       throw EngineSourceBuildException('受管目录的身份发生变化：${directory.path}');
     }
   }
 
-  Directory stageSource(String identity) {
-    verifyDirectory(source, identity);
+  Future<Directory> stageSource(String identity) async {
+    await verifyDirectory(source, identity);
     final staged = Directory('${job.path}/.source-cleanup');
-    _requireAbsent(staged);
-    return source.renameSync(staged.path);
+    await _requireAbsent(staged);
+    return source.rename(staged.path);
   }
 
-  void restoreSource(Directory staged, String identity) {
-    verifyStaged(staged, identity);
-    staged.renameSync(source.path);
+  Future<void> restoreSource(Directory staged, String identity) async {
+    await verifyStaged(staged, identity);
+    await staged.rename(source.path);
   }
 
-  void verifyStaged(Directory staged, String identity) {
-    verifyDirectory(staged, identity);
-    _requireAbsent(source);
+  Future<void> verifyStaged(Directory staged, String identity) async {
+    await verifyDirectory(staged, identity);
+    await _requireAbsent(source);
   }
 
-  void _requireAbsent(Directory directory) {
-    if (FileSystemEntity.typeSync(directory.path, followLinks: false) !=
+  Future<void> _requireAbsent(Directory directory) async {
+    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
       throw EngineSourceBuildException('源码路径已被占用：${directory.path}');
     }

@@ -317,7 +317,7 @@ class _SoftwareUpdatePaneState extends State<SoftwareUpdatePane> {
         key: const ValueKey('update-state-integrity-failed'),
         style: theme.bodySmall?.copyWith(color: errorColor),
       ),
-      UpdateDownloadDeclined() => Text(
+      UpdateDownloadDeclined() || UpdateDownloadCancelled() => Text(
         '已取消，安装包未保存。',
         key: const ValueKey('update-state-declined'),
         style: theme.bodySmall,

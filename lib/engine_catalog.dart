@@ -1304,6 +1304,9 @@ class EngineCatalog {
           final result = await builder.build(request, token);
           _sourceLogPath = result.logPath;
           if (_shuttingDown || token.isCancelled) {
+            try {
+              await builder.removeManagedBuildDirectory(result.provenance);
+            } catch (_) {}
             throw const EngineSourceBuildCancelled();
           }
           return _serial(() async {
@@ -1346,6 +1349,11 @@ class EngineCatalog {
               _linked.remove(id)?.close();
               _names.remove(id);
               _sourceBuilds.remove(id);
+              if (rollbackError == null) {
+                try {
+                  await builder.removeManagedBuildDirectory(result.provenance);
+                } catch (_) {}
+              }
               if (rollbackError != null) {
                 Error.throwWithStackTrace(
                   EngineSourceBuildException(
@@ -1863,9 +1871,14 @@ class EngineCatalog {
           _forgetLaunchConfiguration(plan.entry.id);
           await _linkedSubscriptions.remove(plan.entry.id)?.cancel();
           _linked.remove(plan.entry.id);
-          _sourceBuilds.remove(plan.entry.id);
+          final removedSource = _sourceBuilds.remove(plan.entry.id);
           _names.remove(plan.entry.id);
           provider.close();
+          if (removedSource != null) {
+            try {
+              await sourceBuilder?.removeManagedBuildDirectory(removedSource);
+            } catch (_) {}
+          }
         } finally {
           releaseAdmission();
         }

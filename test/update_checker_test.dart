@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ghost_model_deck/github_release_http.dart';
 import 'package:ghost_model_deck/update_checker.dart';
 
 /// 本地回环 GitHub API stub：可配置 releases/latest 响应与各 asset 内容，
@@ -292,5 +293,141 @@ void main() {
     );
     final result = await offline.check();
     expect(result, isA<UpdateCheckFailure>());
+  });
+
+  test(
+    'SHA256SUMS missing target DMG fails instead of matching another asset',
+    () async {
+      stub.releaseBody = (base) => releaseJson(
+        tag: 'v0.2.0',
+        assets: [
+          assetJson(
+            'GhostModelDeck-0.2.0.dmg',
+            '$base/downloads/GhostModelDeck-0.2.0.dmg',
+          ),
+          assetJson('SHA256SUMS', '$base/downloads/SHA256SUMS'),
+        ],
+      );
+      stub.routes['/downloads/SHA256SUMS'] = (
+        HttpStatus.ok,
+        '${'b' * 64}  GhostModelDeck-0.2.0.zip\n',
+      );
+      final result = await checker().check();
+      expect(result, isA<UpdateCheckFailure>());
+      expect((result as UpdateCheckFailure).reason, contains('SHA256SUMS'));
+    },
+  );
+
+  test(
+    'manifest network failure degrades to sidecar without failing',
+    () async {
+      stub.releaseBody = (base) => releaseJson(
+        tag: 'v0.2.0',
+        assets: [
+          assetJson(
+            'GhostModelDeck-0.2.0.dmg',
+            '$base/downloads/GhostModelDeck-0.2.0.dmg',
+          ),
+          assetJson('manifest.json', 'http://127.0.0.1:1/manifest.json'),
+          assetJson('SHA256SUMS', '$base/downloads/SHA256SUMS'),
+        ],
+      );
+      const sha =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      stub.routes['/downloads/SHA256SUMS'] = (
+        HttpStatus.ok,
+        '$sha  GhostModelDeck-0.2.0.dmg\n',
+      );
+      final result = await checker().check();
+      expect((result as UpdateAvailable).sha256, sha);
+    },
+  );
+
+  test('GithubReleaseHttpClient handles 304 ETag cache, concurrent deduplication, and 403/429 rate limits', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var mode = 'ok';
+    var releaseHits = 0;
+    const sha =
+        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    server.listen((request) async {
+      if (request.uri.path ==
+          '/repos/Ghost233/GhostModelDeck/releases/latest') {
+        releaseHits++;
+        if (mode == '403') {
+          request.response.statusCode = HttpStatus.forbidden;
+          request.response.headers.set(HttpHeaders.retryAfterHeader, '12');
+          await request.response.close();
+          return;
+        }
+        if (mode == '429') {
+          request.response.statusCode = HttpStatus.tooManyRequests;
+          await request.response.close();
+          return;
+        }
+        if (request.headers.value(HttpHeaders.ifNoneMatchHeader) ==
+            '"rel-v1"') {
+          request.response.statusCode = HttpStatus.notModified;
+          await request.response.close();
+          return;
+        }
+        request.response.headers.set(HttpHeaders.etagHeader, '"rel-v1"');
+        request.response.write(
+          releaseJson(
+            tag: 'v0.2.0',
+            assets: [
+              assetJson(
+                'GhostModelDeck-0.2.0.dmg',
+                'http://127.0.0.1:${server.port}/pkg.dmg',
+                size: 10,
+              ),
+              assetJson(
+                'SHA256SUMS',
+                'http://127.0.0.1:${server.port}/SHA256SUMS',
+              ),
+            ],
+          ),
+        );
+        await request.response.close();
+        return;
+      }
+      if (request.uri.path == '/SHA256SUMS') {
+        request.response.write('$sha  GhostModelDeck-0.2.0.dmg\n');
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = 404;
+      await request.response.close();
+    });
+
+    final sharedClient = GithubReleaseHttpClient();
+    final uri = Uri.parse('http://127.0.0.1:${server.port}');
+    final c1 = UpdateChecker(
+      currentVersion: '0.1.0',
+      baseUri: uri,
+      httpClient: sharedClient,
+    );
+    final c2 = UpdateChecker(
+      currentVersion: '0.1.0',
+      baseUri: uri,
+      httpClient: sharedClient,
+    );
+    final both = await Future.wait([c1.check(), c2.check()]);
+    expect(releaseHits, 1);
+    expect(both.every((r) => r is UpdateAvailable), isTrue);
+
+    // Second check hits 304 and serves cached release.
+    final cached = await c1.check();
+    expect(cached, isA<UpdateAvailable>());
+    expect(releaseHits, 2);
+
+    // 403 / 429 on uncached client report rate limit.
+    for (final status in ['403', '429']) {
+      mode = status;
+      final fresh = UpdateChecker(currentVersion: '0.1.0', baseUri: uri);
+      final failed = await fresh.check();
+      expect(failed, isA<UpdateCheckFailure>());
+      expect((failed as UpdateCheckFailure).reason, contains('限流'));
+    }
   });
 }

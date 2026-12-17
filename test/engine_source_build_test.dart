@@ -1235,6 +1235,75 @@ int main(int argc,char **argv) {
     expect(await Directory('${job.path}/source').exists(), isTrue);
     expect(await File('${job.path}/build-receipt.json').exists(), isFalse);
   });
+
+  test('failed build deletes build directory while preserving source and failure.json, and removeManagedBuildDirectory cleans job', () async {
+    final root = await _temp('gmd-source-cleanup-');
+    addTearDown(() => root.delete(recursive: true));
+    final builder = EngineSourceBuilder(
+      root,
+      io: _FixtureIO(failBuild: true),
+      cmakePath: '/fixture/cmake',
+    );
+    addTearDown(builder.close);
+    await expectLater(
+      builder.build(
+        EngineSourceBuildRequest(source: '/fixture/source', name: 'broken'),
+        DecisionCancellation(),
+      ),
+      throwsA(isA<EngineSourceBuildException>()),
+    );
+    final job = root.listSync().whereType<Directory>().single;
+    expect(await Directory('${job.path}/source').exists(), isTrue);
+    expect(await File('${job.path}/failure.json').exists(), isTrue);
+    expect(await Directory('${job.path}/build').exists(), isFalse);
+
+    // removeManagedBuildDirectory removes a verified managed llama-source-* job.
+    await builder.removeManagedBuildDirectory({
+      'build_directory': '${job.path}/build',
+    });
+    expect(await job.exists(), isFalse);
+  });
+
+  test(
+    'EngineCatalog removal deletes managed llama-source directory',
+    () async {
+      final root = await _temp('gmd-source-remove-');
+      addTearDown(() => root.delete(recursive: true));
+      final library = ModelLibrary();
+      addTearDown(library.close);
+      final processes = _FixtureIO();
+      final inspect = _CatalogInspectIO(processes);
+      final registry = File('${root.path}/registry.json');
+      final sourcesDir = Directory('${root.path}/sources');
+      final owner = EngineCatalog(
+        library: library,
+        officialEngine: LlamaEngine(
+          library: library,
+          installationDirectory: Directory('${root.path}/legacy'),
+          io: inspect,
+        ),
+        useRegistry: ModelUseRegistry(library),
+        registryFile: registry,
+        io: inspect,
+        sourceBuilder: EngineSourceBuilder(
+          sourcesDir,
+          io: processes,
+          cmakePath: '/fixture/cmake',
+        ),
+      );
+      addTearDown(owner.close);
+      final entry = await owner.buildFromSource(
+        EngineSourceBuildRequest(source: '/fixture/source', name: 'built'),
+      );
+      final jobDir = Directory(entry.sourceBuild!['build_directory']! as String)
+          .parent;
+      expect(await jobDir.exists(), isTrue);
+      final plan = await owner.prepareRemoval(entry.id);
+      await owner.remove(plan, confirmed: true);
+      expect(await jobDir.exists(), isFalse);
+      await owner.shutdown();
+    },
+  );
 }
 
 class _Command {
@@ -1415,6 +1484,10 @@ class _RegistryFile implements File {
   @override
   String get path => file.path;
   @override
+  Uri get uri => file.uri;
+  @override
+  File get absolute => this;
+  @override
   Directory get parent => _RegistryDirectory(file.parent, onParentCreated);
   @override
   Future<bool> exists() => file.exists();
@@ -1429,6 +1502,8 @@ class _RegistryDirectory implements Directory {
   const _RegistryDirectory(this.directory, this.afterCreate);
   final Directory directory;
   final void Function() afterCreate;
+  @override
+  String get path => directory.path;
   @override
   Future<Directory> create({bool recursive = false}) async {
     final result = await directory.create(recursive: recursive);

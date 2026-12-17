@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
@@ -74,6 +75,38 @@ final class UpdateDownloadCompleted extends UpdateDownloadOutcome {
   bool get opened => openError == null;
 }
 
+class UpdateDownloadCancelToken {
+  bool _cancelled = false;
+  final _listeners = <void Function()>[];
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final listener in _listeners.toList()) {
+      try {
+        listener();
+      } catch (_) {}
+    }
+    _listeners.clear();
+  }
+
+  void Function() listen(void Function() callback) {
+    if (_cancelled) {
+      callback();
+      return () {};
+    }
+    _listeners.add(callback);
+    return () => _listeners.remove(callback);
+  }
+}
+
+/// 用户主动取消下载（包含网络传输阶段）。
+final class UpdateDownloadCancelled extends UpdateDownloadOutcome {
+  const UpdateDownloadCancelled();
+}
+
 /// 用户在确认步骤取消；安装包未保存、未打开。
 final class UpdateDownloadDeclined extends UpdateDownloadOutcome {
   const UpdateDownloadDeclined();
@@ -105,13 +138,17 @@ class UpdateDownloadService {
     UpdateTargetPathResolver? targetPathResolver,
     UpdateOpenLauncher? openLauncher,
     this.timeout = const Duration(minutes: 30),
+    this.idleTimeout = const Duration(seconds: 30),
     this.progressInterval = const Duration(milliseconds: 200),
   }) : _clientFactory = clientFactory ?? HttpClient.new,
        _targetPathResolver = targetPathResolver ?? defaultTargetPath,
        _openLauncher = openLauncher ?? defaultOpen;
 
-  /// 请求建立阶段的超时（响应体流不计时，大文件下载不受限）。
+  /// 请求建立阶段的超时（响应体流使用 [idleTimeout] 监控分片空闲）。
   final Duration timeout;
+
+  /// 响应体流相邻数据块的最大空闲超时。
+  final Duration idleTimeout;
 
   /// 进度回调的最小间隔（完成时总会再发一次）。
   final Duration progressInterval;
@@ -141,28 +178,85 @@ class UpdateDownloadService {
     int? expectedSizeBytes,
     UpdateProgressCallback? onProgress,
     UpdateInstallConfirmer? confirmBeforeInstall,
+    UpdateDownloadCancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled == true) {
+      return const UpdateDownloadCancelled();
+    }
     HttpClient? client;
+    HttpClientRequest? activeRequest;
+    void Function()? unlinkCancel;
     IOSink? sink;
     String? stagingPath;
     try {
       final targetPath = await _targetPathResolver(version);
       final target = File(targetPath);
       await target.parent.create(recursive: true);
-      final staging = File('${target.path}.part');
+      final nonce =
+          '${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 20)}';
+      final staging = File('${target.path}.$nonce.part');
       stagingPath = staging.path;
       await _deleteQuietly(staging);
 
-      client = _clientFactory();
-      final request = await client.getUrl(source).timeout(timeout);
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'GhostModelDeck/$version',
-      );
-      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      final response = await request.close().timeout(timeout);
+      client = _clientFactory()
+        ..connectionTimeout = timeout
+        ..autoUncompress = false;
+      unlinkCancel = cancelToken?.listen(() {
+        activeRequest?.abort();
+        client?.close(force: true);
+      });
+
+      var current = source;
+      late HttpClientResponse response;
+      const maxRedirects = 5;
+      for (var hop = 0; hop <= maxRedirects; hop++) {
+        if (cancelToken?.isCancelled == true) {
+          return const UpdateDownloadCancelled();
+        }
+        final request = await client.getUrl(current).timeout(timeout);
+        activeRequest = request;
+        request.followRedirects = false;
+        request.headers.set(
+          HttpHeaders.userAgentHeader,
+          'GhostModelDeck/$version',
+        );
+        request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+        response = await request.close().timeout(timeout);
+        if (cancelToken?.isCancelled == true) {
+          return const UpdateDownloadCancelled();
+        }
+        if (_isRedirect(response.statusCode)) {
+          if (hop == maxRedirects) {
+            return const UpdateDownloadFailed('下载重定向次数过多');
+          }
+          final location = response.headers.value(HttpHeaders.locationHeader);
+          if (location == null || location.isEmpty) {
+            return const UpdateDownloadFailed('下载重定向缺少目标地址');
+          }
+          final next = current.resolve(location);
+          if (next.scheme != 'https' && next.scheme != 'http') {
+            return const UpdateDownloadFailed('不支持的重定向协议');
+          }
+          if (current.scheme == 'https' && next.scheme != 'https') {
+            return const UpdateDownloadFailed('禁止从 HTTPS 降级重定向到 HTTP');
+          }
+          await response
+              .drain<void>()
+              .timeout(const Duration(seconds: 2), onTimeout: () {})
+              .catchError((_) {});
+          current = next;
+          continue;
+        }
+        break;
+      }
       if (response.statusCode != HttpStatus.ok) {
         return UpdateDownloadFailed('下载失败（HTTP ${response.statusCode}）');
+      }
+      final encoding = response.headers.value(
+        HttpHeaders.contentEncodingHeader,
+      );
+      if (encoding != null && encoding.toLowerCase() != 'identity') {
+        return const UpdateDownloadFailed('服务端返回了压缩内容，无法校验原始安装包字节');
       }
       final total = response.contentLength >= 0
           ? response.contentLength
@@ -174,7 +268,10 @@ class UpdateDownloadService {
       var received = 0;
       final stopwatch = Stopwatch()..start();
       var lastEmitMs = 0;
-      await for (final chunk in response) {
+      await for (final chunk in response.timeout(idleTimeout)) {
+        if (cancelToken?.isCancelled == true) {
+          throw const _UpdateDownloadAborted();
+        }
         sink.add(chunk);
         digestSink.add(chunk);
         received += chunk.length;
@@ -195,6 +292,9 @@ class UpdateDownloadService {
             );
           } catch (_) {}
         }
+      }
+      if (cancelToken?.isCancelled == true) {
+        throw const _UpdateDownloadAborted();
       }
       digestSink.close();
       await sink.flush();
@@ -229,7 +329,6 @@ class UpdateDownloadService {
         return const UpdateDownloadDeclined();
       }
 
-      if (await target.exists()) await target.delete();
       await staging.rename(target.path);
       stagingPath = null;
 
@@ -240,17 +339,35 @@ class UpdateDownloadService {
         sha256Hex: actualSha256,
         openError: openError,
       );
+    } on _UpdateDownloadAborted {
+      return const UpdateDownloadCancelled();
     } on TimeoutException catch (e) {
+      if (cancelToken?.isCancelled == true) {
+        return const UpdateDownloadCancelled();
+      }
       return UpdateDownloadFailed('下载超时', e);
     } on SocketException catch (e) {
+      if (cancelToken?.isCancelled == true) {
+        return const UpdateDownloadCancelled();
+      }
       return UpdateDownloadFailed('网络连接失败', e);
     } on HttpException catch (e) {
+      if (cancelToken?.isCancelled == true) {
+        return const UpdateDownloadCancelled();
+      }
       return UpdateDownloadFailed('网络请求失败', e);
     } on FileSystemException catch (e) {
       return UpdateDownloadFailed('写入安装包失败', e);
     } catch (e) {
+      if (cancelToken?.isCancelled == true) {
+        return const UpdateDownloadCancelled();
+      }
       return UpdateDownloadFailed('下载失败', e);
     } finally {
+      unlinkCancel?.call();
+      if (cancelToken?.isCancelled == true) {
+        activeRequest?.abort();
+      }
       client?.close(force: true);
       try {
         await sink?.close();
@@ -262,6 +379,13 @@ class UpdateDownloadService {
     }
   }
 
+  static bool _isRedirect(int statusCode) =>
+      statusCode == HttpStatus.movedPermanently ||
+      statusCode == HttpStatus.found ||
+      statusCode == HttpStatus.seeOther ||
+      statusCode == HttpStatus.temporaryRedirect ||
+      statusCode == HttpStatus.permanentRedirect;
+
   static Future<void> _deleteQuietly(File file) async {
     try {
       if (await file.exists()) await file.delete();
@@ -269,6 +393,10 @@ class UpdateDownloadService {
       // 清理失败不掩盖原始结果。
     }
   }
+}
+
+class _UpdateDownloadAborted implements Exception {
+  const _UpdateDownloadAborted();
 }
 
 class _DigestCollector implements Sink<Digest> {

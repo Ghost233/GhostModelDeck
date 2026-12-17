@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -194,5 +195,96 @@ void main() {
   test('default target path resolves under ~/Downloads', () {
     final path = UpdateDownloadService.defaultTargetPath('0.2.0');
     expect(path, endsWith('/Downloads/GhostModelDeck-0.2.0.dmg'));
+  });
+
+  test(
+    'triggers idleTimeout on silent stall without deleting existing target',
+    () async {
+      final stallServer = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => stallServer.close(force: true));
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      stallServer.listen((request) async {
+        request.response.bufferOutput = false;
+        request.response.contentLength = 100;
+        request.response.add(utf8.encode('hello'));
+        await request.response.flush();
+        await release.future;
+        try {
+          await request.response.close();
+        } on IOException {
+          // Client closed connection on stall timeout.
+        }
+      });
+
+      final tempDir = await Directory.systemTemp.createTemp('upd-stall-');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final existing = File('${tempDir.path}/GhostModelDeck-0.2.0.dmg');
+      await existing.writeAsString('previous-dmg');
+
+      final svc = UpdateDownloadService(
+        targetPathResolver: (_) => existing.path,
+        idleTimeout: const Duration(milliseconds: 120),
+      );
+      final outcome = await svc.downloadUpdate(
+        source: Uri.parse('http://127.0.0.1:${stallServer.port}/pkg.dmg'),
+        version: '0.2.0',
+        expectedSha256: payloadSha(),
+      );
+      expect(outcome, isA<UpdateDownloadFailed>());
+      expect((outcome as UpdateDownloadFailed).reason, '下载超时');
+      expect(await existing.readAsString(), 'previous-dmg');
+      expect(
+        tempDir.listSync().where((e) => e.path.endsWith('.part')),
+        isEmpty,
+      );
+    },
+  );
+
+  test('cancelToken aborts streaming download cleanly and preserves existing target', () async {
+    final streamServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => streamServer.close(force: true));
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    streamServer.listen((request) async {
+      request.response.bufferOutput = false;
+      request.response.contentLength = 100;
+      request.response.add(utf8.encode('chunk-1'));
+      await request.response.flush();
+      await release.future;
+      try {
+        await request.response.close();
+      } on IOException {
+        // Client closed connection on timeout.
+      }
+    });
+
+    final tempDir = await Directory.systemTemp.createTemp('upd-cancel-');
+    addTearDown(() => tempDir.delete(recursive: true));
+    final existing = File('${tempDir.path}/GhostModelDeck-0.2.0.dmg');
+    await existing.writeAsString('previous-dmg');
+
+    final token = UpdateDownloadCancelToken();
+    final svc = UpdateDownloadService(
+      targetPathResolver: (_) => existing.path,
+      progressInterval: Duration.zero,
+    );
+    final outcome = await svc.downloadUpdate(
+      source: Uri.parse('http://127.0.0.1:${streamServer.port}/pkg.dmg'),
+      version: '0.2.0',
+      expectedSha256: payloadSha(),
+      cancelToken: token,
+      onProgress: (_) => token.cancel(),
+    );
+    expect(outcome, isA<UpdateDownloadCancelled>());
+    expect(await existing.readAsString(), 'previous-dmg');
+    expect(tempDir.listSync().where((e) => e.path.endsWith('.part')), isEmpty);
   });
 }
