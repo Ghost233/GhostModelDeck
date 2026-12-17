@@ -59,6 +59,8 @@ class NativeTextFailure implements DecisionCallFailure {
   String? get rawResponse => null;
 }
 
+const int defaultMaxNativeStreamBytes = 64 * 1024 * 1024;
+
 class NativeTextCall {
   const NativeTextCall(
     this.endpoint,
@@ -66,12 +68,16 @@ class NativeTextCall {
     this.headers,
     this.timeout, {
     this.chatDocument,
+    this.idleTimeout,
+    this.encodedBody,
   });
   final NativeTextEndpoint endpoint;
   final Map<String, Object?> body;
   final Map<String, String> headers;
   final Duration timeout;
   final String? chatDocument;
+  final Duration? idleTimeout;
+  final String? encodedBody;
 
   /// The owning runtime supplies the endpoint, model, authentication and permit.
   Future<void> forward({
@@ -93,8 +99,12 @@ class NativeTextCall {
     if (endpoint == NativeTextEndpoint.chat) client.autoUncompress = false;
     final remove = cancellation.listen(() => client.close(force: true));
     try {
-      Future<void> relay() async {
-        final request = await client.postUrl(address.resolve(endpoint.path));
+      Future<void> sendAndConsume() async {
+        final request = endpoint == NativeTextEndpoint.chat
+            ? await client.postUrl(address.resolve(endpoint.path))
+            : await client
+                  .postUrl(address.resolve(endpoint.path))
+                  .timeout(remaining);
         request.followRedirects = false;
         if (endpoint == NativeTextEndpoint.chat) {
           request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
@@ -114,20 +124,38 @@ class NativeTextCall {
             routed = routed.replaceRange(start, end, nativeModel);
           }
           wire = routed;
+        } else if (encodedBody != null) {
+          final nativeModel = jsonEncode(model);
+          var routed = encodedBody!;
+          final spans = topLevelJsonValueSpans(routed, 'model').toList();
+          if (spans.isEmpty) {
+            wire = encodeGenerationRequest({...body, 'model': model});
+          } else {
+            for (final (start, end) in spans.reversed) {
+              routed = routed.replaceRange(start, end, nativeModel);
+            }
+            wire = routed;
+          }
         } else {
           wire = encodeGenerationRequest({...body, 'model': model});
         }
         final bytes = utf8.encode(wire);
         request.contentLength = bytes.length;
         request.add(bytes);
-        await consume(await request.close(), redact, cancellation);
+        final response = endpoint == NativeTextEndpoint.chat
+            ? await request.close()
+            : await request.close().timeout(remaining);
+        final isSse =
+            response.statusCode == 200 &&
+            response.headers.contentType?.mimeType == 'text/event-stream';
+        if (endpoint == NativeTextEndpoint.chat || isSse) {
+          await consume(response, redact, cancellation);
+        } else {
+          await consume(response, redact, cancellation).timeout(remaining);
+        }
       }
 
-      if (endpoint == NativeTextEndpoint.chat) {
-        await relay();
-      } else {
-        await relay().timeout(remaining);
-      }
+      await sendAndConsume();
       if (cancellation.isCancelled) {
         throw const NativeTextFailure(DecisionFailureKind.cancelled);
       }
@@ -256,9 +284,11 @@ Map<String, Object?> nativeTextBody(
         outputConfig is Map && outputConfig.containsKey('effort');
     if (budget == 0 || effort == 'none' && !requestedEffort) {
       body['thinking'] = {'type': 'disabled'};
-    } else if (budget is int && budget >= 1024 ||
+    } else if (budget == -1) {
+      body['thinking'] = {'type': 'adaptive'};
+    } else if (budget is int && budget > 0 ||
         effort != null && effort != 'none') {
-      body['thinking'] = budget is int && budget >= 1024
+      body['thinking'] = budget is int && budget > 0
           ? {'type': 'enabled', 'budget_tokens': budget}
           : {'type': 'adaptive'};
       if (const {'low', 'medium', 'high', 'xhigh', 'max'}.contains(effort) &&
@@ -329,12 +359,23 @@ Map<String, Object?> nativeTextBody(
 }
 
 /// Bound both complete JSON replies and streams, as the existing Chat reader does.
-Stream<String> nativeTextChunks(HttpClientResponse response) {
+Stream<String> nativeTextChunks(
+  HttpClientResponse response, {
+  int maxBytes = defaultMaxNativeStreamBytes,
+  Duration? idleTimeout,
+}) {
   var size = 0;
-  return response
+  final timed = idleTimeout == null
+      ? response
+      : response.timeout(
+          idleTimeout,
+          onTimeout: (sink) =>
+              sink.addError(TimeoutException('上游响应流空闲超时', idleTimeout)),
+        );
+  return timed
       .map((chunk) {
         size += chunk.length;
-        if (size > 4 * 1024 * 1024) {
+        if (size > maxBytes) {
           throw const NativeTextFailure(DecisionFailureKind.invalidResponse);
         }
         return chunk;
@@ -359,8 +400,8 @@ Map<String, Object?> nativeTextReply(
   }
   for (final key in ['response', 'message']) {
     final item = decoded[key];
-    if (item is Map<String, Object?> && item['model'] is String) {
-      item['model'] = model;
+    if (item is Map<String, Object?>) {
+      if (item['model'] is String) item['model'] = model;
       if (key == 'response' && previousResponseId != null) {
         item['previous_response_id'] = previousResponseId;
       }
@@ -426,6 +467,8 @@ nativeTextEvents(
           );
         }
         fields.add('data: ${jsonEncode(value)}');
+      } else if (data.isNotEmpty) {
+        fields.add('data:');
       }
       if (fields.isNotEmpty) {
         yield (

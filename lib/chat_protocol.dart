@@ -188,7 +188,6 @@ class TextStreamDecoder {
   String? _finish;
   int? _tokens;
   Map<String, Object?>? _usage;
-  bool _hasReasoning = false;
   bool _done = false;
   String get rawResponse => _raw.toString();
 
@@ -198,7 +197,7 @@ class TextStreamDecoder {
     if (data.trim() == '[DONE]') {
       if (_finish == null ||
           (requireUsage && _tokens == null) ||
-          (!_hasReasoning && _text.toString().trim().isEmpty)) {
+          _text.toString().trim().isEmpty) {
         throw const TextProtocolException('文本流缺少实际生成、结束原因或用量');
       }
       _done = true;
@@ -243,9 +242,6 @@ class TextStreamDecoder {
         throw const TextProtocolException('文本流不是 assistant 文本');
       }
       content = text as String?;
-      if (thought is String && thought.trim().isNotEmpty) {
-        _hasReasoning = true;
-      }
       final finish = choice['finish_reason'];
       if (finish != null) {
         if (!['stop', 'length'].contains(finish)) {

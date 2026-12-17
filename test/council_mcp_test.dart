@@ -1383,4 +1383,78 @@ void main() {
       expect(server.state.status, CouncilMcpStatus.running);
     },
   );
+
+  test(
+    'allows localhost Host/Origin and evicts idle stateful MCP sessions',
+    () async {
+      final runtime = await CouncilRuntime.create(
+        modelCount: 1,
+        sourceSystemone: true,
+      );
+      addTearDown(runtime.close);
+      final council = CouncilController(catalog: runtime.catalog);
+      var now = DateTime(2026, 1, 1, 12, 0, 0);
+      final server = CouncilMcpServer(
+        controller: council,
+        port: 0,
+        sessionIdleTtl: const Duration(minutes: 5),
+        maxSessions: 2,
+        clock: () => now,
+      );
+      addTearDown(server.close);
+      await server.start();
+      final port = server.endpoint!.port;
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+
+      Future<(int, String?, Map<String, Object?>?)> postLocalhost(
+        Map<String, Object?> payload, {
+        String? sessionId,
+      }) async {
+        final req = await client.postUrl(
+          Uri.parse('http://localhost:$port/mcp'),
+        );
+        req.headers.set('accept', 'application/json, text/event-stream');
+        req.headers.contentType = ContentType.json;
+        req.headers.set('origin', 'http://localhost:$port');
+        if (sessionId != null) {
+          req.headers.set('mcp-session-id', sessionId);
+        }
+        req.write(jsonEncode(payload));
+        final resp = await req.close();
+        final bodyText = await utf8.decoder.bind(resp).join();
+        final sid = resp.headers.value('mcp-session-id');
+        return (
+          resp.statusCode,
+          sid,
+          bodyText.trim().isEmpty
+              ? null
+              : jsonDecode(bodyText) as Map<String, Object?>,
+        );
+      }
+
+      final init = await postLocalhost({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'initialize',
+        'params': {
+          'protocolVersion': '2025-03-26',
+          'capabilities': {},
+          'clientInfo': {'name': 'test', 'version': '1.0'},
+        },
+      });
+      expect(init.$1, 200);
+      final sid = init.$2;
+      expect(sid, isNotNull);
+
+      // Advance clock past sessionIdleTtl -> next request must get 404.
+      now = now.add(const Duration(minutes: 6));
+      final expired = await postLocalhost({
+        'jsonrpc': '2.0',
+        'id': 2,
+        'method': 'tools/list',
+      }, sessionId: sid);
+      expect(expired.$1, 404);
+    },
+  );
 }

@@ -5,6 +5,7 @@ import 'package:ghost_model_deck/engine_catalog.dart';
 import 'package:ghost_model_deck/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/launch_instances.dart';
 import 'package:ghost_model_deck/model_scenarios.dart';
+import 'package:ghost_model_deck/public_model_names.dart';
 
 import 'fixtures/council_runtime.dart';
 import 'fixtures/decision_gguf.dart';
@@ -171,6 +172,41 @@ void main() {
       expect(scenarios.entries.first.modelName, 'fast-v');
       expect(scenarios.entries[1].modelName, isEmpty);
       expect(runtime.engine.state.instances, isEmpty);
+    },
+  );
+
+  test(
+    'close() still releases names and closes stream if a pending write failed',
+    () async {
+      final runtime = await CouncilRuntime.create(
+        modelCount: 1,
+        sourceSystemone: true,
+      );
+      addTearDown(runtime.close);
+      final names = PublicModelNames();
+      final dir = await Directory('${runtime.root.path}/ro').create();
+      addTearDown(() => Process.run('/bin/chmod', ['755', dir.path]));
+      final scenarios = ModelScenarios(
+        file: File('${dir.path}/scenarios.json'),
+        names: names,
+      );
+      await scenarios.load();
+      await scenarios.save(
+        0,
+        const ModelScenario(displayName: 'Alpha', modelName: 'alpha-alias'),
+      );
+      await Process.run('/bin/chmod', ['555', dir.path]);
+      await expectLater(
+        scenarios.save(
+          1,
+          const ModelScenario(displayName: 'Beta', modelName: 'beta-alias'),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      await Process.run('/bin/chmod', ['755', dir.path]);
+      await scenarios.close();
+      // Re-claiming alpha-alias must succeed because close() released it.
+      names.claim('other', 'alpha-alias');
     },
   );
 }

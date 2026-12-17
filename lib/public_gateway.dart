@@ -157,6 +157,7 @@ class PublicModelRoutes {
   String? get error => _nameStorageError?.toString();
 
   Future<void> _refreshNames() async {
+    if (_instances != null || _closed) return;
     try {
       await load();
       if (_closed) return;
@@ -312,9 +313,7 @@ class PublicModelRoutes {
       final artifactId = entry.id;
       if (entry.router && !isEnabled(artifactId)) continue;
       final ready = _readyInstances(artifactId, requiredCapability);
-      if (entry.router || requiredCapability == RuntimeCapability.embeddings
-          ? ready.length == 1
-          : ready.isNotEmpty) {
+      if (ready.length == 1) {
         entries.add(
           PublicModelEntry(
             publicId: entry.name,
@@ -549,18 +548,24 @@ class PublicGatewayServer {
     this.prefillService,
     this.prefillServiceFactory,
     this.port = defaultPort,
+    this.maxNativeStreamBytes = defaultMaxNativeStreamBytes,
+    this.nativeStreamIdleTimeout,
   }) : assert(prefillService == null || prefillServiceFactory == null);
 
   static const defaultPort = 54841;
   static const ownedRequestHeader = 'x-gmd-owned-jev-request';
   static const _bodyLimit = 100 * 1024 * 1024;
   static const _trackedBodyLimit = 1024 * 1024;
+  static const _maxConcurrentBodyBytes = 256 * 1024 * 1024;
+  static const _bodyReadIdleTimeout = Duration(seconds: 30);
 
   final PublicModelRoutes _routes;
   final JevModels? jevModels;
   final PublicPrefillControl? prefillControl;
   final PublicPrefillService? prefillService;
   final Future<PublicPrefillService> Function()? prefillServiceFactory;
+  final int maxNativeStreamBytes;
+  final Duration? nativeStreamIdleTimeout;
   PublicPrefillService? _managedPrefillService;
   PublicPrefillService? get _prefillService =>
       prefillService ?? _managedPrefillService;
@@ -570,16 +575,19 @@ class PublicGatewayServer {
 
   final _changes = StreamController<PublicGatewayState>.broadcast();
   final _inflight = <_InflightRequest>{};
+  int _inflightBodyBytes = 0;
   final _routedResponses = RoutedResponseHistory();
   HttpServer? _listener;
   Future<void>? _starting;
   Future<void>? _stopping;
   PublicGatewayState _state = PublicGatewayState.stopped;
   String? _error;
+  String? _prefillError;
   bool _sealed = false;
 
   PublicGatewayState get state => _state;
   String? get error => _error;
+  String? get prefillError => _prefillError;
   Uri? get baseUrl {
     final listener = _listener;
     return listener == null
@@ -667,12 +675,17 @@ class PublicGatewayServer {
       await _routes.load();
       await jevModels?.load();
       if (_sealed) throw StateError('公开 API 启动已取消');
+      _prefillError = null;
       if (prefillServiceFactory != null) {
         try {
           _managedPrefillService = await prefillServiceFactory!();
-        } catch (_) {
+        } catch (error) {
           // The ordinary gateway remains available when optional setup fails.
           _managedPrefillService = null;
+          _prefillError = '$error';
+          stderr.writeln(
+            'PublicGatewayServer: prefillServiceFactory failed: $error',
+          );
         }
       }
       if (_sealed) throw StateError('公开 API 启动已取消');
@@ -736,28 +749,36 @@ class PublicGatewayServer {
   Future<void> _stop() async {
     _setState(PublicGatewayState.stopping);
     beginShutdown();
-    final starting = _starting;
-    if (starting != null) {
-      try {
-        await starting;
-      } on _PrefillCleanupFailure {
-        _error = '预填服务收尾失败';
+    try {
+      final starting = _starting;
+      if (starting != null) {
+        try {
+          await starting;
+        } on _PrefillCleanupFailure {
+          _error = '预填服务收尾失败';
+          _setState(PublicGatewayState.failed);
+          rethrow;
+        } catch (_) {}
+      }
+      final listener = _listener;
+      _listener = null;
+      await listener?.close(force: true);
+      if (_inflight.isNotEmpty) {
+        await Future.wait([
+          for (final request in _inflight) request.drained.future,
+        ]);
+      }
+      _routedResponses.clear();
+      await _closeManagedPrefill();
+      _setState(PublicGatewayState.stopped);
+    } catch (_) {
+      if (_state == PublicGatewayState.stopping) {
         _setState(PublicGatewayState.failed);
-        rethrow;
-      } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      _stopping = null;
     }
-    final listener = _listener;
-    _listener = null;
-    await listener?.close(force: true);
-    if (_inflight.isNotEmpty) {
-      await Future.wait([
-        for (final request in _inflight) request.drained.future,
-      ]);
-    }
-    _routedResponses.clear();
-    await _closeManagedPrefill();
-    _stopping = null;
-    _setState(PublicGatewayState.stopped);
   }
 
   Future<void> _closeManagedPrefill() async {
@@ -785,7 +806,12 @@ class PublicGatewayServer {
     _inflight.add(inflight);
     try {
       if (_sealed) {
-        _sendError(request.response, 503, 'service_unavailable', '公开 API 正在停止');
+        await _sendError(
+          request.response,
+          503,
+          'service_unavailable',
+          '公开 API 正在停止',
+        );
         return;
       }
       final authority = request.headers.host ?? '';
@@ -793,7 +819,7 @@ class PublicGatewayServer {
       final boundPort = _listener?.port ?? port;
       if ((authority != '127.0.0.1' && authority != 'localhost') ||
           authorityPort != boundPort) {
-        _sendError(request.response, 403, 'forbidden', '仅允许本机回环访问');
+        await _sendError(request.response, 403, 'forbidden', '仅允许本机回环访问');
         return;
       }
       final path = request.uri.path;
@@ -809,24 +835,24 @@ class PublicGatewayServer {
         if (tokens == null ||
             tokens.length != 1 ||
             tokens.single.contains(',')) {
-          _sendPrefillForbidden(request.response);
+          await _sendPrefillForbidden(request.response);
           return;
         }
         try {
           final view = request.method == 'GET'
               ? await _prefillControl!.status(segments[4], tokens.single)
               : await _prefillControl!.cancel(segments[4], tokens.single);
-          _sendJson(
+          await _sendJson(
             request.response,
             request.method == 'POST' && !view.terminal ? 202 : 200,
             _prefillControl!.toJson(view),
           );
         } on PrefillOperationForbidden {
-          _sendPrefillForbidden(request.response);
+          await _sendPrefillForbidden(request.response);
         } on FormatException {
-          _sendPrefillForbidden(request.response);
+          await _sendPrefillForbidden(request.response);
         } catch (_) {
-          _sendJson(request.response, 503, {
+          await _sendJson(request.response, 503, {
             'error': {
               'code': 'prefill_capability_unconfirmed',
               'type': 'prefill_capability_unconfirmed',
@@ -884,7 +910,7 @@ class PublicGatewayServer {
             'input_modalities': modalities,
           },
         };
-        _sendJson(request.response, 200, {
+        await _sendJson(request.response, 200, {
           'object': 'list',
           'data': [
             for (final entry in nativeModels)
@@ -948,9 +974,14 @@ class PublicGatewayServer {
           ..._routes.capacityModels(),
           ...?jevModels?.capacityModels(),
         ];
-        _sendJson(request.response, 200, {
+        final seenKeys = <String>{};
+        final deduped = <Map<String, Object?>>[
+          for (final row in models)
+            if (seenKeys.add('${row['key']}\u0000${row['type']}')) row,
+        ];
+        await _sendJson(request.response, 200, {
           'source': 'ghost-model-deck',
-          'models': await Future.wait(models.map(prefillCapability)),
+          'models': await Future.wait(deduped.map(prefillCapability)),
         });
         return;
       }
@@ -961,7 +992,7 @@ class PublicGatewayServer {
             'x-gmd-runtime-generation',
           ].any((header) => request.headers[header] != null)) {
         if (_prefillService == null) {
-          _sendJson(request.response, 503, {
+          await _sendJson(request.response, 503, {
             'error': {
               'code': 'prefill_capability_unconfirmed',
               'message': '预填服务暂不可用',
@@ -999,21 +1030,41 @@ class PublicGatewayServer {
         await _embeddings(request, inflight.cancellation);
         return;
       }
-      _sendError(request.response, 404, 'invalid_request_error', '路径不存在');
+      await _sendError(request.response, 404, 'invalid_request_error', '路径不存在');
     } on JevRequestException catch (error) {
-      _sendJson(request.response, error.statusCode, error.toJson());
+      await _sendJson(request.response, error.statusCode, error.toJson());
     } on DecisionProtocolException catch (error) {
-      _sendJson(request.response, 400, {
+      await _sendJson(request.response, 400, {
         'error': {'code': 'invalid_input', 'message': error.message},
       });
     } on EmbeddingProtocolException catch (error) {
-      _sendError(request.response, 400, 'invalid_request_error', error.message);
-    } on FormatException {
-      _sendJson(request.response, 400, {
-        'error': {'code': 'invalid_input', 'message': '请求体不是有效 JSON'},
+      await _sendError(
+        request.response,
+        400,
+        'invalid_request_error',
+        error.message,
+      );
+    } on FormatException catch (error) {
+      await _sendJson(request.response, 400, {
+        'error': {
+          'code': 'invalid_input',
+          'message': error.message.isEmpty ? '请求体不是有效 JSON' : error.message,
+        },
       });
     } on PublicRequestException catch (error) {
-      _sendError(request.response, error.statusCode, error.type, error.message);
+      await _sendError(
+        request.response,
+        error.statusCode,
+        error.type,
+        error.message,
+      );
+    } catch (_) {
+      await _sendError(
+        request.response,
+        500,
+        'internal_error',
+        '公开 API 处理请求失败',
+      );
     } finally {
       _finish(inflight);
     }
@@ -1036,7 +1087,7 @@ class PublicGatewayServer {
     final token = header('x-gmd-operation-token');
     final generation = header('x-gmd-runtime-generation');
     if (id == null || token == null || generation == null) {
-      _sendPrefillForbidden(request.response);
+      await _sendPrefillForbidden(request.response);
       return;
     }
     final PublicPrefillRequest parsed;
@@ -1227,7 +1278,7 @@ class PublicGatewayServer {
       code,
       message,
     );
-    _sendJson(response, codeStatus, body);
+    await _sendJson(response, codeStatus, body);
   }
 
   Future<void> _systemone(
@@ -1246,7 +1297,7 @@ class PublicGatewayServer {
           request.response.persistentConnection = false;
           // Cancelling an unread dart:io request destroys its socket. Finish
           // the bounded rejection first so clients receive the actual 413.
-          _sendJson(
+          await _sendJson(
             request.response,
             413,
             const JevRequestException(
@@ -1297,6 +1348,53 @@ class PublicGatewayServer {
         reply = await operation();
       } on JevRequestException catch (error) {
         reply = (error.statusCode, error.toJson());
+      } on DecisionProtocolException catch (error) {
+        reply = (
+          400,
+          {
+            'error': {
+              'code': 'invalid_input',
+              'type': 'invalid_request_error',
+              'message': error.message,
+            },
+          },
+        );
+      } on EmbeddingProtocolException catch (error) {
+        reply = (
+          400,
+          {
+            'error': {
+              'code': 'invalid_input',
+              'type': 'invalid_request_error',
+              'message': error.message,
+            },
+          },
+        );
+      } on FormatException catch (error) {
+        reply = (
+          400,
+          {
+            'error': {
+              'code': 'invalid_input',
+              'type': 'invalid_request_error',
+              'message': error.message,
+            },
+          },
+        );
+      } on PublicRequestException catch (error) {
+        reply = (
+          error.statusCode,
+          {
+            'error': {'type': error.type, 'message': error.message},
+          },
+        );
+      } catch (_) {
+        reply = (
+          500,
+          {
+            'error': {'type': 'internal_error', 'message': '公开 API 处理请求失败'},
+          },
+        );
       }
       if (!peerClosed()) await _writeSocketJson(socket, reply.$1, reply.$2);
     });
@@ -1336,13 +1434,27 @@ class PublicGatewayServer {
       onDone: disconnected,
       onError: (Object _) => disconnected(),
     );
+    var failed = false;
     try {
       await operation(socket, () => peerClosed);
     } on SocketException {
+      failed = true;
       cancellation.cancel();
+    } catch (_) {
+      failed = true;
+      rethrow;
     } finally {
       await subscription.cancel();
-      socket.destroy();
+      if (!failed && !peerClosed) {
+        try {
+          await socket.flush();
+          await socket.close();
+        } catch (_) {
+          socket.destroy();
+        }
+      } else {
+        socket.destroy();
+      }
     }
   }
 
@@ -1406,7 +1518,11 @@ class PublicGatewayServer {
     var rememberResponse = false;
     String? previousResponseId;
     try {
-      final read = await _readModelBody(request, endpoint: endpoint);
+      final read = await _readModelBody(
+        request,
+        endpoint: endpoint,
+        cancellation: cancellation,
+      );
       if (read == null) return;
       final (input, source) = read;
       final model = input['model'];
@@ -1453,6 +1569,7 @@ class PublicGatewayServer {
           );
         }
       }
+      String? encodedBody;
       if (endpoint == NativeTextEndpoint.responses &&
           target.instancePublicId != null) {
         rememberResponse = input['store'] != false;
@@ -1475,7 +1592,8 @@ class PublicGatewayServer {
             ...history,
             ...RoutedResponseHistory.inputItems(body['input']),
           ];
-          if (utf8.encode(encodeGenerationRequest(body)).length > _bodyLimit) {
+          encodedBody = encodeGenerationRequest(body);
+          if (utf8.encode(encodedBody).length > _bodyLimit) {
             throw const PublicRequestException(
               413,
               'invalid_request_error',
@@ -1517,16 +1635,18 @@ class PublicGatewayServer {
               )
             : const Duration(seconds: 120),
         chatDocument: chatDocument,
+        idleTimeout: nativeStreamIdleTimeout,
+        encodedBody: encodedBody,
       );
     } on PublicRequestException catch (error) {
-      _sendJson(
+      await _sendJson(
         request.response,
         error.statusCode,
         endpoint.errorBody(error.statusCode, error.type, error.message),
       );
       return;
     } on FormatException catch (error) {
-      _sendJson(
+      await _sendJson(
         request.response,
         400,
         endpoint.errorBody(400, 'invalid_request_error', error.message),
@@ -1572,9 +1692,17 @@ class PublicGatewayServer {
                       status != 429);
               return;
             }
-            final chunks = nativeTextChunks(upstream);
-            if (status == 200 &&
-                upstream.headers.contentType?.mimeType == 'text/event-stream') {
+            final isSse =
+                status == 200 &&
+                upstream.headers.contentType?.mimeType == 'text/event-stream';
+            final chunks = nativeTextChunks(
+              upstream,
+              maxBytes: maxNativeStreamBytes,
+              idleTimeout: isSse
+                  ? (nativeStreamIdleTimeout ?? call.timeout)
+                  : null,
+            );
+            if (isSse) {
               final cancelled = permit.whenCancelled.then((_) => false);
               await for (final event in nativeTextEvents(
                 chunks,
@@ -1688,6 +1816,12 @@ class PublicGatewayServer {
       final result = reply;
       if (!peerClosed() && !started && result != null) {
         await _writeSocketJson(socket, result.$1, result.$2);
+      } else if (!peerClosed() &&
+          started &&
+          result != null &&
+          endpoint != NativeTextEndpoint.chat) {
+        socket.write('event: error\ndata: ${jsonEncode(result.$2)}\n\n');
+        await socket.flush();
       }
     });
   }
@@ -1803,7 +1937,7 @@ class PublicGatewayServer {
         builder.add(body.current);
         if (builder.length > _bodyLimit) {
           request.response.persistentConnection = false;
-          _sendError(
+          await _sendError(
             request.response,
             413,
             'invalid_request_error',
@@ -1867,18 +2001,45 @@ class PublicGatewayServer {
   Future<(Map<String, Object?>, String)?> _readModelBody(
     HttpRequest request, {
     NativeTextEndpoint? endpoint,
+    DecisionCancellation? cancellation,
   }) async {
     final builder = BytesBuilder(copy: false);
     final body = StreamIterator<List<int>>(request);
+    var reservedBytes = 0;
+    final cancelled = cancellation?.whenCancelled.then<bool>(
+      (_) => throw const PublicRequestException(409, 'cancelled', '本次调用已取消'),
+    );
     try {
-      while (await body.moveNext()) {
-        builder.add(body.current);
+      while (true) {
+        final next = body.moveNext().timeout(
+          _bodyReadIdleTimeout,
+          onTimeout: () => throw const PublicRequestException(
+            408,
+            'request_timeout',
+            '请求体读取超时',
+          ),
+        );
+        final hasMore = cancelled == null
+            ? await next
+            : await Future.any([next, cancelled]);
+        if (!hasMore) break;
+        final chunk = body.current;
+        if (_inflightBodyBytes + chunk.length > _maxConcurrentBodyBytes) {
+          throw const PublicRequestException(
+            503,
+            'server_busy',
+            '当前并发请求体内存已达上限',
+          );
+        }
+        _inflightBodyBytes += chunk.length;
+        reservedBytes += chunk.length;
+        builder.add(chunk);
         if (builder.length > _bodyLimit) {
           request.response.persistentConnection = false;
           // Cancelling an unread dart:io request destroys its socket. Finish
           // the bounded rejection first so clients receive the actual 413.
           const message = '请求体超过 100MiB 上限';
-          _sendJson(
+          await _sendJson(
             request.response,
             413,
             endpoint?.errorBody(413, 'invalid_request_error', message) ??
@@ -1894,6 +2055,7 @@ class PublicGatewayServer {
         }
       }
     } finally {
+      _inflightBodyBytes -= reservedBytes;
       await body.cancel();
     }
     final Object? decoded;
@@ -1940,28 +2102,26 @@ class PublicGatewayServer {
     );
   }
 
-  void _sendJson(HttpResponse response, int status, Object body) {
+  Future<void> _sendJson(HttpResponse response, int status, Object body) async {
     try {
       response
         ..statusCode = status
         ..headers.contentType = ContentType.json
         ..write(jsonEncode(body));
-      unawaited(response.close().catchError((Object _) {}));
+      await response.close();
     } catch (_) {
       // The peer disconnected before the reply could be written.
     }
   }
 
-  void _sendError(
+  Future<void> _sendError(
     HttpResponse response,
     int status,
     String type,
     String message,
-  ) {
-    _sendJson(response, status, {
-      'error': {'message': message, 'type': type},
-    });
-  }
+  ) => _sendJson(response, status, {
+    'error': {'message': message, 'type': type},
+  });
 
   static const _prefillForbiddenBody = {
     'error': {
@@ -1971,9 +2131,8 @@ class PublicGatewayServer {
     },
   };
 
-  void _sendPrefillForbidden(HttpResponse response) {
-    _sendJson(response, 403, _prefillForbiddenBody);
-  }
+  Future<void> _sendPrefillForbidden(HttpResponse response) =>
+      _sendJson(response, 403, _prefillForbiddenBody);
 
   void _setState(PublicGatewayState state) {
     _state = state;

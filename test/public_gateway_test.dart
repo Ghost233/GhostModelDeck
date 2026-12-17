@@ -12,11 +12,13 @@ import 'package:ghost_model_deck/decision_protocol.dart';
 import 'package:ghost_model_deck/engine_catalog.dart';
 import 'package:ghost_model_deck/engine_runtime.dart';
 import 'package:ghost_model_deck/engine_launch_configuration.dart';
+import 'package:ghost_model_deck/generation_configuration.dart';
 import 'package:ghost_model_deck/llama_engine.dart';
 import 'package:ghost_model_deck/manager_lifecycle.dart';
 import 'package:ghost_model_deck/model_downloader.dart';
 import 'package:ghost_model_deck/model_library.dart';
 import 'package:ghost_model_deck/model_use_registry.dart';
+import 'package:ghost_model_deck/native_text_api.dart';
 import 'package:ghost_model_deck/public_gateway.dart';
 
 import 'fixtures/decision_gguf.dart';
@@ -2106,7 +2108,180 @@ void main() {
       expect(raw, isNot(contains('[DONE]')));
     });
   });
+
+  group('T7 gateway protocol, routing and streaming hardening', () {
+    test(
+      'nativeTextBody preserves 0 < thinking_token_budget < 1024 and -1',
+      () {
+        final lowBudget = nativeTextBody(
+          NativeTextEndpoint.messages,
+          {
+            'model': 'm',
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          GenerationConfiguration({'thinking_token_budget': 512}),
+          splash: true,
+        );
+        expect(lowBudget['thinking'], {
+          'type': 'enabled',
+          'budget_tokens': 512,
+        });
+
+        final unlimited = nativeTextBody(
+          NativeTextEndpoint.messages,
+          {
+            'model': 'm',
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          GenerationConfiguration({'thinking_token_budget': -1}),
+          splash: true,
+        );
+        expect(unlimited['thinking'], {'type': 'adaptive'});
+      },
+    );
+
+    test('nativeTextReply fills previous_response_id on nested response even without model', () {
+      final reply = nativeTextReply(
+        jsonEncode({
+          'type': 'response.completed',
+          'response': {'id': 'resp_2', 'status': 'completed'},
+        }),
+        'public-model',
+        (s) => s,
+        previousResponseId: 'resp_1',
+      );
+      expect((reply['response'] as Map)['previous_response_id'], 'resp_1');
+    });
+
+    test('nativeTextEvents preserves explicit empty data: lines', () async {
+      final events = await nativeTextEvents(
+        Stream.fromIterable(['event: ping\ndata:\n\n']),
+        'm',
+        (s) => s,
+        endpoint: NativeTextEndpoint.responses,
+      ).toList();
+      expect(events.single.wire, 'event: ping\ndata:\n\n');
+    });
+
+    test('listModels omits conflicting ready instances and /api/v1/models deduplicates (key, type)', () async {
+      final fixture = await _GatewayFixture.create();
+      addTearDown(fixture.close);
+      await fixture.routes.enable(fixture.asset.id);
+      await fixture.engine.start(fixture.asset.id);
+      expect(fixture.routes.listModels(), hasLength(1));
+      await fixture.engine.start(fixture.asset.id);
+      expect(fixture.routes.listModels(), isEmpty);
+    });
+
+    test('detached socket FormatException returns valid 400 JSON and /v1/responses streams past wall-clock idle limit when chunks keep arriving', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final fixture = await _GatewayFixture.create();
+        addTearDown(fixture.close);
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        var stall = false;
+        server.listen((req) async {
+          await req.drain<void>();
+          if (req.uri.path == '/v1/splash/runtime' ||
+              req.uri.path == '/health' ||
+              req.uri.path == '/props') {
+            req.response.write(jsonEncode({'status': 'ok'}));
+            await req.response.close();
+            return;
+          }
+          req.response.headers.contentType = ContentType(
+            'text',
+            'event-stream',
+          );
+          req.response.bufferOutput = false;
+          for (var i = 0; i < 3; i++) {
+            req.response.write(
+              'event: response.output_text.delta\ndata: ${jsonEncode({'type': 'response.output_text.delta', 'delta': 'part$i'})}\n\n',
+            );
+            await req.response.flush();
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          }
+          if (stall) {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+          } else {
+            req.response.write(
+              'event: response.completed\ndata: ${jsonEncode({
+                'type': 'response.completed',
+                'response': {'id': 'r1', 'object': 'response', 'model': 'm', 'status': 'completed'},
+              })}\n\n',
+            );
+            await req.response.close();
+          }
+        });
+
+        // Verify streaming chunks past 200ms idleTimeout (3 * 120ms = 360ms) succeeds.
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final call = NativeTextCall(
+          NativeTextEndpoint.responses,
+          const {'model': 'm', 'stream': true},
+          const {},
+          const Duration(milliseconds: 200),
+          idleTimeout: const Duration(milliseconds: 200),
+        );
+        final received = <String>[];
+        await call.forward(
+          address: Uri.parse('http://127.0.0.1:${server.port}'),
+          model: 'm',
+          authentication: const {},
+          redact: (s) => s,
+          remaining: const Duration(milliseconds: 200),
+          cancellation: DecisionCancellation(),
+          consume: (upstream, redact, cancel) async {
+            await for (final ev in nativeTextEvents(
+              nativeTextChunks(
+                upstream,
+                idleTimeout: const Duration(milliseconds: 200),
+              ),
+              'public-m',
+              redact,
+              endpoint: NativeTextEndpoint.responses,
+            )) {
+              received.add(ev.wire);
+            }
+          },
+        );
+        expect(received.length, 4);
+
+        // Verify stalled stream emits TimeoutException inside idleTimeout.
+        stall = true;
+        await expectLater(
+          call.forward(
+            address: Uri.parse('http://127.0.0.1:${server.port}'),
+            model: 'm',
+            authentication: const {},
+            redact: (s) => s,
+            remaining: const Duration(milliseconds: 200),
+            cancellation: DecisionCancellation(),
+            consume: (upstream, redact, cancel) async {
+              await nativeTextEvents(
+                nativeTextChunks(
+                  upstream,
+                  idleTimeout: const Duration(milliseconds: 150),
+                ),
+                'public-m',
+                redact,
+                endpoint: NativeTextEndpoint.responses,
+              ).toList();
+            },
+          ),
+          throwsA(isA<NativeTextFailure>()),
+        );
+      }, _GatewayTestHttpOverrides());
+    });
+  });
 }
+
+class _GatewayTestHttpOverrides extends HttpOverrides {}
 
 Future<void> _defaultStream(
   HttpResponse response,

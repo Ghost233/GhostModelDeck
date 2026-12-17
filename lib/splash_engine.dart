@@ -1341,8 +1341,8 @@ class SplashEngine
     try {
       await _checkedIdentity(run, budget: budget);
       final remaining = budget.remaining;
-      // Chat response deadlines are owned by Splash and the calling client.
-      if (call.endpoint == NativeTextEndpoint.chat) budget.close();
+      // Connection/header/non-SSE/idle timeouts are enforced by NativeTextCall.
+      budget.close();
       await call.forward(
         address: run.endpoint,
         model: run.id,

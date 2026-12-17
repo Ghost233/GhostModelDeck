@@ -31,18 +31,26 @@ class CouncilMcpServer {
     required this.controller,
     this.port = 54842,
     this.observer,
-  });
+    this.sessionIdleTtl = const Duration(minutes: 30),
+    this.maxSessions = 64,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
   static const toolName = 'decide_jev';
   static const batchToolName = 'decide_jev_batch';
   static const discoveryToolName = 'list_jev_models';
   final CouncilController controller;
   final int port;
   final void Function(Map<String, Object?> event)? observer;
+  final Duration sessionIdleTtl;
+  final int maxSessions;
+  final DateTime Function() _clock;
   final _changes = StreamController<CouncilMcpState>.broadcast();
   final _sessions = <String, StreamableHTTPServerTransport>{};
+  final _sessionLastUsed = <String, DateTime>{};
   final _transports = <StreamableHTTPServerTransport>{};
   final _refreshTools = <StreamableHTTPServerTransport, void Function()>{};
   final _inflight = <DecisionCancellation, Future<CallToolResult>>{};
+  final _activeRequests = <Future<void>>{};
   HttpServer? _listener;
   CouncilMcpStatus _status = CouncilMcpStatus.stopped;
   String? _error;
@@ -93,7 +101,13 @@ class CouncilMcpServer {
         await controller.models.load();
         _listener = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
         _status = CouncilMcpStatus.running;
-        _listener!.listen(_handle);
+        _listener!.listen((request) {
+          late final Future<void> tracked;
+          tracked = _handle(request).whenComplete(() {
+            _activeRequests.remove(tracked);
+          });
+          _activeRequests.add(tracked);
+        });
         _publish();
       } catch (error) {
         _status = CouncilMcpStatus.failed;
@@ -117,18 +131,47 @@ class CouncilMcpServer {
     for (final transport in _transports.toList()) {
       await transport.close();
     }
-    await Future.wait(
-      drain.map(
+    await Future.wait([
+      ...drain.map(
         (future) =>
             future.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
       ),
-    );
+      ..._activeRequests,
+    ]);
     _transports.clear();
     _refreshTools.clear();
     _sessions.clear();
+    _sessionLastUsed.clear();
     _status = CouncilMcpStatus.stopped;
     _publish();
   });
+
+  Future<void> _evictSessions({bool reserveSlot = false}) async {
+    final now = _clock();
+    final expired = _sessionLastUsed.entries
+        .where((e) => now.difference(e.value) >= sessionIdleTtl)
+        .map((e) => e.key)
+        .toList();
+    for (final id in expired) {
+      _sessionLastUsed.remove(id);
+      final transport = _sessions.remove(id);
+      if (transport != null) {
+        await transport.close();
+      }
+    }
+    if (reserveSlot && _sessions.length >= maxSessions && maxSessions > 0) {
+      final candidates = _sessionLastUsed.entries.toList()
+        ..sort((a, b) => a.value.compareTo(b.value));
+      while (_sessions.length >= maxSessions && candidates.isNotEmpty) {
+        final oldest = candidates.removeAt(0).key;
+        _sessionLastUsed.remove(oldest);
+        final transport = _sessions.remove(oldest);
+        if (transport != null) {
+          await transport.close();
+        }
+      }
+    }
+  }
 
   Future<void> close() async {
     await stop();
@@ -140,9 +183,15 @@ class CouncilMcpServer {
       final uri = endpoint;
       final host = request.headers.value(HttpHeaders.hostHeader);
       final origin = request.headers.value('origin');
+      final allowedHosts = uri == null
+          ? const <String>{}
+          : {'127.0.0.1:${uri.port}', 'localhost:${uri.port}'};
+      final allowedOrigins = uri == null
+          ? const <String>{}
+          : {'http://127.0.0.1:${uri.port}', 'http://localhost:${uri.port}'};
       if (uri == null ||
-          host != uri.authority ||
-          origin != null && origin != 'http://${uri.authority}') {
+          !allowedHosts.contains(host) ||
+          origin != null && !allowedOrigins.contains(origin)) {
         request.response.statusCode = HttpStatus.forbidden;
         await request.response.close();
         return;
@@ -173,15 +222,24 @@ class CouncilMcpServer {
       if (request.method == 'POST') {
         final bytes = BytesBuilder(copy: false);
         var received = 0;
-        await for (final chunk in request) {
-          received += chunk.length;
-          if (received > 1024 * 1024) {
-            request.response.statusCode = HttpStatus.requestEntityTooLarge;
-            request.response.persistentConnection = false;
-            await request.response.close();
-            return;
+        try {
+          await for (final chunk in request.timeout(
+            const Duration(seconds: 30),
+          )) {
+            received += chunk.length;
+            if (received > 1024 * 1024) {
+              request.response.statusCode = HttpStatus.requestEntityTooLarge;
+              request.response.persistentConnection = false;
+              await request.response.close();
+              return;
+            }
+            bytes.add(chunk);
           }
-          bytes.add(chunk);
+        } on TimeoutException {
+          request.response.statusCode = HttpStatus.requestTimeout;
+          request.response.persistentConnection = false;
+          await request.response.close();
+          return;
         }
         try {
           body = jsonDecode(utf8.decode(bytes.takeBytes()));
@@ -217,6 +275,7 @@ class CouncilMcpServer {
       final modern = version != null && isStatelessProtocolVersion(version);
       final sessionId = request.headers.value('mcp-session-id');
       final initialize = body is Map && body['method'] == 'initialize';
+      await _evictSessions(reserveSlot: !modern && sessionId == null);
       StreamableHTTPServerTransport transport;
       var transient = false;
       if (!modern && sessionId != null) {
@@ -226,6 +285,7 @@ class CouncilMcpServer {
           await request.response.close();
           return;
         }
+        _sessionLastUsed[sessionId] = _clock();
         transport = existing;
       } else {
         if (!modern && !initialize) {
@@ -239,18 +299,33 @@ class CouncilMcpServer {
             sessionIdGenerator: modern ? () => null : _newId,
             onsessioninitialized: modern
                 ? null
-                : (id) => _sessions[id] = created,
+                : (id) {
+                    _sessions[id] = created;
+                    _sessionLastUsed[id] = _clock();
+                  },
             enableJsonResponse: true,
             enableDnsRebindingProtection: true,
-            allowedHosts: const {'127.0.0.1'},
-            allowedOrigins: {'http://${uri.authority}'},
+            allowedHosts: const {'127.0.0.1', 'localhost'},
+            allowedOrigins: {
+              'http://127.0.0.1:${uri.port}',
+              'http://localhost:${uri.port}',
+            },
           ),
         );
         final mcp = _createProtocol(created);
+        final protocolClose = mcp.server.onclose;
         mcp.server.onclose = () {
           _transports.remove(created);
           _refreshTools.remove(created);
-          _sessions.removeWhere((_, value) => identical(value, created));
+          final removedIds = _sessions.entries
+              .where((e) => identical(e.value, created))
+              .map((e) => e.key)
+              .toList();
+          for (final id in removedIds) {
+            _sessions.remove(id);
+            _sessionLastUsed.remove(id);
+          }
+          protocolClose?.call();
         };
         transport = created;
         _transports.add(transport);
@@ -263,9 +338,6 @@ class CouncilMcpServer {
         return;
       }
       try {
-        if (body is Map && body['method'] == 'tools/list') {
-          _refreshTools[transport]?.call();
-        }
         await runZoned(
           () => transport.handleRequest(request, body),
           zoneValues: {_protocolKey: version},
@@ -386,6 +458,12 @@ confidence 描述分布形状，不代表正确率。
 
     refreshTools();
     _refreshTools[transport] = refreshTools;
+    final sub = controller.models.changes.listen((_) => refreshTools());
+    final prevClose = mcp.server.onclose;
+    mcp.server.onclose = () {
+      unawaited(sub.cancel());
+      prevClose?.call();
+    };
     // Application validation preserves structured failures, including bad input.
     mcp.server.setRequestHandler<JsonRpcCallToolRequest>(
       'tools/call',
@@ -477,6 +555,11 @@ confidence 描述分布形状，不代表正确率。
       payload = {
         'error': {'code': 'invalid_input', 'message': error.message},
       };
+    } catch (error) {
+      failed = true;
+      payload = {
+        'error': {'code': 'internal_error', 'message': '$error'},
+      };
     }
     return CallToolResult(
       content: [TextContent(text: jsonEncode(payload))],
@@ -486,9 +569,32 @@ confidence 描述分布形状，不代表正确率。
   }
 
   Future<CallToolResult> _discover(Map<String, dynamic> args) async {
-    if (args.isNotEmpty) {
+    try {
+      if (args.isNotEmpty) {
+        final payload = {
+          'error': {'code': 'invalid_input', 'message': '模型发现不接受参数'},
+        };
+        return CallToolResult(
+          content: [TextContent(text: jsonEncode(payload))],
+          structuredContent: payload,
+          isError: true,
+        );
+      }
+      await controller.models.load();
+      await controller.modelRouters?.load().catchError((Object _) {});
       final payload = {
-        'error': {'code': 'invalid_input', 'message': '模型发现不接受参数'},
+        'object': 'list',
+        'data': [
+          for (final m in controller.models.discoverableModels) m.toJson(),
+        ],
+      };
+      return CallToolResult(
+        content: [TextContent(text: jsonEncode(payload))],
+        structuredContent: payload,
+      );
+    } catch (error) {
+      final payload = {
+        'error': {'code': 'internal_error', 'message': '$error'},
       };
       return CallToolResult(
         content: [TextContent(text: jsonEncode(payload))],
@@ -496,18 +602,6 @@ confidence 描述分布形状，不代表正确率。
         isError: true,
       );
     }
-    await controller.models.load();
-    await controller.modelRouters?.load().catchError((Object _) {});
-    final payload = {
-      'object': 'list',
-      'data': [
-        for (final m in controller.models.discoverableModels) m.toJson(),
-      ],
-    };
-    return CallToolResult(
-      content: [TextContent(text: jsonEncode(payload))],
-      structuredContent: payload,
-    );
   }
 
   Future<void> _rpcError(HttpRequest request, int code, String message) async {

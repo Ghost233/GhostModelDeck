@@ -1182,20 +1182,27 @@ class JevModels {
         .where(
           (s) =>
               s.seat.engine.id == binding.engineId &&
-              s.seat.instance.asset.id == binding.artifactId,
+              s.seat.instance.asset.id == binding.artifactId &&
+              (binding.instanceId == null ||
+                  instances == null ||
+                  instances!
+                      .runsFor(binding.instanceId!)
+                      .any((r) => r.id == s.seat.instance.id)),
         )
         .firstOrNull;
     if (opinion == null) {
+      final matched = unavailable.where((s) {
+        final b = s['binding'] as Map;
+        return b['artifact_id'] == binding.artifactId &&
+            b['engine_id'] == binding.engineId &&
+            b['instance_id'] == binding.instanceId;
+      }).firstOrNull;
       return {
         'binding': binding.toJson(),
         'instance_id': null,
         'generation': null,
         'status': 'not_ready',
-        'error': unavailable.singleWhere(
-          (s) =>
-              (s['binding'] as Map)['artifact_id'] == binding.artifactId &&
-              (s['binding'] as Map)['engine_id'] == binding.engineId,
-        )['error'],
+        'error': matched?['error'],
         'dispatched': false,
         'request': null,
         'request_body': null,

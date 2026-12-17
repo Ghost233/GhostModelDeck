@@ -1473,7 +1473,7 @@ class LlamaEngine
       await _fail(running, error.message);
       throw LlamaRequestException(
         error.message,
-        kind: DecisionFailureKind.notReady,
+        kind: DecisionFailureKind.failed,
       );
     } finally {
       ioTrace?.seal();
@@ -1707,7 +1707,7 @@ class LlamaEngine
       await _fail(running, error.message);
       throw LlamaRequestException(
         error.message,
-        kind: DecisionFailureKind.notReady,
+        kind: DecisionFailureKind.failed,
       );
     } finally {
       _release(running, permit);
@@ -1828,7 +1828,7 @@ class LlamaEngine
       await _fail(running, error.message);
       throw LlamaRequestException(
         error.message,
-        kind: DecisionFailureKind.notReady,
+        kind: DecisionFailureKind.failed,
       );
     } finally {
       _release(running, permit);

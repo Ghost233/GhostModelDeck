@@ -1143,6 +1143,63 @@ void main() {
     expect(runtime.engine.state.instances.single.activeRequests, 0);
     expect(runtime.io.killedChildren, 0);
   });
+
+  test(
+    'debug: true with two bindings on the same model and engine does not crash',
+    () async {
+      final runtime = await CouncilRuntime.create(
+        modelCount: 1,
+        sourceSystemone: true,
+      );
+      addTearDown(runtime.close);
+      final instances = LaunchInstances(
+        catalog: runtime.catalog,
+        file: File('${runtime.root.path}/instances.json'),
+      );
+      addTearDown(instances.close);
+      final asset = runtime.library.state.artifacts.single;
+      final i1 = await instances.save(
+        name: 'Seat 1',
+        artifactId: asset.id,
+        engineId: EngineCatalog.officialId,
+        configuration: EngineLaunchConfiguration(),
+      );
+      final i2 = await instances.save(
+        name: 'Seat 2',
+        artifactId: asset.id,
+        engineId: EngineCatalog.officialId,
+        configuration: EngineLaunchConfiguration(),
+      );
+      final council = CouncilController(
+        catalog: runtime.catalog,
+        launchInstances: instances,
+      );
+      await council.models.save(
+        JevModelDefinition.council(
+          name: 'dup-debug',
+          seats: [
+            JevModelBinding(
+              artifactId: asset.id,
+              engineId: EngineCatalog.officialId,
+              instanceId: i1.id,
+            ),
+            JevModelBinding(
+              artifactId: asset.id,
+              engineId: EngineCatalog.officialId,
+              instanceId: i2.id,
+            ),
+          ],
+          timeout: const Duration(seconds: 5),
+        ),
+      );
+      // Neither instance is running, so both end up in `unavailable`.
+      // Previously `unavailable.singleWhere(...)` threw StateError: Too many elements.
+      await expectLater(
+        council.models.decide('dup-debug', _mixed(), debug: true),
+        throwsA(isA<JevRequestException>()),
+      );
+    },
+  );
 }
 
 DecisionBatchRequest _mixed({String state = 'mixed'}) => DecisionBatchRequest(

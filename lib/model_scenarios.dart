@@ -191,11 +191,19 @@ class ModelScenarios {
     return operation;
   }
 
-  Future<void> close() async {
+  Future<void>? _closing;
+
+  Future<void> close() => _closing ??= _close();
+
+  Future<void> _close() async {
     if (_closed) return;
     _closed = true;
-    await _operations;
-    await _loading;
+    try {
+      await _operations;
+    } catch (_) {}
+    try {
+      await _loading;
+    } catch (_) {}
     for (var i = 0; i < _entries.length; i++) {
       names.release('scenario:$i', _entries[i].modelName);
     }
