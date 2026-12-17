@@ -11,8 +11,6 @@ import 'package:ghost_model_deck/engine_runtime.dart';
 import 'package:ghost_model_deck/llama_engine.dart';
 import 'package:ghost_model_deck/jev_debug.dart';
 import 'package:ghost_model_deck/model_library.dart';
-import 'package:ghost_model_deck/startlux_readout.dart';
-import 'package:ghost_model_deck/startlux_runtime.dart';
 
 import 'fixtures/decision_gguf.dart';
 import 'fixtures/engine_archive.dart';
@@ -114,7 +112,7 @@ void main() {
   );
 
   test('normal startup does not attach a model readout or manufacture typed evidence', () async {
-    final harness = await _Harness.create(readout: true);
+    final harness = await _Harness.create();
     addTearDown(harness.close);
     final instance = await harness.engine.start(harness.asset.id);
     expect(
@@ -127,8 +125,6 @@ void main() {
       ]),
     );
     expect(instance.typedEvidence, isEmpty);
-    expect(harness.sidecar, isNull);
-    expect(harness.readoutRequests, 0);
     expect(harness.io.nativeTypedRequests, 0);
     expect(harness.io.textRequests, 0);
     expect(instance.decisionEndpoint, instance.endpoint);
@@ -188,13 +184,12 @@ void main() {
   });
 
   test('explicit native Chinese decisions use UTF8 Content-Length without startup probes', () async {
-    final harness = await _Harness.create(readout: true);
+    final harness = await _Harness.create();
     addTearDown(harness.close);
     harness.io.successfulNativeTyped = true;
     harness.io.requireContentLength = true;
     final instance = await harness.engine.start(harness.asset.id);
     expect(harness.io.nativeTypedWire, isEmpty);
-    expect(harness.sidecar, isNull);
     final trace = DecisionIOTrace();
     final result = await harness.engine.decideBatch(
       instance.id,
@@ -220,13 +215,12 @@ void main() {
     expect(frame['transfer'], isNull);
     expect(trace.toJson()['request_body'], text);
     expect(trace.toJson()['http_status'], 200);
-    expect(harness.readoutRequests, 0);
   });
 
   test(
     'native exit revokes declared interfaces without starting a readout',
     () async {
-      final harness = await _Harness.create(readout: true);
+      final harness = await _Harness.create();
       addTearDown(harness.close);
       final instance = await harness.engine.start(harness.asset.id);
       final failed = harness.engine.changes.firstWhere(
@@ -239,7 +233,6 @@ void main() {
       await harness.io.child!.exitUnexpectedly(17);
       await failed.timeout(const Duration(seconds: 5));
       expect(harness.io.child!.ended.isCompleted, isTrue);
-      expect(harness.sidecar, isNull);
       expect(harness.engine.runtimeInstances.single.capabilities, isEmpty);
       expect(harness.engine.runtimeInstances.single.capacity, isNull);
       await expectLater(
@@ -261,7 +254,7 @@ void main() {
   );
 
   test('failed native shutdown retains its residual owner until explicit stop succeeds', () async {
-    final harness = await _Harness.create(readout: true);
+    final harness = await _Harness.create();
     addTearDown(harness.close);
     final instance = await harness.engine.start(harness.asset.id);
     harness.io.child!.remainingKillFailures = 1;
@@ -281,7 +274,6 @@ void main() {
       throwsA(isA<LibraryException>()),
     );
     await harness.engine.stop(instance.id);
-    expect(harness.sidecar, isNull);
     expect(harness.io.child!.ended.isCompleted, isTrue);
     expect(harness.engine.hasLiveInstances, isFalse);
     expect(
@@ -298,7 +290,7 @@ void main() {
     test(
       'native identity failure before readiness retains ${failedCleanup ? 'failed' : 'normal'} cleanup ownership',
       () async {
-        final harness = await _Harness.create(readout: true);
+        final harness = await _Harness.create();
         addTearDown(harness.close);
         harness.io.invalidIdentity = true;
         harness.io.identityRequested = Completer<void>();
@@ -325,7 +317,6 @@ void main() {
         expect(instance.acceptingRequests, isFalse);
         expect(instance.capabilities, isEmpty);
         expect(instance.capacity, isNull);
-        expect(harness.sidecar, isNull);
         expect(harness.io.nativeTypedRequests, 0);
         expect(harness.io.textRequests, 0);
         if (failedCleanup) {
@@ -353,7 +344,7 @@ void main() {
     test(
       'native failure after readiness retains ${failedCleanup ? 'failed' : 'normal'} cleanup ownership',
       () async {
-        final harness = await _Harness.create(readout: true);
+        final harness = await _Harness.create();
         addTearDown(harness.close);
         final instance = await harness.engine.start(harness.asset.id);
         if (failedCleanup) {
@@ -375,7 +366,6 @@ void main() {
         expect(observed.acceptingRequests, isFalse);
         expect(observed.capabilities, isEmpty);
         expect(observed.capacity, isNull);
-        expect(harness.sidecar, isNull);
         if (failedCleanup) {
           expect(observed.hasLiveProcess, isTrue);
           expect(harness.engine.hasLiveInstances, isTrue);
@@ -397,12 +387,11 @@ void main() {
   }
 
   test('typed proofs are explicit and malformed score results do not become startup evidence', () async {
-    final harness = await _Harness.create(readout: true);
+    final harness = await _Harness.create();
     addTearDown(harness.close);
     harness.io.successfulNativeTyped = true;
     harness.io.rejectScore = true;
     final instance = await harness.engine.start(harness.asset.id);
-    expect(harness.sidecar, isNull);
     expect(harness.io.nativeTypedRequests, 0);
     expect(instance.typedEvidence, isEmpty);
     await expectLater(
@@ -525,23 +514,11 @@ class _Harness {
   final LibraryArtifact asset;
   final _NativeIO io;
   final LlamaEngine engine;
-  _ReadoutChild? sidecar;
-  int readoutRequests = 0;
-  final readoutWire = <Map<String, Object?>>[];
 
   static Future<_Harness> create({
     bool? sourceSystemone,
-    bool readout = false,
     bool embedding = false,
-    bool rejectScore = false,
-    bool requireContentLength = false,
     bool invalidEmbedding = false,
-    bool badReadiness = false,
-    int failReadoutKills = 0,
-    Future<void>? readoutReadiness,
-    Completer<void>? readoutSpawned,
-    Completer<Object>? starterFailureObserved,
-    Future<void>? starterFailureDelivery,
   }) async {
     final root = await Directory.systemTemp.createTemp(
       'gmd-llama-capabilities-',
@@ -580,96 +557,6 @@ class _Harness {
         sha256: sha256.convert(bytes).toString(),
         sizeBytes: bytes.length,
       ),
-      startStartluxReadout: readout
-          ? (artifact, native, alias, generation, cancellation) async {
-              final factory = StartluxReadoutFactory(
-                StartluxPreparedRuntime(
-                  pythonPath: '/fixture/python',
-                  fingerprint: 'fixture-runtime',
-                  provenance: {'boundary': 'process fixture'},
-                  reused: true,
-                ),
-                cacheRoot: Directory('${root.path}/readout'),
-                assets: (path) => File(path).readAsBytes(),
-                spawn: (executable, arguments) async {
-                  final server = await HttpServer.bind(
-                    InternetAddress.loopbackIPv4,
-                    0,
-                  );
-                  final child = _ReadoutChild(
-                    server,
-                    alias,
-                    generation,
-                    badReadiness: badReadiness,
-                    remainingKillFailures: failReadoutKills,
-                    readiness: readoutReadiness,
-                  );
-                  harness.sidecar = child;
-                  readoutSpawned?.complete();
-                  server.listen((request) async {
-                    expect(request.uri.path, '/v1/systemone');
-                    final bytes = await request.fold<List<int>>(
-                      [],
-                      (all, chunk) => all..addAll(chunk),
-                    );
-                    final text = utf8.decode(bytes);
-                    final length = request.headers.contentLength;
-                    final transfer = request.headers.value(
-                      HttpHeaders.transferEncodingHeader,
-                    );
-                    harness.readoutWire.add({
-                      'bytes': List<int>.unmodifiable(bytes),
-                      'text': text,
-                      'length': length,
-                      'transfer': transfer,
-                    });
-                    if (requireContentLength &&
-                        (length != bytes.length || transfer != null)) {
-                      request.response.statusCode = HttpStatus.lengthRequired;
-                      request.response.write(
-                        'readout requires explicit UTF8 Content-Length',
-                      );
-                      await request.response.close();
-                      return;
-                    }
-                    final body = jsonDecode(text) as Map;
-                    expect(body['model'], alias);
-                    final questions = body['questions'] as Map;
-                    harness.readoutRequests++;
-                    request.response.write(
-                      jsonEncode({
-                        'model': alias,
-                        'answers':
-                            rejectScore &&
-                                questions.values.any(
-                                  (q) => q['type'] == 'score',
-                                )
-                            ? {}
-                            : typedAnswers(questions),
-                        'usage': {'input_tokens': 4, 'output_tokens': 0},
-                      }),
-                    );
-                    await request.response.close();
-                  });
-                  return child;
-                },
-              );
-              try {
-                return await factory.start(
-                  nativeEndpoint: native,
-                  alias: alias,
-                  generation: generation,
-                  cancellation: cancellation,
-                );
-              } catch (error, stack) {
-                starterFailureObserved?.complete(error);
-                // Control this external process-start boundary's error delivery;
-                // no application controller state or inference is replaced.
-                await starterFailureDelivery;
-                Error.throwWithStackTrace(error, stack);
-              }
-            }
-          : null,
     );
     harness = _Harness(root, library, asset, io, engine);
     await engine.install(verifiedArchive: archive);
@@ -677,14 +564,6 @@ class _Harness {
   }
 
   Future<void> close() async {
-    // A failing test may leave the external process fixture unclaimed. Release
-    // only this harness-owned peer, then let the production owner drain itself.
-    final child = sidecar;
-    if (child != null && !child.ended.isCompleted) {
-      child.remainingKillFailures = 0;
-      child.kill(ProcessSignal.sigterm);
-      await child.ended.future.timeout(const Duration(seconds: 5));
-    }
     io.child?.remainingKillFailures = 0;
     await engine.stopManaged();
     engine.close();
@@ -866,45 +745,6 @@ class _NativeChild implements EngineChild {
     if (remainingKillFailures > 0) {
       remainingKillFailures--;
       throw StateError('native stop denied');
-    }
-    server.close(force: true).then((_) {
-      if (!ended.isCompleted) ended.complete(0);
-    });
-    return true;
-  }
-}
-
-class _ReadoutChild implements StartluxReadoutProcess {
-  _ReadoutChild(
-    this.server,
-    String alias,
-    int generation, {
-    bool badReadiness = false,
-    this.remainingKillFailures = 0,
-    Future<void>? readiness,
-  }) : stdout = Stream.fromFuture(
-         (readiness ?? Future<void>.value()).then(
-           (_) => utf8.encode(
-             '${jsonEncode({'status': 'ready', 'model': badReadiness ? 'foreign-alias' : alias, 'generation': generation, 'pin': StartluxReadoutFactory.authorPin, 'port': server.port})}\n',
-           ),
-         ),
-       );
-  final HttpServer server;
-  int remainingKillFailures;
-  final ended = Completer<int>();
-  @override
-  final Stream<List<int>> stdout;
-  @override
-  Stream<List<int>> get stderr => const Stream.empty();
-  @override
-  int get pid => 18477;
-  @override
-  Future<int> get exited => ended.future;
-  @override
-  bool kill(ProcessSignal signal) {
-    if (remainingKillFailures > 0) {
-      remainingKillFailures--;
-      throw StateError('sidecar stop denied');
     }
     server.close(force: true).then((_) {
       if (!ended.isCompleted) ended.complete(0);

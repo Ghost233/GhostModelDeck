@@ -53,8 +53,6 @@ import 'model_use_registry.dart';
 import 'runtime_monitor_page.dart';
 import 'sdk_service.dart';
 import 'settings_page.dart';
-import 'startlux_readout.dart';
-import 'startlux_runtime.dart';
 import 'software_update_pane.dart';
 import 'update_checker.dart';
 import 'update_download_service.dart';
@@ -94,9 +92,6 @@ class _ManagerShellState extends State<_ManagerShell>
   late final DownloadTaskController _downloads;
   late final ModelUseRegistry _useRegistry;
   late final LlamaEngine _officialEngine;
-  late final StartluxRuntime _startluxRuntime;
-  StartluxReadoutFactory? _startluxReadoutFactory;
-  Future<void> _startluxPreparation = Future.value();
   late final OmlxEngine _omlxEngine;
   late final EngineCatalog _engines;
   late final LaunchInstances _instances;
@@ -146,17 +141,12 @@ class _ManagerShellState extends State<_ManagerShell>
       preferences: _preferences,
     );
     _useRegistry = ModelUseRegistry(_library);
-    _startluxRuntime = StartluxRuntime(
-      Directory('${_settings.file.parent.path}/startlux-runtime'),
-      assets: _loadStartluxAsset,
-    );
     _officialEngine = LlamaEngine(
       library: _library,
       installationDirectory: Directory(
         '${_settings.file.parent.path}/engines/llama.cpp',
       ),
       useRegistry: _useRegistry,
-      startStartluxReadout: _startStartluxReadout,
       release: mainlineLlamaRelease,
       installationId: EngineCatalog.officialId,
     );
@@ -177,7 +167,6 @@ class _ManagerShellState extends State<_ManagerShell>
       omlxEngine: _omlxEngine,
       useRegistry: _useRegistry,
       registryFile: File('${_settings.file.parent.path}/engines.json'),
-      startStartluxReadout: _startStartluxReadout,
       sourceBuilder: EngineSourceBuilder(
         Directory('${_settings.file.parent.path}/engines/source'),
       ),
@@ -311,17 +300,11 @@ class _ManagerShellState extends State<_ManagerShell>
   /// 明确退出的完整收尾；失败可由下一次退出重试，已完成的步骤不重复执行。
   Future<List<String>> _shutDownServices() async {
     _shuttingDown = true;
-    _startluxRuntime.cancelPreparation();
     final failures = <String>[];
     try {
       await _lifecycle.shutdown();
     } catch (error) {
       failures.add('服务收尾：$error');
-    }
-    try {
-      await _startluxRuntime.close();
-    } catch (error) {
-      failures.add('StartLux 运行时收尾：$error');
     }
     return failures;
   }
@@ -343,46 +326,6 @@ class _ManagerShellState extends State<_ManagerShell>
     if (_shuttingDown) return;
     final failures = await _shutDownServices();
     exit(failures.isEmpty ? 0 : 1);
-  }
-
-  Future<StartluxReadout?> _startStartluxReadout(
-    LibraryArtifact asset,
-    Uri nativeEndpoint,
-    String alias,
-    int generation,
-    DecisionCancellation cancellation,
-  ) async {
-    if (!asset.hasStartluxReadout) return null;
-    // Several engine installations share one preparation owner. The caller
-    // retains the real failure; the tail only admits the next preparation.
-    final preparation = _startluxPreparation.then(
-      (_) => _startluxRuntime.prepare(cancellation),
-    );
-    _startluxPreparation = preparation.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
-    final runtime = await preparation;
-    var factory = _startluxReadoutFactory;
-    if (factory == null || factory.runtime.fingerprint != runtime.fingerprint) {
-      factory = StartluxReadoutFactory(
-        runtime,
-        cacheRoot: Directory('${_settings.file.parent.path}/startlux-readout'),
-        assets: _loadStartluxAsset,
-      );
-      _startluxReadoutFactory = factory;
-    }
-    return factory.start(
-      nativeEndpoint: nativeEndpoint,
-      alias: alias,
-      generation: generation,
-      cancellation: cancellation,
-    );
-  }
-
-  Future<Uint8List> _loadStartluxAsset(String name) async {
-    final data = await rootBundle.load(name);
-    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   }
 
   /// 应用内展示的当前版本必须来自包信息（Info.plist），不硬编码。
@@ -544,17 +487,6 @@ class _ManagerShellState extends State<_ManagerShell>
     unawaited(_benchmarks.store.close().catchError((Object _) {}));
     unawaited(_benchmarkResources.close().catchError((Object _) {}));
     unawaited(_benchmarkGameWork.close().catchError((Object _) {}));
-    unawaited(
-      _startluxRuntime.close().catchError((Object error, StackTrace stack) {
-        FlutterError.reportError(
-          FlutterErrorDetails(
-            exception: error,
-            stack: stack,
-            context: ErrorDescription('收尾 StartLux 运行时准备'),
-          ),
-        );
-      }),
-    );
     // Explicit native shutdown awaits the original failure via ManagerLifecycle.
     unawaited(_downloader.close().catchError((Object _) {}));
     _mcp.close();

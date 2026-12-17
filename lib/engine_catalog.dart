@@ -184,7 +184,6 @@ class EngineCatalog {
     this.embeddingEngine,
     this.omlxEngine,
     this.releaseClient,
-    this.startStartluxReadout,
     this.sourceBuilder,
     this.splashIO,
     required this.useRegistry,
@@ -254,7 +253,6 @@ class EngineCatalog {
       [standardId, embeddingId].contains(id) && !_managed.containsKey(id)
       ? officialId
       : id;
-  final StartluxReadoutStarter? startStartluxReadout;
   final EngineSourceBuilder? sourceBuilder;
   Iterable<EngineRuntime> get runtimes => {
     ..._providers,
@@ -898,7 +896,6 @@ class EngineCatalog {
     Map<String, Object?>? sourceBuild,
   }) {
     final provider = LlamaEngine(
-      startStartluxReadout: startStartluxReadout,
       library: library,
       installationDirectory: File(location.path).parent,
       io: io,

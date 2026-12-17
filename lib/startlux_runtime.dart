@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'engine_runtime.dart';
+import 'managed_process_runner.dart';
 
 class StartluxRuntimeCancelled implements Exception {
   const StartluxRuntimeCancelled();
@@ -71,9 +72,6 @@ class StartluxRuntime {
       "import json,platform,sys;print(json.dumps({'version':platform.python_version(),'system':platform.system(),'machine':platform.machine(),'executable':sys.executable}))";
   static const _packagesCode =
       "import importlib.metadata,json;print(json.dumps(sorted([{'name':d.metadata['Name'],'version':d.version} for d in importlib.metadata.distributions()],key=lambda x:x['name'].lower())))";
-  // A new session confines all ensurepip/pip descendants to this owned group.
-  static const _sessionCode =
-      'import os,sys;os.setsid();os.execv(sys.executable,[sys.executable,*sys.argv[1:]])';
 
   final Directory cacheRoot;
   final Future<Uint8List> Function(String) assets;
@@ -498,16 +496,7 @@ class StartluxRuntime {
     }
   }
 
-  Future<bool> _isDeadProcess(int targetPid) async {
-    try {
-      final result = await Process.run('/bin/kill', ['-0', '$targetPid']);
-      if (result.exitCode == 0) return false;
-      final err = result.stderr.toString();
-      return err.contains('No such process') || err.contains('ESRCH');
-    } catch (_) {
-      return false;
-    }
-  }
+  Future<bool> _isDeadProcess(int targetPid) => isProcessDead(targetPid);
 
   Future<bool> _isOwnedIncompleteCache() async {
     for (final name in ['.owner-in-progress.json', 'owner.json']) {
@@ -594,7 +583,7 @@ class StartluxRuntime {
     DecisionCancellation token,
   ) => _run(
     python,
-    ['-I', '-B', '-c', _sessionCode, '-I', '-B', ...args],
+    wrapPythonInNewSession(['-I', '-B', ...args]),
     token,
     group: true,
   );
@@ -616,51 +605,37 @@ class StartluxRuntime {
       ..['PYTHONNOUSERSITE'] = '1'
       ..['PIP_CONFIG_FILE'] = '/dev/null'
       ..['PIP_NO_CACHE_DIR'] = '1';
-    final process = await Process.start(
-      executable,
-      args,
-      environment: environment,
-      includeParentEnvironment: false,
-    );
-    final stdout = process.stdout.transform(utf8.decoder).join();
-    final stderr = process.stderr.transform(utf8.decoder).join();
-    void terminate(ProcessSignal signal) {
-      if (group) Process.killPid(-process.pid, signal);
-      process.kill(signal);
-    }
-
-    final release = token.listen(() => terminate(ProcessSignal.sigterm));
     try {
-      final result = await Future.any<Object>([
-        process.exitCode,
-        token.whenCancelled.then((_) => const StartluxRuntimeCancelled()),
-      ]).timeout(const Duration(minutes: 20));
-      if (result is StartluxRuntimeCancelled) throw result;
-      final output = await stdout;
-      final error = await stderr;
-      if (result != 0) {
+      final result = await runManagedProcess(
+        executable,
+        args,
+        timeout: const Duration(minutes: 20),
+        environment: environment,
+        includeParentEnvironment: false,
+        cancellation: token,
+        gracePeriod: const Duration(seconds: 5),
+        killTimeout: null,
+        drainTimeout: const Duration(seconds: 2),
+        allowMalformedUtf8: true,
+        signalProcess: group
+            ? (pid, signal) {
+                Process.killPid(-pid, signal);
+                Process.killPid(pid, signal);
+              }
+            : null,
+      );
+      if (result.exitCode != 0) {
         throw ProcessException(
           executable,
           args,
-          '$output\n$error',
-          result as int,
+          '${result.stdout}\n${result.stderr}',
+          result.exitCode,
         );
       }
       _check(token);
-      return output;
-    } catch (_) {
-      terminate(ProcessSignal.sigterm);
-      try {
-        await process.exitCode.timeout(const Duration(seconds: 5));
-      } on TimeoutException {
-        terminate(ProcessSignal.sigkill);
-        await process.exitCode;
-      }
-      await stdout;
-      await stderr;
-      rethrow;
-    } finally {
-      release();
+      return result.stdout;
+    } on ManagedProcessCancelled {
+      throw const StartluxRuntimeCancelled();
     }
   }
 

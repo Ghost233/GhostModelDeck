@@ -91,7 +91,8 @@ class LlmPlayground {
     DecisionCancellation? cancellation,
     Duration timeout = const Duration(seconds: 120),
   }) async {
-    final client = HttpClient();
+    final client = HttpClient()
+      ..connectionTimeout = timeout > Duration.zero ? timeout : null;
     final stopped = Completer<void>();
     var timedOut = false;
     Timer? deadline;
@@ -193,7 +194,8 @@ class LlmPlayground {
     Duration timeout = const Duration(seconds: 120),
   }) async {
     final watch = Stopwatch()..start();
-    final client = HttpClient();
+    final client = HttpClient()
+      ..connectionTimeout = timeout > Duration.zero ? timeout : null;
     Map<String, Object?>? requestBody;
     String? sentBody;
     int? status;

@@ -10,7 +10,10 @@ import 'engine_parameter_recognition.dart';
 import 'ephemeral_port_allocator.dart';
 import 'engine_runtime.dart';
 import 'engine_logs.dart';
+import 'local_inference_http_client.dart';
+import 'managed_process_runner.dart';
 import 'native_text_api.dart';
+import 'runtime_lifecycle_coordinator.dart';
 import 'engine_launch_configuration.dart';
 import 'launch_argument_text.dart';
 import 'llama_engine.dart';
@@ -24,539 +27,8 @@ import 'jev_debug.dart';
 import 'runtime_monitor.dart';
 import 'splash_operation_client.dart';
 
-class SplashEngineException implements Exception {
-  const SplashEngineException(this.message);
-  final String message;
-  @override
-  String toString() => message;
-}
-
-class SplashRequestException extends SplashEngineException
-    implements DecisionCallFailure {
-  const SplashRequestException(
-    super.message, {
-    required this.kind,
-    this.rawResponse,
-  });
-  @override
-  final DecisionFailureKind kind;
-  @override
-  final String? rawResponse;
-}
-
-enum SplashInstallationKind { source, packaged }
-
-class SplashInstallation {
-  SplashInstallation({
-    required this.kind,
-    required this.root,
-    required this.python,
-    required this.moduleRoot,
-    required this.nativeBinary,
-    required this.observedVersion,
-    required this.pythonVersion,
-    required this.pythonPrefix,
-    required this.help,
-    this.helpError,
-    this.verified = false,
-    this.supportsSystemone = false,
-    required Map<String, String> fingerprints,
-  }) : fingerprints = Map.unmodifiable(fingerprints);
-
-  final SplashInstallationKind kind;
-  final Directory root;
-  final File python;
-  final Directory moduleRoot;
-  final File nativeBinary;
-  final String observedVersion;
-  final String pythonVersion;
-  final String pythonPrefix;
-  final bool supportsSystemone;
-  final String help;
-  final String? helpError;
-  // Current I/O observation only; never restored from JSON.
-  final bool verified;
-  final Map<String, String> fingerprints;
-
-  EngineParameterRecognition get recognition => helpError != null
-      ? EngineParameterRecognition.builtIn(
-          family: EngineFamily.splash,
-          version: observedVersion,
-          executablePath: python.path,
-          contentFingerprint: sha256
-              .convert(utf8.encode(jsonEncode(fingerprints)))
-              .toString(),
-          notice: helpError,
-        )
-      : EngineParameterRecognition.fromHelp(
-          help,
-          family: EngineFamily.splash,
-          version: observedVersion,
-          executablePath: python.path,
-          contentFingerprint: sha256
-              .convert(utf8.encode(jsonEncode(fingerprints)))
-              .toString(),
-        );
-
-  Map<String, Object?> toJson() => {
-    'kind': kind.name,
-    'root': root.path,
-    'python': python.path,
-    'module_root': moduleRoot.path,
-    'native_binary': nativeBinary.path,
-    'observed_version': observedVersion,
-    'python_version': pythonVersion,
-    'python_prefix': pythonPrefix,
-    'supports_systemone': supportsSystemone,
-    'help': help,
-    'help_error': helpError,
-    'fingerprints': fingerprints,
-  };
-
-  factory SplashInstallation.fromJson(Object? value) {
-    final row = _object(value, 'Splash installation');
-    if (row.containsKey('supports_systemone') &&
-        row['supports_systemone'] is! bool) {
-      throw const FormatException('Splash 原生接口声明无效');
-    }
-    final kind = switch (row['kind']) {
-      'source' => SplashInstallationKind.source,
-      'packaged' => SplashInstallationKind.packaged,
-      _ => throw const FormatException('Splash installation kind无效'),
-    };
-    final hashes = _hashes(row['fingerprints'], allowEmpty: true);
-    final root = _path(row['root']);
-    final python = _path(row['python']);
-    final native = _path(row['native_binary']);
-    if (_path(row['module_root']) != root ||
-        python !=
-            '$root/${kind == SplashInstallationKind.source ? '.venv/bin/python' : 'python/bin/python3'}' ||
-        native !=
-            '$root/${kind == SplashInstallationKind.source ? 'build/splash' : 'engine/splash'}') {
-      throw const FormatException('Splash source/Python/native身份不完整或路径不符');
-    }
-    return SplashInstallation(
-      kind: kind,
-      root: Directory(_path(row['root'])),
-      python: File(_path(row['python'])),
-      moduleRoot: Directory(_path(row['module_root'])),
-      nativeBinary: File(native),
-      observedVersion: _string(row['observed_version']),
-      pythonVersion: _string(row['python_version']),
-      pythonPrefix: _path(row['python_prefix']),
-      supportsSystemone: row['supports_systemone'] == true,
-      help: _string(row['help'], empty: true),
-      helpError: row['help_error'] == null ? null : _string(row['help_error']),
-      fingerprints: hashes,
-    );
-  }
-}
-
-class SplashModelBinding {
-  SplashModelBinding({
-    required this.artifactId,
-    required this.assembly,
-    required this.tokenizer,
-    required this.nativeModel,
-    String? assemblyModel,
-    required this.family,
-    required this.targetFormat,
-    required Map<String, String> sourceHashes,
-    required Map<String, int> sourceSizes,
-    required Map<String, String> roles,
-  }) : assemblyModel = assemblyModel ?? nativeModel,
-       sourceHashes = Map.unmodifiable(sourceHashes),
-       sourceSizes = Map.unmodifiable(sourceSizes),
-       roles = Map.unmodifiable(roles);
-
-  final String artifactId;
-  final Directory assembly;
-  final Directory tokenizer;
-  final String nativeModel;
-  final String assemblyModel;
-  final String family;
-  final String targetFormat;
-  final Map<String, String> sourceHashes;
-  final Map<String, int> sourceSizes;
-  final Map<String, String> roles;
-  bool get hasVision => roles.keys.any((role) => role.startsWith('vision/'));
-
-  Map<String, Object?> toJson() => {
-    'artifact_id': artifactId,
-    'assembly': assembly.path,
-    'tokenizer': tokenizer.path,
-    'native_model': nativeModel,
-    'assembly_model': assemblyModel,
-    'family': family,
-    'target_format': targetFormat,
-    'source_hashes': sourceHashes,
-    'source_sizes': sourceSizes,
-    'roles': roles,
-  };
-
-  factory SplashModelBinding.fromJson(Object? value) {
-    final row = _object(value, 'Splash binding');
-    final format = _string(row['target_format']);
-    if (!['gguf', 'mlx-affine'].contains(format)) {
-      throw const FormatException('Splash target format无效');
-    }
-    final hashes = _hashes(row['source_hashes']);
-    final sizes = <String, int>{};
-    for (final entry in _object(row['source_sizes'], 'Splash sizes').entries) {
-      if (!hashes.containsKey(entry.key) ||
-          entry.value is! int ||
-          (entry.value as int) < 0) {
-        throw const FormatException('Splash source size无效');
-      }
-      sizes[entry.key] = entry.value as int;
-    }
-    if (sizes.length != hashes.length) {
-      throw const FormatException('Splash source sizes不完整');
-    }
-    final roles = <String, String>{};
-    for (final entry in _object(row['roles'], 'Splash roles').entries) {
-      if (entry.key.startsWith('/') || entry.key.split('/').contains('..')) {
-        throw const FormatException('Splash role无效');
-      }
-      final path = _path(entry.value);
-      if (!hashes.containsKey(path)) {
-        throw const FormatException('Splash role身份缺失');
-      }
-      roles[entry.key] = path;
-    }
-    if (!roles.containsKey('model.json') ||
-        (roles.keys.any((p) => p.startsWith('draft/')) &&
-            (!roles.containsKey('draft/config.json') ||
-                !roles.keys.any(
-                  (p) =>
-                      p.startsWith('draft/') &&
-                      (p.endsWith('.safetensors') || p.endsWith('.gguf')),
-                ))) ||
-        !roles.containsKey('config.json') ||
-        !roles.keys.any((p) => p.startsWith('target/')) ||
-        !roles.keys.any((p) => p.startsWith('tokenizer/'))) {
-      throw const FormatException('Splash binding不完整');
-    }
-    return SplashModelBinding(
-      artifactId: _string(row['artifact_id']),
-      assembly: Directory(_path(row['assembly'])),
-      tokenizer: Directory(_path(row['tokenizer'])),
-      nativeModel: _string(row['native_model']),
-      assemblyModel: _string(row['assembly_model'] ?? row['native_model']),
-      family: _string(row['family']),
-      targetFormat: format,
-      sourceHashes: hashes,
-      sourceSizes: sizes,
-      roles: roles,
-    );
-  }
-}
-
-abstract interface class SplashProcessIO implements EngineProcessIO {
-  Future<bool> groupAlive(int ownedParentPid);
-  Future<void> signalOwnedGroup(int ownedParentPid, ProcessSignal signal);
-}
-
-class NativeSplashProcessIO extends NativeEngineProcessIO
-    implements SplashProcessIO {
-  final _groups = <int>{};
-
-  @override
-  Future<EngineChild> start(String executable, List<String> arguments) async {
-    final child = await super.start(executable, arguments);
-    if (arguments.any(
-      (argument) =>
-          argument.startsWith('# Ghost Model Deck Splash owned group\n'),
-    )) {
-      _groups.add(child.pid);
-    }
-    return child;
-  }
-
-  void _requireOwned(int pid) {
-    if (!_groups.contains(pid)) {
-      throw const SplashEngineException('不是本模块创建的Splash进程组');
-    }
-  }
-
-  @override
-  Future<bool> groupAlive(int ownedParentPid) async {
-    _requireOwned(ownedParentPid);
-    final result = await super.run('/bin/kill', [
-      '-0',
-      '--',
-      '-$ownedParentPid',
-    ], timeout: const Duration(seconds: 5));
-    if (result.exitCode == 0) return true;
-    if (result.stderr.toLowerCase().contains('no such process')) {
-      _groups.remove(ownedParentPid);
-      return false;
-    }
-    throw SplashEngineException('Splash进程组状态未知：${result.stderr}');
-  }
-
-  @override
-  Future<void> signalOwnedGroup(
-    int ownedParentPid,
-    ProcessSignal signal,
-  ) async {
-    _requireOwned(ownedParentPid);
-    final result = await super.run('/bin/kill', [
-      '-${signal.signalNumber}',
-      '--',
-      '-$ownedParentPid',
-    ], timeout: const Duration(seconds: 5));
-    if (result.exitCode != 0 &&
-        !result.stderr.toLowerCase().contains('no such process')) {
-      throw SplashEngineException('Splash进程组停止失败：${result.stderr}');
-    }
-  }
-}
-
-class SplashEngineState {
-  SplashEngineState({
-    required this.installation,
-    required this.recognition,
-    required List<RuntimeInstance> instances,
-    this.error,
-  }) : instances = List.unmodifiable(instances);
-  final LlamaInstallationStatus installation;
-  final EngineParameterRecognition recognition;
-  final List<RuntimeInstance> instances;
-  final String? error;
-}
-
-List<String> _splashApiKeys(List<String> arguments) {
-  final keys = <String>[];
-  for (var index = 0; index < arguments.length; index++) {
-    final argument = arguments[index];
-    final separator = argument.indexOf('=');
-    final name = separator < 0 ? argument : argument.substring(0, separator);
-    // argparse accepts an unambiguous long-option prefix.
-    if (!name.startsWith('--') ||
-        name.length <= 2 ||
-        !'--api-key'.startsWith(name)) {
-      continue;
-    }
-    if (separator >= 0) {
-      keys.add(argument.substring(separator + 1));
-    } else if (index + 1 < arguments.length) {
-      keys.add(arguments[++index]);
-    }
-  }
-  return List.unmodifiable(keys);
-}
-
-class _SharedSplashPreparation {
-  _SharedSplashPreparation(this.future, this.cancellation);
-  final Future<SplashModelBinding> future;
-  final DecisionCancellation cancellation;
-  int waiters = 0;
-}
-
-class _SplashRun {
-  _SplashRun(
-    this.id,
-    this.binding,
-    this.command,
-    this.generation,
-    this.endpoint,
-    this.version,
-    this.asset,
-    this.supportsSystemone,
-    this.binarySha256,
-    this.recognition,
-  ) : apiKeys = _splashApiKeys(command.arguments);
-  final EngineParameterRecognition recognition;
-  final List<String> apiKeys;
-  String? get apiKey => apiKeys.lastOrNull;
-  Map<String, String> get headers => {
-    if (apiKey != null) HttpHeaders.authorizationHeader: 'Bearer $apiKey',
-  };
-  String safe(String value) =>
-      sealDebugJson({
-            'credentials': [
-              for (final key in apiKeys) {'api_key': key},
-            ],
-            'message': value,
-          })['message']
-          as String;
-  DrafterCheck? actualDrafter;
-  String? compactStatus;
-  bool temporaryTest = false;
-  String? launchInstanceId;
-  int? launchRevision;
-  final String id;
-  final LibraryArtifact asset;
-  final bool supportsSystemone;
-  final String? binarySha256;
-  RuntimeCapacity? capacity;
-  bool textGeneration = true;
-  int? inferenceConcurrency;
-  List<String>? inputModalities;
-  final SplashModelBinding binding;
-  final EngineLaunchCommand command;
-  final int generation;
-  final Uri endpoint;
-  final String version;
-  EngineChild? child;
-  int? exit;
-  String? serverId;
-  int? transportEpoch;
-  String? responseModel;
-  String? error;
-  RuntimeInstanceStatus status = RuntimeInstanceStatus.starting;
-  bool groupLive = false;
-  final cancellation = DecisionCancellation();
-  final requests = <_SplashPermit>{};
-  final stderr = StringBuffer();
-  Future<void>? stopping;
-
-  void appendStderr(List<int> bytes) {
-    final text = utf8.decode(bytes, allowMalformed: true);
-    if (text.isEmpty) return;
-    if (stderr.length + text.length <= 65536) {
-      stderr.write(text);
-      return;
-    }
-    final combined = '${stderr.toString()}$text';
-    final keep = combined.length > 65536
-        ? combined.substring(combined.length - 65536)
-        : combined;
-    stderr
-      ..clear()
-      ..write(keep);
-  }
-
-  RuntimeInstance snapshot() => RuntimeInstance(
-    id: id,
-    artifactId: binding.artifactId,
-    status: status,
-    generation: generation,
-    activeRequests: requests.length,
-    acceptingRequests:
-        status == RuntimeInstanceStatus.ready && !cancellation.isCancelled,
-    hasLiveProcess: groupLive,
-    temporaryTest: temporaryTest,
-    launchInstanceId: launchInstanceId,
-    launchRevision: launchRevision,
-    capacity: status == RuntimeInstanceStatus.ready ? capacity : null,
-    inferenceConcurrency: inferenceConcurrency,
-    inputModalities: status == RuntimeInstanceStatus.ready
-        ? inputModalities
-        : null,
-    capabilities: status == RuntimeInstanceStatus.ready
-        ? {
-            if (textGeneration) RuntimeCapability.textGeneration,
-            if (supportsSystemone) ...{
-              RuntimeCapability.choiceProbability,
-              RuntimeCapability.scoreProbability,
-              RuntimeCapability.noulScalar,
-            },
-          }
-        : {},
-    error: error == null ? null : safe(error!),
-  );
-}
-
-class _SplashPermit {
-  final cancellation = DecisionCancellation();
-  final done = Completer<void>();
-  void Function()? remove;
-}
-
-class _SplashDecisionInstance implements DecisionInstance {
-  _SplashDecisionInstance(this.run);
-  final _SplashRun run;
-  @override
-  String get id => run.id;
-  @override
-  LibraryArtifact get asset => run.asset;
-  @override
-  Uri get endpoint => run.endpoint;
-  @override
-  int? get pid => run.child?.pid;
-  @override
-  int get generation => run.generation;
-  @override
-  bool get decisionReady =>
-      run.snapshot().acceptingRequests &&
-      run.supportsSystemone &&
-      run.groupLive;
-  @override
-  Set<RuntimeCapability> get decisionCapabilities =>
-      run.snapshot().capabilities;
-  @override
-  RuntimeCapacity? get capacity => run.capacity;
-  @override
-  int? get maxDecisionConcurrentRequests => run.capacity?.slotCount;
-  @override
-  String? get binarySha256 => run.binarySha256;
-  @override
-  String? get nativeAlias => run.responseModel;
-  @override
-  Map<String, Object?> get decisionSourceIdentity => {
-    'kind': 'native_systemone',
-    'family': 'splash',
-    'native_model': run.binding.nativeModel,
-    'endpoint': run.endpoint.resolve('/v1/systemone').toString(),
-  };
-  @override
-  EngineLaunchCommand get launchCommand => run.command;
-}
-
-class _SplashBudget {
-  _SplashBudget(this.limit, this.cancellation) {
-    _timer = Timer(limit > Duration.zero ? limit : Duration.zero, () {
-      if (!cancellation.isCancelled) {
-        timedOut = true;
-        cancellation.cancel();
-      }
-    });
-  }
-  final Duration limit;
-  final DecisionCancellation cancellation;
-  final watch = Stopwatch()..start();
-  late final Timer _timer;
-  bool timedOut = false;
-  Duration get remaining {
-    if (!cancellation.isCancelled && watch.elapsed >= limit) {
-      timedOut = true;
-      cancellation.cancel();
-    }
-    if (cancellation.isCancelled) throw terminal;
-    return limit - watch.elapsed;
-  }
-
-  SplashRequestException get terminal => SplashRequestException(
-    timedOut ? 'Splash请求超时' : 'Splash请求已取消',
-    kind: timedOut
-        ? DecisionFailureKind.timedOut
-        : DecisionFailureKind.cancelled,
-  );
-  Future<T> wait<T>(Future<T> Function() operation) async {
-    final left = remaining;
-    try {
-      return await Future.any<T>([
-        operation().timeout(left),
-        cancellation.whenCancelled.then<T>((_) => throw terminal),
-      ]);
-    } on TimeoutException {
-      timedOut = true;
-      cancellation.cancel();
-      throw terminal;
-    } catch (error) {
-      if (cancellation.isCancelled) throw terminal;
-      rethrow;
-    }
-  }
-
-  void close() => _timer.cancel();
-}
-
-class _SplashLoading implements Exception {
-  const _SplashLoading();
-}
+part 'splash_engine_models.dart';
+part 'splash_engine_binding.dart';
 
 class SplashEngine
     implements
@@ -596,19 +68,22 @@ class SplashEngine
   final Future<void> Function(SplashModelBinding binding) saveBinding;
   final SplashProcessIO io;
   final Map<String, SplashModelBinding> _bindings;
-  Future<void> _operations = Future.value();
-  final _startupJobs = <Future<RuntimeInstance>>{};
-  final _startupById = <String, Future<void>>{};
+  final _queue = SerialOperationQueue();
+  final _startups = TrackedJobSet<String, RuntimeInstance>();
   final _modelPreparations = <String, _SharedSplashPreparation>{};
-  final _preparationJobs = <Future<SplashModelBinding>>{};
+  final _preparations = TrackedJobSet<String, SplashModelBinding>();
   final _drafterChecks = <String, DrafterCheck>{};
   final _runs = <String, _SplashRun>{};
   final _preparing = <SplashModelBinding>{};
   final _changes = StreamController<SplashEngineState>.broadcast();
   int _generation = 0;
-  bool _shuttingDown = false;
-  int _startEpoch = 0;
-  int _admissionHolds = 0;
+  final _lifecycle = RuntimeLifecycleCoordinator(
+    cacheShutdownSuccess: false,
+    cacheRecycleSuccess: false,
+  );
+  bool get _shuttingDown => _lifecycle.isShuttingDown;
+  int get _startEpoch => _lifecycle.epoch;
+  int get _admissionHolds => _lifecycle.isStartAdmissionHeld ? 1 : 0;
   String? _error;
   SplashEngineState get state => SplashEngineState(
     installation: _error == null && _installationVerified
@@ -623,7 +98,7 @@ class SplashEngine
   List<RuntimeInstance> get runtimeInstances =>
       List.unmodifiable(_runs.values.map((run) => run.snapshot()));
   bool get hasLiveInstances =>
-      _startupJobs.isNotEmpty ||
+      _startups.hasActiveJobs ||
       _runs.values.any(
         (run) => run.groupLive || run.status == RuntimeInstanceStatus.starting,
       );
@@ -953,7 +428,7 @@ class SplashEngine
       return Future.error(const SplashEngineException('Splash启动准入已关闭'));
     }
     final epoch = _startEpoch;
-    final operation = _operations.then((_) async {
+    final operation = _queue.runAfterCurrent(() async {
       if (_shuttingDown) throw const SplashEngineException('Splash正在退出');
       final activation = configuration.formValues['--activations'];
       final recognition = _installation.recognition;
@@ -1008,7 +483,7 @@ class SplashEngine
           (asset) => asset.id == artifactId,
         );
         final startupDone = Completer<void>();
-        _startupById[id] = startupDone.future;
+        _startups.trackDone(id, startupDone.future);
         late _SplashRun run;
         PortReservation? portReservation;
         try {
@@ -1096,15 +571,13 @@ class SplashEngine
                 if (run.exit != null && run.stderr.isEmpty) {
                   await Future<void>.delayed(const Duration(milliseconds: 20));
                 }
-                final lower = run.stderr.toString().toLowerCase();
                 if (portAttempt < 2 &&
                     run.exit != null &&
                     !_shuttingDown &&
                     !(cancellation?.isCancelled ?? false) &&
                     !run.cancellation.isCancelled &&
                     epoch == _startEpoch &&
-                    (lower.contains('address already in use') ||
-                        lower.contains('eaddrinuse'))) {
+                    isAddressInUseLog(run.stderr.toString())) {
                   addressInUseExit = true;
                   break;
                 }
@@ -1204,7 +677,6 @@ class SplashEngine
           );
         } finally {
           portReservation?.release();
-          _startupById.remove(id);
           if (!startupDone.isCompleted) startupDone.complete();
         }
       } finally {
@@ -1212,23 +684,10 @@ class SplashEngine
         await _syncUses();
       }
     });
-    _startupJobs.add(operation);
-    unawaited(
-      operation.then<void>(
-        (_) => _startupJobs.remove(operation),
-        onError: (Object _, StackTrace _) => _startupJobs.remove(operation),
-      ),
-    );
-    return operation;
+    return _startups.track(operation);
   }
 
-  Future<void> _awaitStartupJobs() async {
-    await Future.wait(
-      _startupJobs.toList().map(
-        (job) => job.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
-      ),
-    );
-  }
+  Future<void> _awaitStartupJobs() => _startups.drainAll();
 
   _SplashRun _admit(String id) {
     final run = _runs[id];
@@ -1244,10 +703,10 @@ class SplashEngine
     return run;
   }
 
-  _SplashPermit _permit(_SplashRun run, DecisionCancellation? external) {
-    final permit = _SplashPermit();
-    permit.remove = external?.listen(permit.cancellation.cancel);
+  RequestPermit _permit(_SplashRun run, DecisionCancellation? external) {
+    final permit = RequestPermit(external);
     if (permit.cancellation.isCancelled) {
+      permit.dispose();
       throw const SplashRequestException(
         'Splash请求已取消',
         kind: DecisionFailureKind.cancelled,
@@ -1258,10 +717,12 @@ class SplashEngine
     return permit;
   }
 
-  void _release(_SplashRun run, _SplashPermit permit) {
-    permit.remove?.call();
-    if (!run.requests.remove(permit)) return;
-    if (!permit.done.isCompleted) permit.done.complete();
+  void _release(_SplashRun run, RequestPermit permit) {
+    if (!run.requests.remove(permit)) {
+      permit.dispose();
+      return;
+    }
+    permit.dispose();
     _publish();
   }
 
@@ -1441,44 +902,35 @@ class SplashEngine
     ioTrace?.bindOwnerCredentials(run.apiKeys);
     final budget = _SplashBudget(timeout, permit.cancellation);
     final watch = Stopwatch()..start();
-    final client = HttpClient();
-    final remove = permit.cancellation.listen(() => client.close(force: true));
-    final removeStop = run.cancellation.listen(() => client.close(force: true));
     String? raw;
     try {
-      client.connectionTimeout = budget.remaining;
       await _checkedIdentity(run, budget: budget);
-      final http = await budget.wait(
-        () => client.postUrl(run.endpoint.resolve('/v1/systemone')),
-      );
-      run.headers.forEach(http.headers.set);
-      http.headers.contentType = ContentType.json;
       final body = jsonEncode(request.toSystemone(model: run.id));
-      final bytes = utf8.encode(body);
-      http.contentLength = bytes.length;
-      http.add(bytes);
       ioTrace?.sent(body);
-      final response = await budget.wait(http.close);
-      raw = await budget.wait(() async {
-        final bytes = <int>[];
-        await for (final chunk in response) {
-          if (bytes.length + chunk.length > decisionMaxResponseBytes) {
-            throw const DecisionProtocolException('typed 响应超出字节上限');
-          }
-          bytes.addAll(chunk);
-        }
-        return utf8.decode(bytes);
-      });
-      ioTrace?.received(raw!, response.statusCode);
+      final response = await sendLocalHttpRequest(
+        method: 'POST',
+        uri: run.endpoint.resolve('/v1/systemone'),
+        headers: run.headers,
+        encodedJsonBody: body,
+        timeout: budget.remaining,
+        maxResponseBytes: decisionMaxResponseBytes,
+        cancellations: [
+          run.cancellation,
+          permit.cancellation,
+          budget.cancellation,
+        ],
+      );
+      raw = response.body;
+      ioTrace?.received(raw, response.statusCode);
       if (response.statusCode != 200) {
         throw SplashRequestException(
           'Splash 原生决策 HTTP ${response.statusCode}',
           kind: DecisionFailureKind.failed,
-          rawResponse: run.safe(raw!),
+          rawResponse: run.safe(raw),
         );
       }
       final result = DecisionBatchResult.parse(
-        raw!,
+        raw,
         request,
         expectedModel: run.responseModel!,
         elapsed: watch.elapsed,
@@ -1508,9 +960,6 @@ class SplashEngine
       );
     } finally {
       ioTrace?.seal();
-      remove();
-      removeStop();
-      client.close(force: true);
       budget.close();
       _release(run, permit);
     }
@@ -1522,36 +971,11 @@ class SplashEngine
     TextRequest request, {
     Duration timeout = const Duration(seconds: 30),
     DecisionCancellation? cancellation,
-  }) {
-    final cancelled = DecisionCancellation();
-    final work = Completer<void>();
-    late StreamController<TextStreamEvent> events;
-    events = StreamController<TextStreamEvent>(
-      onListen: () {
-        final remove = cancellation?.listen(cancelled.cancel);
-        unawaited(
-          _streamInto(instanceId, request, timeout, cancelled, events.add).then(
-            (_) {
-              remove?.call();
-              work.complete();
-              unawaited(events.close());
-            },
-            onError: (Object error, StackTrace stack) {
-              remove?.call();
-              if (events.hasListener) events.addError(error, stack);
-              work.complete();
-              unawaited(events.close());
-            },
-          ),
-        );
-      },
-      onCancel: () {
-        cancelled.cancel();
-        return work.future;
-      },
-    );
-    return events.stream;
-  }
+  }) => createCancellableEventStream<TextStreamEvent>(
+    externalCancellation: cancellation,
+    pump: (emit, streamCancel, _) =>
+        _streamInto(instanceId, request, timeout, streamCancel, emit),
+  );
 
   Future<void> _streamInto(
     String instanceId,
@@ -1563,9 +987,6 @@ class SplashEngine
     final run = _admit(instanceId);
     final permit = _permit(run, cancellation);
     final budget = _SplashBudget(timeout, permit.cancellation);
-    final client = HttpClient()..connectionTimeout = timeout;
-    final remove = permit.cancellation.listen(() => client.close(force: true));
-    final removeStop = run.cancellation.listen(() => client.close(force: true));
     try {
       await _checkedIdentity(run, budget: budget);
       if (permit.cancellation.isCancelled) {
@@ -1574,45 +995,41 @@ class SplashEngine
           kind: DecisionFailureKind.cancelled,
         );
       }
-      final http = await budget.wait(
-        () => client.postUrl(run.endpoint.resolve('/v1/chat/completions')),
-      );
-      run.headers.forEach(http.headers.set);
-      http.headers.contentType = ContentType.json;
-      final body = utf8.encode(
-        request.encodeChat(model: run.id, stream: true, splash: true),
-      );
-      http.contentLength = body.length;
-      http.add(body);
-      final response = await budget.wait(http.close);
-      if (response.statusCode != 200) {
-        throw SplashEngineException('Splash文本流失败：${response.statusCode}');
-      }
-      final result = await budget.wait(() async {
-        final decoder = TextStreamDecoder(expectedModel: run.responseModel!);
-        final data = <String>[];
-        await for (final line
-            in response
-                .cast<List<int>>()
-                .transform(utf8.decoder)
-                .transform(const LineSplitter())) {
+      final decoder = TextStreamDecoder(expectedModel: run.responseModel!);
+      await streamLocalSse(
+        uri: run.endpoint.resolve('/v1/chat/completions'),
+        headers: run.headers,
+        encodedJsonBody: request.encodeChat(
+          model: run.id,
+          stream: true,
+          splash: true,
+        ),
+        totalTimeout: budget.remaining,
+        idleTimeout: timeout,
+        maxTotalBytes: 4 * 1024 * 1024,
+        requireEventStream: false,
+        allowTrailingEventWithoutBlankLine: false,
+        cancellations: [
+          run.cancellation,
+          permit.cancellation,
+          budget.cancellation,
+        ],
+        onHttpError: (statusCode, _) =>
+            throw SplashEngineException('Splash文本流失败：$statusCode'),
+        onEvent: (payload) {
           budget.remaining;
           if (run.cancellation.isCancelled || permit.cancellation.isCancelled) {
             throw const SplashEngineException('Splash请求已取消');
           }
-          if (line.startsWith('data:')) data.add(line.substring(5).trimLeft());
-          if (line.isEmpty && data.isNotEmpty) {
-            final event = decoder.add(data.join('\n'));
-            data.clear();
-            if (event != null) emit(event);
-          }
-        }
-        budget.remaining;
-        if (run.cancellation.isCancelled || permit.cancellation.isCancelled) {
-          throw const SplashEngineException('Splash请求已取消');
-        }
-        return decoder.finish();
-      });
+          final event = decoder.add(payload);
+          if (event != null) emit(event);
+        },
+      );
+      budget.remaining;
+      if (run.cancellation.isCancelled || permit.cancellation.isCancelled) {
+        throw const SplashEngineException('Splash请求已取消');
+      }
+      final result = decoder.finish();
       await _checkedIdentity(run, budget: budget);
       if (budget.timedOut) {
         throw const SplashRequestException(
@@ -1636,9 +1053,6 @@ class SplashEngine
       );
     } finally {
       budget.close();
-      remove();
-      removeStop();
-      client.close(force: true);
       _release(run, permit);
     }
   }
@@ -1651,7 +1065,7 @@ class SplashEngine
     }
     run.cancellation.cancel();
     return _serial(() async {
-      await _startupById[instanceId];
+      await _startups.forKey(instanceId);
       if (run.status == RuntimeInstanceStatus.stopped) return;
       run.status = RuntimeInstanceStatus.stopping;
       _publish();
@@ -1671,25 +1085,19 @@ class SplashEngine
   }
 
   @override
-  void Function() holdStartAdmission() {
-    if (_shuttingDown) throw const SplashEngineException('Splash正在退出');
-    _admissionHolds++;
-    var released = false;
-    return () {
-      if (!released) {
-        released = true;
-        _admissionHolds--;
-      }
-    };
-  }
+  void Function() holdStartAdmission() => _lifecycle.holdStartAdmission(
+    throwIfShuttingDown: true,
+    shutdownError: () => const SplashEngineException('Splash正在退出'),
+  );
 
-  void beginShutdown() {
-    _shuttingDown = true;
-    _startEpoch++;
-    for (final run in _runs.values) {
-      run.cancellation.cancel();
-    }
-  }
+  void beginShutdown() => _lifecycle.beginShutdown(
+    bumpEpochOnShutdown: true,
+    onBegin: () {
+      for (final run in _runs.values) {
+        run.cancellation.cancel();
+      }
+    },
+  );
 
   Future<void> _drainRuns() async {
     Object? first;
@@ -1723,20 +1131,23 @@ class SplashEngine
   @override
   Future<void> stopManaged() {
     final release = holdStartAdmission();
-    _startEpoch++;
-    for (final run in _runs.values) {
-      run.cancellation.cancel();
-    }
-    _cancelActivePreparations();
-    return _serial(() async {
-      await _awaitStartupJobs();
-      await _awaitPreparationJobs();
-      await _drainRuns();
-    }).whenComplete(release);
+    return _lifecycle
+        .runRecycle(() {
+          for (final run in _runs.values) {
+            run.cancellation.cancel();
+          }
+          _cancelActivePreparations();
+          return _serial(() async {
+            await _awaitStartupJobs();
+            await _awaitPreparationJobs();
+            await _drainRuns();
+          });
+        })
+        .whenComplete(release);
   }
 
   @override
-  Future<void> shutdown() {
+  Future<void> shutdown() => _lifecycle.runShutdown(() {
     beginShutdown();
     _cancelActivePreparations();
     return _serial(() async {
@@ -1744,13 +1155,13 @@ class SplashEngine
       await _awaitPreparationJobs();
       await _drainRuns();
     });
-  }
+  });
 
   Future<void> detachLinked({required Future<void> Function() persistRemoval}) {
     final release = holdStartAdmission();
     return _serial(() async {
       if (hasLiveInstances ||
-          _runs.values.any((run) => run.requests.isNotEmpty)) {
+          _runs.values.any((run) => !run.requests.isEmpty)) {
         throw const SplashEngineException('Splash仍有启动/运行实例，不能解除关联');
       }
       await persistRemoval();
@@ -1807,37 +1218,39 @@ class SplashEngine
     final clock =
         budget ??
         _SplashBudget(const Duration(seconds: 5), DecisionCancellation());
-    final client = HttpClient();
-    final remove = run.cancellation.listen(() => client.close(force: true));
-    final removeRequest = clock.cancellation.listen(
-      () => client.close(force: true),
-    );
     try {
-      client.connectionTimeout = clock.remaining;
-      final request = await clock.wait(
-        () => client.getUrl(run.endpoint.resolve(path)),
-      );
-      run.headers.forEach(request.headers.set);
-      final response = await clock.wait(request.close);
-      final raw = await clock.wait(
-        () => response.cast<List<int>>().transform(utf8.decoder).join(),
+      final response = await sendLocalHttpRequest(
+        method: 'GET',
+        uri: run.endpoint.resolve(path),
+        headers: run.headers,
+        timeout: clock.remaining,
+        maxResponseBytes: 16 * 1024 * 1024,
+        cancellations: [run.cancellation, clock.cancellation],
       );
       if (response.statusCode == 503) throw const _SplashLoading();
       if (response.statusCode != 200) {
         throw SplashEngineException(
-          run.safe('Splash $path失败：${response.statusCode} $raw'),
+          run.safe('Splash $path失败：${response.statusCode} ${response.body}'),
         );
       }
-      return _object(jsonDecode(raw), 'Splash $path');
+      return _object(jsonDecode(response.body), 'Splash $path');
+    } on LocalHttpException catch (error) {
+      if (error.kind == LocalHttpFailureKind.timedOut) {
+        throw SplashRequestException(
+          'Splash $path 请求超时',
+          kind: DecisionFailureKind.timedOut,
+        );
+      }
+      if (error.kind == LocalHttpFailureKind.cancelled) {
+        throw clock.terminal;
+      }
+      throw SplashEngineException(run.safe('Splash $path失败：${error.message}'));
     } on SplashRequestException catch (error) {
       if (error.kind == DecisionFailureKind.timedOut) {
         throw SplashRequestException('Splash $path 请求超时', kind: error.kind);
       }
       rethrow;
     } finally {
-      remove();
-      removeRequest();
-      client.close(force: true);
       if (budget == null) clock.close();
     }
   }
@@ -1932,35 +1345,31 @@ class SplashEngine
     final clock =
         budget ??
         _SplashBudget(timeout, cancellation ?? DecisionCancellation());
-    final client = HttpClient();
-    final remove = clock.cancellation.listen(() => client.close(force: true));
-    final removeStop = run.cancellation.listen(() => client.close(force: true));
     try {
-      client.connectionTimeout = clock.remaining;
       if (clock.cancellation.isCancelled || run.cancellation.isCancelled) {
         throw const SplashEngineException('Splash请求已取消');
       }
-      final http = await clock.wait(
-        () => client.postUrl(run.endpoint.resolve('/v1/chat/completions')),
-      );
-      run.headers.forEach(http.headers.set);
-      http.headers.contentType = ContentType.json;
-      final body = utf8.encode(request.encodeChat(model: run.id, splash: true));
-      http.contentLength = body.length;
-      http.add(body);
-      final response = await clock.wait(http.close);
-      final raw = await clock.wait(
-        () => response.cast<List<int>>().transform(utf8.decoder).join(),
+      final response = await sendLocalHttpRequest(
+        method: 'POST',
+        uri: run.endpoint.resolve('/v1/chat/completions'),
+        headers: run.headers,
+        encodedJsonBody: request.encodeChat(model: run.id, splash: true),
+        timeout: clock.remaining,
+        maxResponseBytes: 16 * 1024 * 1024,
+        cancellations: [run.cancellation, clock.cancellation],
       );
       if (response.statusCode != 200) {
         throw SplashEngineException(
-          run.safe('Splash文本失败：${response.statusCode} $raw'),
+          run.safe('Splash文本失败：${response.statusCode} ${response.body}'),
         );
       }
       if (run.cancellation.isCancelled || clock.cancellation.isCancelled) {
         throw const SplashEngineException('Splash请求已取消');
       }
-      final result = TextResult.parse(raw, expectedModel: run.responseModel!);
+      final result = TextResult.parse(
+        response.body,
+        expectedModel: run.responseModel!,
+      );
       await _checkedIdentity(run, budget: clock);
       if (clock.timedOut) {
         throw const SplashRequestException(
@@ -1984,9 +1393,6 @@ class SplashEngine
       );
     } finally {
       if (budget == null) clock.close();
-      remove();
-      removeStop();
-      client.close(force: true);
     }
   }
 
@@ -1999,23 +1405,14 @@ class SplashEngine
     return true;
   }
 
-  Future<void> _stopRun(_SplashRun run) {
-    final active = run.stopping;
-    if (active != null) return active;
-    late final Future<void> attempt;
-    attempt = _stopRunNow(run).whenComplete(() {
-      if (identical(run.stopping, attempt)) run.stopping = null;
-    });
-    return run.stopping = attempt;
-  }
+  Future<void> _stopRun(_SplashRun run) =>
+      run.stopping.run(() => _stopRunNow(run));
 
   Future<void> _stopRunNow(_SplashRun run) async {
     run.cancellation.cancel();
-    for (final permit in run.requests.toList()) {
-      permit.cancellation.cancel();
-    }
-    await Future.wait(
-      run.requests.toList().map((permit) => permit.done.future),
+    await run.requests.cancelAndDrainAll(
+      (permit) => permit.cancellation.cancel(),
+      (permit) => permit.drained.future,
     );
     final child = run.child;
     if (child != null && run.groupLive) {
@@ -2064,576 +1461,32 @@ class SplashEngine
         ...run.binding.sourceHashes.keys,
   ]);
 
-  Future<T> _serial<T>(Future<T> Function() operation) {
-    final result = _operations.then((_) => operation());
-    _operations = result.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
-    return result;
-  }
+  Future<T> _serial<T>(Future<T> Function() operation) => _queue.run(operation);
 
   Future<SplashModelBinding> bindModel(
     String artifactId,
     Directory candidate,
-  ) => _serial(() async {
-    if (_shuttingDown) throw const SplashEngineException('Splash正在退出');
-    final binding = await _readBinding(artifactId, candidate);
-    _preparing.add(binding);
-    try {
-      await _syncUses();
-      await _assertInstallation();
-      await saveBinding(binding);
-      _bindings[artifactId] = binding;
-      return binding;
-    } finally {
-      _preparing.remove(binding);
-      await _syncUses();
-    }
-  });
+  ) => _bindModelImpl(artifactId, candidate);
 
   Future<SplashModelBinding> prepareModelBinding(
     String artifactId, {
     Directory? previous,
     EngineLaunchConfiguration? configuration,
     DecisionCancellation? cancellation,
-  }) async => _prepareBindingWithLease(
+  }) => _prepareModelBindingImpl(
     artifactId,
     previous: previous,
-    configuration: configuration ?? configurationFor(artifactId),
+    configuration: configuration,
     cancellation: cancellation,
   );
-
-  Future<SplashModelBinding> _prepareBindingWithLease(
-    String artifactId, {
-    Directory? previous,
-    required EngineLaunchConfiguration configuration,
-    DecisionCancellation? cancellation,
-    bool forStart = false,
-  }) {
-    if (_shuttingDown || _admissionHolds > 0) {
-      return Future.error(const SplashEngineException('Splash准备准入已关闭'));
-    }
-    if (cancellation?.isCancelled ?? false) {
-      return Future.error(const SplashEngineException('Splash 模型准备已取消'));
-    }
-    if (configuration.family != EngineFamily.splash) {
-      return Future.error(const SplashEngineException('Splash配置family不符'));
-    }
-    final epoch = _startEpoch;
-    final operation = _withPreparationLease(artifactId, configuration, (
-      projectors,
-    ) async {
-      final binding = await _prepareBindingRequest(
-        artifactId,
-        previous: previous,
-        configuration: configuration,
-        projectors: projectors,
-        cancellation: cancellation,
-      );
-      if (_shuttingDown ||
-          epoch != _startEpoch ||
-          (cancellation?.isCancelled ?? false)) {
-        throw const SplashEngineException('Splash 模型准备已取消');
-      }
-      if (forStart) {
-        _preparing.add(binding);
-        try {
-          await _syncUses();
-        } catch (_) {
-          _preparing.remove(binding);
-          rethrow;
-        }
-      }
-      return binding;
-    });
-    _preparationJobs.add(operation);
-    unawaited(
-      operation.then<void>(
-        (_) => _preparationJobs.remove(operation),
-        onError: (Object _, StackTrace _) => _preparationJobs.remove(operation),
-      ),
-    );
-    return operation;
-  }
-
-  Future<void> _awaitPreparationJobs() => Future.wait(
-    _preparationJobs.toList().map(
-      (job) => job.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
-    ),
-  );
-
-  Future<SplashModelBinding> _withPreparationLease(
-    String artifactId,
-    EngineLaunchConfiguration configuration,
-    Future<SplashModelBinding> Function(List<String> projectors) prepare,
-  ) async {
-    final asset = library.state.artifacts
-        .where((asset) => asset.id == artifactId)
-        .singleOrNull;
-    if (asset == null) {
-      throw const SplashEngineException('模型不在当前模型库中');
-    }
-    final owner = Object();
-    final paths = {for (final file in asset.files) file.realPath};
-    await useRegistry.update(owner, paths);
-    try {
-      final projectors = await splashProjectorCandidates(
-        asset,
-        configuration.splashVision,
-      );
-      for (final projector in projectors) {
-        paths.add(await File(projector).resolveSymbolicLinks());
-      }
-      final draft = configuration.drafter;
-      if (draft?.enabled == true && draft?.path != null) {
-        final directory = Directory(draft!.path!);
-        if (await directory.exists()) {
-          await for (final entry in directory.list(followLinks: false)) {
-            if (entry is File || entry is Link) {
-              paths.add(entry.path);
-            }
-          }
-        }
-      }
-      await useRegistry.update(owner, paths);
-      return await prepare(projectors);
-    } finally {
-      await useRegistry.update(owner, const []);
-    }
-  }
-
-  Future<SplashModelBinding> _prepareBindingRequest(
-    String artifactId, {
-    Directory? previous,
-    required EngineLaunchConfiguration configuration,
-    required List<String> projectors,
-    DecisionCancellation? cancellation,
-  }) async {
-    if (cancellation?.isCancelled ?? false) {
-      throw const SplashEngineException('Splash 模型准备已取消');
-    }
-    final recorded = _bindings[artifactId];
-    if (recorded != null) {
-      final manifest = File('${recorded.assembly.path}/model.json');
-      if (await manifest.exists() &&
-          _object(
-                jsonDecode(await manifest.readAsString()),
-                'Splash assembly',
-              )['model'] !=
-              recorded.assemblyModel) {
-        throw const SplashEngineException('Splash 模型身份已变化');
-      }
-      for (final role in recorded.roles.entries.where(
-        (entry) => entry.key.startsWith('target/'),
-      )) {
-        final target = File('${recorded.assembly.path}/${role.key}');
-        if (await target.exists() &&
-            await target.resolveSymbolicLinks() != role.value) {
-          throw const SplashEngineException('Splash 主模型引用已变化');
-        }
-      }
-    }
-    final selected = configuration;
-    final hint = previous ?? recorded?.assembly;
-    final key = jsonEncode([
-      _drafterKey(artifactId, selected),
-      hint?.path,
-      projectors,
-    ]);
-    final shared = _modelPreparations.putIfAbsent(key, () {
-      final token = DecisionCancellation();
-      late final Future<SplashModelBinding> work;
-      work = _prepareModelBinding(
-        artifactId,
-        hint,
-        selected,
-        projectors,
-        cancellation: token,
-      );
-      return _SharedSplashPreparation(work, token);
-    });
-    shared.waiters++;
-    var released = false;
-    void releaseWaiter() {
-      if (released) return;
-      released = true;
-      if (--shared.waiters <= 0) shared.cancellation.cancel();
-    }
-
-    final remove = cancellation?.listen(releaseWaiter);
-    try {
-      final binding = await shared.future;
-      if (cancellation?.isCancelled ?? false) {
-        throw const SplashEngineException('Splash 模型准备已取消');
-      }
-      // Concurrent starts share metadata work, but own separate file-use leases.
-      return SplashModelBinding.fromJson(binding.toJson());
-    } catch (error) {
-      if (error is SplashEngineException) rethrow;
-      if (error is StateError &&
-          (_shuttingDown || (cancellation?.isCancelled ?? false))) {
-        throw const SplashEngineException('Splash 模型准备已取消');
-      }
-      rethrow;
-    } finally {
-      remove?.call();
-      releaseWaiter();
-      if (identical(_modelPreparations[key], shared)) {
-        _modelPreparations.remove(key);
-      }
-    }
-  }
-
-  Future<SplashModelBinding> _prepareModelBinding(
-    String artifactId,
-    Directory? previous,
-    EngineLaunchConfiguration configuration,
-    List<String> projectors, {
-    DecisionCancellation? cancellation,
-  }) async {
-    final key = _drafterKey(artifactId, configuration);
-    _drafterChecks[key] = const DrafterCheck();
-    _publish();
-    try {
-      final asset = library.state.artifacts
-          .where((asset) => asset.id == artifactId)
-          .singleOrNull;
-      if (asset == null) throw const SplashEngineException('模型不在当前模型库中');
-      await _assertInstallation();
-      if (await File('${_installation.root.path}/install/local.py').exists()) {
-        // Linked engines may have been upgraded in place since help was saved.
-        // Read directly here: the public readParameters entry serializes starts.
-        final current = await inspectInstallation(
-          _installation.root,
-          io: io,
-          readParameters: true,
-        );
-        if (current.helpError == null && current.recognition.hasObservedHelp) {
-          _installation = current;
-        }
-      }
-      final directory = await prepareSplashModel(
-        io: io,
-        python: _installation.python,
-        engine: _installation.root,
-        root: modelDirectory,
-        artifact: asset,
-        previous: previous,
-        drafter: configuration.drafter,
-        nativeBinary: _installation.nativeBinary,
-        configuration: configuration,
-        recognition: _installation.recognition,
-        projectors: projectors,
-        cancellation: cancellation,
-        startForCancellation: io is NativeSplashProcessIO,
-        signalGroup: io.signalOwnedGroup,
-      );
-      final binding = await _readBinding(artifactId, directory);
-      if (binding.hasVision != configuration.splashVision.enabled) {
-        throw const SplashEngineException('Splash 实际准备的视觉组件与实例配置不符');
-      }
-      final draftConfig = binding.roles['draft/config.json'];
-      final requested = configuration.drafter;
-      if (requested != null && requested.enabled != (draftConfig != null)) {
-        throw const SplashEngineException('Splash drafter 实际绑定与请求开关不符');
-      }
-      String? type;
-      if (draftConfig != null) {
-        if (requested != null &&
-            (requested.path == null ||
-                await Directory(requested.path!).resolveSymbolicLinks() !=
-                    File(draftConfig).parent.path)) {
-          throw const SplashEngineException('Splash drafter 实际来源与选择目录不符');
-        }
-        final draft = _object(
-          jsonDecode(await File(draftConfig).readAsString()),
-          'drafter config',
-        );
-        final architectures = draft['architectures'];
-        if (architectures is List && architectures.every((v) => v is String)) {
-          type = architectures.join(', ');
-        }
-      }
-      _drafterChecks[key] = DrafterCheck(
-        stage: draftConfig == null
-            ? DrafterStage.disabled
-            : DrafterStage.prepared,
-        source: draftConfig == null ? null : File(draftConfig).parent.path,
-        type: type,
-      );
-      return binding;
-    } catch (error) {
-      _drafterChecks[key] = DrafterCheck(error: error.toString());
-      rethrow;
-    } finally {
-      _publish();
-    }
-  }
-
-  Future<SplashModelBinding> _readBinding(
-    String artifactId,
-    Directory candidate,
-  ) async {
-    final assembly = Directory(await candidate.resolveSymbolicLinks());
-    final manifest = File(
-      await File('${assembly.path}/model.json').resolveSymbolicLinks(),
-    );
-    final manifestBytes = await manifest.readAsBytes();
-    final manifestText = utf8.decode(manifestBytes);
-    final manifestHash = sha256.convert(manifestBytes).toString();
-    final row = _object(jsonDecode(manifestText), 'Splash assembly');
-    final visionFormat = row['vision_format'];
-    final roles = <String, String>{};
-    final hashes = <String, String>{};
-    final sizes = <String, int>{};
-    for (final entry in _object(
-      row['files'],
-      'Splash assembly files',
-    ).entries) {
-      if (entry.key.startsWith('/') || entry.key.split('/').contains('..')) {
-        throw const SplashEngineException('Splash assembly role路径无效');
-      }
-      final metadata = _object(entry.value, 'Splash assembly source');
-      final path = await File('${assembly.path}/${entry.key}')
-          .resolveSymbolicLinks();
-      final recordedPath = await File(_path(metadata['path']))
-          .resolveSymbolicLinks();
-      if (path != recordedPath) {
-        throw const SplashEngineException('Splash assembly链接与记录不符');
-      }
-      final source = File(path);
-      final size = await source.length();
-      final declared = _string(metadata['digest']);
-      if (!RegExp(r'^(?:[a-f0-9]{40}|[a-f0-9]{64})$').hasMatch(declared)) {
-        throw const SplashEngineException('Splash source内容身份格式无效');
-      }
-      roles[entry.key] = path;
-      // Keep the assembly author's declaration without rereading model bytes.
-      hashes[path] = declared;
-      sizes[path] = size;
-    }
-    roles['model.json'] = manifest.path;
-    hashes[manifest.path] = manifestHash;
-    sizes[manifest.path] = manifestBytes.length;
-    final assets = library.state.artifacts
-        .where((asset) => asset.id == artifactId)
-        .toList();
-    if (assets.length != 1) {
-      throw const SplashEngineException('目标模型资产不在当前模型库中或已发生变化，请重新扫描并选择。');
-    }
-    final asset = assets.single;
-    final binding = SplashModelBinding.fromJson({
-      'artifact_id': artifactId,
-      'assembly': assembly.path,
-      'tokenizer': await Directory('${assembly.path}/tokenizer')
-          .resolveSymbolicLinks(),
-      'native_model': _string(row['model']).startsWith('/')
-          ? splashModelName(asset)
-          : row['model'],
-      'assembly_model': row['model'],
-      'family': row['family'],
-      'target_format': row['target_format'],
-      'source_hashes': hashes,
-      'source_sizes': sizes,
-      'roles': roles,
-    });
-    final vision = roles.entries
-        .where((entry) => entry.key.startsWith('vision/'))
-        .toList();
-    if (vision.isEmpty
-        ? visionFormat != 'none'
-        : (asset.format == 'GGUF'
-              ? visionFormat != 'gguf' ||
-                    vision.length != 1 ||
-                    vision.single.key != 'vision/mmproj.gguf'
-              : visionFormat != 'safetensors' ||
-                    vision.any((file) => !file.key.endsWith('.safetensors')))) {
-      throw const SplashEngineException('Splash 模型装配中的视觉组件无效');
-    }
-    final weights = asset.files
-        .where(
-          (file) =>
-              file.path.endsWith('.gguf') || file.path.endsWith('.safetensors'),
-        )
-        .toList();
-    final targets = roles.entries
-        .where(
-          (entry) =>
-              entry.key.startsWith('target/') &&
-              (entry.key.endsWith('.gguf') ||
-                  entry.key.endsWith('.safetensors')),
-        )
-        .map((entry) => entry.value)
-        .toSet();
-    final selectedWeights = weights.map((file) => file.realPath).toSet();
-    final coveredWeights = {
-      ...targets,
-      if (visionFormat == 'safetensors') ...vision.map((entry) => entry.value),
-    };
-    if (targets.isEmpty ||
-        !selectedWeights.containsAll(targets) ||
-        !coveredWeights.containsAll(selectedWeights)) {
-      throw const SplashEngineException('Splash assembly target不是所选模型文件');
-    }
-    return binding;
-  }
-
-  Future<void> _assertInstallation() async {
-    try {
-      for (final file in [
-        _installation.python,
-        _installation.nativeBinary,
-        File('${_installation.root.path}/server/server.py'),
-      ]) {
-        if (!await file.exists()) {
-          throw SplashEngineException('Splash 文件缺失：${file.path}');
-        }
-      }
-      _installationVerified = true;
-      _error = null;
-    } catch (error) {
-      _installationVerified = false;
-      _error = '$error';
-      _publish();
-      rethrow;
-    }
-  }
 
   static Future<SplashInstallation> inspectInstallation(
     Directory candidate, {
     SplashProcessIO? io,
     bool readParameters = false,
-  }) async {
-    final root = Directory(await candidate.resolveSymbolicLinks());
-    final packaged = await File('${root.path}/release.json').exists();
-    final python = File(
-      '${root.path}/${packaged ? 'python/bin/python3' : '.venv/bin/python'}',
-    );
-    final native = File(
-      '${root.path}/${packaged ? 'engine/splash' : 'build/splash'}',
-    );
-    for (final file in [
-      python,
-      native,
-      File('${root.path}/server/server.py'),
-      File('${root.path}/install/launcher.py'),
-    ]) {
-      if (!await file.exists()) {
-        throw SplashEngineException('Splash文件缺失：${file.path}');
-      }
-    }
-    final expectedPrefix = await Directory(
-      '${root.path}/${packaged ? 'python' : '.venv'}',
-    ).resolveSymbolicLinks();
-    final serverSource = await File('${root.path}/server/server.py')
-        .readAsString();
-    final supportsSystemone =
-        serverSource.contains('"/v1/systemone": PostRoute(') ||
-        RegExp(
-          r'''\(\s*["']POST["']\s*,\s*["']/v1/systemone["']\s*\)\s*:\s*Route\(''',
-        ).hasMatch(serverSource);
-    var help = '';
-    String? helpError;
-    if (readParameters) {
-      try {
-        final result = await (io ?? NativeSplashProcessIO()).run(python.path, [
-          '-B',
-          '-P',
-          '-c',
-          'import runpy,sys; sys.path.insert(0,${jsonEncode(root.path)}); runpy.run_module("server.server",run_name="__main__")',
-          '--help',
-        ], timeout: const Duration(seconds: 10));
-        if (result.exitCode == 0 &&
-            '${result.stdout}\n${result.stderr}'.length <= 512 * 1024) {
-          help = '${result.stdout}\n${result.stderr}';
-        } else {
-          helpError = 'Splash 帮助读取失败：${result.stderr}';
-        }
-      } catch (error) {
-        helpError = 'Splash 帮助读取失败：$error';
-      }
-    }
-    return SplashInstallation(
-      kind: packaged
-          ? SplashInstallationKind.packaged
-          : SplashInstallationKind.source,
-      root: root,
-      python: python,
-      moduleRoot: root,
-      nativeBinary: native,
-      observedVersion: packaged ? 'Splash' : 'Splash (source checkout)',
-      pythonVersion: '未读取',
-      pythonPrefix: expectedPrefix,
-      help: help,
-      helpError: helpError,
-      verified: true,
-      supportsSystemone: supportsSystemone,
-      fingerprints: const {},
-    );
-  }
-}
-
-Map<String, Object?> _object(Object? value, String label) {
-  if (value is! Map || value.keys.any((key) => key is! String)) {
-    throw FormatException('$label对象无效');
-  }
-  return Map<String, Object?>.from(value);
-}
-
-String _string(Object? value, {bool empty = false}) {
-  if (value is! String || (!empty && value.isEmpty)) {
-    throw const FormatException('Splash字符串无效');
-  }
-  return value;
-}
-
-String _path(Object? value) {
-  final path = _string(value);
-  if (!path.startsWith('/') || path.contains('\u0000')) {
-    throw const FormatException('Splash路径无效');
-  }
-  return path;
-}
-
-Map<String, String> _hashes(Object? value, {bool allowEmpty = false}) {
-  final result = <String, String>{};
-  for (final entry in _object(value, 'Splash hashes').entries) {
-    final hash = _string(entry.value);
-    if (!RegExp(r'^(?:[a-f0-9]{40}|[a-f0-9]{64})$').hasMatch(hash)) {
-      throw const FormatException('Splash内容指纹无效');
-    }
-    result[_path(entry.key)] = hash;
-  }
-  if (result.isEmpty && !allowEmpty) throw const FormatException('Splash身份为空');
-  return result;
-}
-
-SplashRequestException _requestError(
-  Object error, {
-  bool timedOut = false,
-  bool cancelled = false,
-}) {
-  if (error is SplashRequestException) return error;
-  if (timedOut || error is TimeoutException) {
-    return const SplashRequestException(
-      'Splash请求超时',
-      kind: DecisionFailureKind.timedOut,
-    );
-  }
-  if (cancelled) {
-    return const SplashRequestException(
-      'Splash请求已取消',
-      kind: DecisionFailureKind.cancelled,
-    );
-  }
-  return SplashRequestException(
-    '$error',
-    kind:
-        error is TextProtocolException ||
-            error is DecisionProtocolException ||
-            error is FormatException
-        ? DecisionFailureKind.invalidResponse
-        : DecisionFailureKind.failed,
+  }) => _inspectSplashInstallation(
+    candidate,
+    io: io,
+    readParameters: readParameters,
   );
 }
