@@ -6,9 +6,9 @@
 
 <!-- 每次发布前人工更新本节；workflow 不自动推导变更内容。 -->
 
-- 同步 Splash 1.8.0 启动参数，新增 PLE 系统文件缓存，与 Qwen4-35B-A3B 的 NVFP4 KV 缓存格式。
-- 启动时依据引擎帮助判断支持情况，保留旧引擎使用的配置。更新思考预算与结束文字说明。
-- 运行监控显示 Splash 报告的实际 KV 缓存格式。
+- 适配 GhostSplash 1.8.2：移除已下线的 `--compact-draft-{head,capacity,ranking}` 参数、准备期 `SPLCHD02` 校验及 `compact` 状态展示；`--kv-format` 收敛为 `int8`/`bf16`/`nvfp4`/`q4h`，`--state-format` 移除 `q4h`，`--activations` 移除 `q4h`。已保存的旧配置予以保留并在启动时自动省略失效项。
+- 移除测试场工作区、基准评测模块与 5 个评测 submodule，并清理残留评测锁、未使用的调试投影及 `libbigdata`/`libcompress` 依赖。
+- 合并 #137–#151 稳定性与架构优化：加固应用退出、oMLX/Splash/llama.cpp 生命周期、Prefill 租约、原子 JSON 存储、网关流式/MCP、运行监控、模型库 isolate 扫描下载、更新器及发布脚本；抽离共享进程与 HTTP/SSE 基础设施、收紧界面边界、按领域整理 `lib/` 目录并启用异步与资源释放 lint。
 
 ## 资产
 
