@@ -133,6 +133,7 @@ class EngineParameterDefinitions {
     '--chat-template-file',
     '--shutdown-timeout',
     '--max-concurrent-requests',
+    '--gpu-share',
     '--recalibrate-ane',
     '--loop-adapter',
   };
@@ -349,6 +350,14 @@ class EngineParameterDefinitions {
       ParameterKind.decimal,
       initial: '0.5',
       help: '其他请求正在解码时，每单位预填充时间应分配的解码时间。可为任意非负数；0 表示各交替执行一条命令。',
+    ),
+    EngineParameterDefinition(
+      '--gpu-share',
+      'GPU 占空比',
+      'compute',
+      ParameterKind.integer,
+      initial: '100',
+      help: 'GPU 持续工作时间占比，整数 50–100，默认 100（不停顿）。低于 100 时每次 prefill/decode 命令按 time × (100 / PERCENT − 1) 累计停顿，满 50 ms 后等待以降低功耗与风扇转速（生成相应变慢）。运行期可通过 POST /v1/gpu-share 传 {"percent": 整数} 调整。',
     ),
     EngineParameterDefinition(
       '--disable-ane',

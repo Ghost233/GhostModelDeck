@@ -20,7 +20,7 @@ void main() {
       final rules = EngineParameterRecognition.fromHelp(
         '$splashCurrentHelp\n  --kv-format '
         '${supported ? "{int8,bf16,nvfp4,q4h}" : "{int8,bf16,q4h}"}  cache\n'
-        '${supported ? "  --ple-file-cache {on,off}  cache\n" : ""}',
+        '${supported ? "  --ple-file-cache {on,off}  cache\n  --gpu-share PERCENT  gpu share\n" : ""}',
         family: EngineFamily.splash,
         version: 'KV option fixture',
       );
@@ -37,6 +37,7 @@ void main() {
                     formValues: {
                       '--kv-format': 'nvfp4',
                       '--ple-file-cache': 'on',
+                      '--gpu-share': '80',
                     },
                   ),
                   recognition: rules,
@@ -64,6 +65,12 @@ void main() {
       );
       expect(ple.value, 'on');
       expect(ple.onChanged != null, supported);
+      await selectParameterGroup(tester, '计算与 ANE');
+      final gpuShare = tester.widget<TextField>(
+        find.byKey(const Key('parameter-number:--gpu-share')),
+      );
+      expect(gpuShare.controller!.text, '80');
+      expect(gpuShare.enabled, supported);
       expect(tester.takeException(), isNull);
       await tester.tap(find.widgetWithText(TextButton, '取消'));
       await tester.pumpAndSettle();

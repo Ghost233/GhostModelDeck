@@ -37,6 +37,7 @@ void main() {
       const modernHelp =
           '$_currentHelp\n'
           '  --ple-file-cache {on,off}  PLE file cache\n'
+          '  --gpu-share PERCENT  GPU active time share, 50 to 100\n'
           '  --kv-format {int8,bf16,nvfp4,q4h}  KV format\n';
       final fixture = await SplashRuntimeFixture.create(helpOutput: modernHelp);
       addTearDown(fixture.close);
@@ -49,7 +50,11 @@ void main() {
       addTearDown(engine.shutdown);
       final configuration = EngineLaunchConfiguration(
         family: EngineFamily.splash,
-        formValues: {'--ple-file-cache': 'on', '--kv-format': 'nvfp4'},
+        formValues: {
+          '--ple-file-cache': 'on',
+          '--gpu-share': '80',
+          '--kv-format': 'nvfp4',
+        },
         drafter: const DrafterConfiguration(enabled: false),
       );
       final modern = EngineParameterRecognition.fromHelp(
@@ -74,6 +79,9 @@ void main() {
         modernFields.singleWhere((f) => f.name == '--ple-file-cache').label,
         'PLE 系统文件缓存',
       );
+      final gpuShare = modernFields.singleWhere((f) => f.name == '--gpu-share');
+      expect(gpuShare.kind, ParameterKind.integer);
+      expect(gpuShare.initial, '100');
       expect(
         modernFields.singleWhere((f) => f.name == '--kv-format').choices,
         contains('nvfp4'),
@@ -93,9 +101,16 @@ void main() {
         );
         final argv = fixture.io.launchArguments.last;
         expect(argv.contains('--ple-file-cache'), supported);
+        expect(argv.contains('--gpu-share'), supported);
+        if (supported) {
+          expect(argv, containsAllInOrder(['--gpu-share', '80']));
+        } else {
+          expect(argv, isNot(contains('80')));
+        }
         expect(argv.contains('nvfp4'), supported);
         expect(configuration.formValues['--kv-format'], 'nvfp4');
         expect(configuration.formValues['--ple-file-cache'], 'on');
+        expect(configuration.formValues['--gpu-share'], '80');
         await engine.stop(run.id);
       }
       for (final text in [
