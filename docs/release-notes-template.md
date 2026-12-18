@@ -6,9 +6,8 @@
 
 <!-- 每次发布前人工更新本节；workflow 不自动推导变更内容。 -->
 
-- 适配 GhostSplash 1.8.2：移除已下线的 `--compact-draft-{head,capacity,ranking}` 参数、准备期 `SPLCHD02` 校验及 `compact` 状态展示；`--kv-format` 收敛为 `int8`/`bf16`/`nvfp4`/`q4h`，`--state-format` 移除 `q4h`，`--activations` 移除 `q4h`。已保存的旧配置予以保留并在启动时自动省略失效项。
-- 移除测试场工作区、基准评测模块与 5 个评测 submodule，并清理残留评测锁、未使用的调试投影及 `libbigdata`/`libcompress` 依赖。
-- 合并 #137–#151 稳定性与架构优化：加固应用退出、oMLX/Splash/llama.cpp 生命周期、Prefill 租约、原子 JSON 存储、网关流式/MCP、运行监控、模型库 isolate 扫描下载、更新器及发布脚本；抽离共享进程与 HTTP/SSE 基础设施、收紧界面边界、按领域整理 `lib/` 目录并启用异步与资源释放 lint。
+- 同步 GhostSplash 1.8.2 后续 CLI 清理：将已移除的 `--prompt-lookup`、`--prompt-lookup-min-match`、`--fast-topk` 纳入退役列表，从参数界面隐藏并移除对应辅助提示；已保存的旧配置予以保留并在启动时自动省略，避免触发退出码 2（保留 `--verify-rows` 及「推测与采样优化」分组）。
+- 补齐 Splash `--gpu-share`（GPU 占空比，整数 50–100，默认 100）启动参数，纳入引擎帮助支持校验：仅当当前 Splash 帮助声明支持时在界面启用并传入启动命令，旧引擎保留已保存值并在启动时省略。
 
 ## 资产
 
