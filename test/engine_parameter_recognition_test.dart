@@ -168,9 +168,9 @@ void main() {
         '--disable-ane': 'false',
         '--allowed-host': jsonEncode(['localhost', 'desktop.local']),
         '--max-context': '32768',
-        '--fast-topk': 'on',
+        '--verify-rows': 'auto',
       },
-      'argumentText': '--max-context 4K --fast-topk off --model /unmanaged',
+      'argumentText': '--max-context 4K --verify-rows all --model /unmanaged',
     });
     final restored = EngineLaunchConfiguration.fromJson(configuration.toJson());
     final command = restored.command(
@@ -190,7 +190,7 @@ void main() {
     );
     expect(
       command.arguments,
-      containsAllInOrder(['--max-context', '4K', '--fast-topk', 'off']),
+      containsAllInOrder(['--max-context', '4K', '--verify-rows', 'all']),
     );
     expect(command.arguments, isNot(contains('32768')));
     expect(command.arguments, isNot(contains('/unmanaged')));
@@ -577,8 +577,7 @@ print(json.dumps(vars(p.parse_args())))
         '--kv-format',
         '--queue-size',
         '--disable-ane',
-        '--prompt-lookup',
-        '--fast-topk',
+        '--verify-rows',
       ]),
     );
     expect(
@@ -588,6 +587,9 @@ print(json.dumps(vars(p.parse_args())))
           contains('--compact-draft-head'),
           contains('--compact-draft-capacity'),
           contains('--compact-draft-ranking'),
+          contains('--prompt-lookup'),
+          contains('--prompt-lookup-min-match'),
+          contains('--fast-topk'),
         ]),
       ),
     );

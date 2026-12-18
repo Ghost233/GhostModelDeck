@@ -677,42 +677,6 @@ class _ParameterEditorState extends State<ParameterEditor> {
         (_loadingValue('--default-reasoning-effort')?.isNotEmpty ?? false)) {
       return '强制思考强度与服务默认思考强度不能同时设置，请清空其中一项。';
     }
-    if (field.name == '--prompt-lookup-min-match') {
-      return _loadingValue('--prompt-lookup') == 'off'
-          ? '提示查找关闭，本项当前不适用；已填值会保留。'
-          : '匹配长度仅在原生提示查找可用时生效；保存配置不能证明实际匹配命中。';
-    }
-    if (field.name == '--prompt-lookup') {
-      if (_loadingValue(field.name) == 'on') {
-        return widget.drafter?.enabled == true
-            ? '提示查找已请求开启，实际使用需要原生草稿验证路径；是否命中须看原生报告。'
-            : '下次启动未选择草稿验证路径，提示查找不会实际使用；保留请求设置供后续启用。';
-      }
-      return '下次启动关闭提示查找；最小匹配设置仍保留。';
-    }
-    if (field.name == '--fast-topk') {
-      if (_loadingValue(field.name) != 'on') {
-        return '下次启动关闭 Fast Top K；通用采样参数仍独立生效。';
-      }
-      num? configured(String key) {
-        if (!widget.generationValues.containsKey(key)) return null;
-        final value = widget.generationValues[key];
-        return value is num
-            ? value
-            : value == null
-            ? GenerationConfiguration.disabledSamplingValues[key]
-            : null;
-      }
-
-      final topK = configured('top_k');
-      final minP = configured('min_p');
-      final unavailable =
-          topK != null && (topK < 1 || topK > 32) ||
-          minP != null && minP != 0 ||
-          widget.generationValues['temperature'] == 0;
-      return '${unavailable ? '实例默认不满足快速路径条件，相关请求正常使用常规路径。' : ''}'
-          '仅采样 lane、Top K 1～32 且 Min P 0 可使用；单次覆盖以实际请求为准。实际命中未知，须读取原生选择和回退计数。';
-    }
     if (field.name == '--encoder-option-queries' && !widget.decisionModel) {
       return '仅适用于 ModernBERT 决策编码器；当前配置未指定决策用途，不据此声明该能力已启用。';
     }

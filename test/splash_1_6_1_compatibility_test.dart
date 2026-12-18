@@ -503,80 +503,113 @@ void main() {
     }
   });
 
-  test('retired compact draft head options are hidden and omitted from Splash argv', () {
-    final splash182Help = _currentHelp
-        .replaceAll(
-          RegExp(
-            r'  --compact-draft-[^\n]*(?:\n                        [^\n]*)*\n?',
-          ),
-          '',
-        )
-        .replaceAll(RegExp(r'\[--compact-draft-[^\]]*\]'), '')
-        .replaceAll(
-          '{int8,bf16,q4h,q4_0,q4_0_unrotated}',
-          '{int8,bf16,nvfp4,q4h}',
+  test(
+    'retired Splash 1.8.2 options are hidden and omitted from Splash argv',
+    () {
+      final splash182Help = _currentHelp
+          .replaceAll(
+            RegExp(
+              r'  --(?:compact-draft|prompt-lookup|fast-topk)[^\n]*(?:\n                        [^\n]*)*\n?',
+            ),
+            '',
+          )
+          .replaceAll(
+            RegExp(r'\[--(?:compact-draft|prompt-lookup|fast-topk)[^\]]*\]'),
+            '',
+          )
+          .replaceAll(
+            '{int8,bf16,q4h,q4_0,q4_0_unrotated}',
+            '{int8,bf16,nvfp4,q4h}',
+          );
+      const retired = [
+        '--compact-draft-head',
+        '--compact-draft-capacity',
+        '--compact-draft-ranking',
+        '--prompt-lookup',
+        '--prompt-lookup-min-match',
+        '--fast-topk',
+      ];
+      for (final rules in [
+        EngineParameterRecognition.builtIn(family: EngineFamily.splash),
+        EngineParameterRecognition.fromHelp(
+          splash16Help,
+          family: EngineFamily.splash,
+          version: '1.6.0',
+        ),
+        EngineParameterRecognition.fromHelp(
+          splash182Help,
+          family: EngineFamily.splash,
+          version: '1.8.2',
+        ),
+      ]) {
+        final fields = EngineParameterDefinitions.forEngine(
+          EngineFamily.splash,
+          recognition: rules,
         );
-    const retired = [
-      '--compact-draft-head',
-      '--compact-draft-capacity',
-      '--compact-draft-ranking',
-    ];
-    for (final rules in [
-      EngineParameterRecognition.builtIn(family: EngineFamily.splash),
-      EngineParameterRecognition.fromHelp(
-        splash16Help,
-        family: EngineFamily.splash,
-        version: '1.6.0',
-      ),
-      EngineParameterRecognition.fromHelp(
-        splash182Help,
-        family: EngineFamily.splash,
-        version: '1.8.2',
-      ),
-    ]) {
-      final fields = EngineParameterDefinitions.forEngine(
-        EngineFamily.splash,
-        recognition: rules,
-      );
-      for (final option in retired) {
-        expect(fields.map((field) => field.name), isNot(contains(option)));
+        for (final option in retired) {
+          expect(fields.map((field) => field.name), isNot(contains(option)));
+        }
+        expect(fields.map((field) => field.name), contains('--verify-rows'));
+        final config = EngineLaunchConfiguration(
+          family: EngineFamily.splash,
+          drafter: const DrafterConfiguration(enabled: true, path: '/draft'),
+          formValues: {
+            '--compact-draft-head': 'on',
+            '--compact-draft-capacity': '32768',
+            '--compact-draft-ranking': '/ranking/form.bin',
+            '--prompt-lookup': 'on',
+            '--prompt-lookup-min-match': '4',
+            '--fast-topk': 'on',
+            '--kv-format': 'q4h',
+          },
+          argumentText:
+              '--max-cache-disk 0 --prompt-lookup on --prompt-lookup-m=3 '
+              '--compact-draft-head off --compact-draft-c 512 '
+              '--compact-draft-r=/ranking/text.bin --compact-draft-h=on '
+              '--fast-topk off --fast-t=on --no-webui --request-timeout 60',
+        );
+        final restored = EngineLaunchConfiguration.fromJson(config.toJson());
+        final command = restored.command(
+          executable: 'splash',
+          modelPath: '/model',
+          recognition: rules,
+        );
+        expect(
+          command.arguments.where(
+            (arg) =>
+                arg.startsWith('--compact-draft') ||
+                arg.startsWith('--prompt-lookup') ||
+                arg.startsWith('--fast-t'),
+          ),
+          isEmpty,
+        );
+        for (final leaked in [
+          'on',
+          'off',
+          '3',
+          '4',
+          '32768',
+          '512',
+          '/ranking/form.bin',
+          '/ranking/text.bin',
+        ]) {
+          expect(command.arguments, isNot(contains(leaked)));
+        }
+        expect(command.arguments, containsAllInOrder(['--kv-format', 'q4h']));
+        expect(
+          command.arguments,
+          containsAllInOrder(['--max-cache-disk', '0']),
+        );
+        expect(command.arguments, contains('--no-webui'));
+        expect(
+          command.arguments,
+          containsAllInOrder(['--request-timeout', '60']),
+        );
+        expect(command.notices.join(), contains('已移除'));
+        expect(restored.toJson(), config.toJson());
       }
-      final config = EngineLaunchConfiguration(
-        family: EngineFamily.splash,
-        drafter: const DrafterConfiguration(enabled: true, path: '/draft'),
-        formValues: {
-          '--compact-draft-head': 'on',
-          '--compact-draft-capacity': '32768',
-          '--compact-draft-ranking': '/ranking/form.bin',
-          '--kv-format': 'q4h',
-        },
-        argumentText:
-            '--max-cache-disk 0 --prompt-lookup on --compact-draft-head off '
-            '--compact-draft-c 512 --compact-draft-r=/ranking/text.bin '
-            '--compact-draft-h=on --fast-topk off --no-webui --request-timeout 60',
-      );
-      final restored = EngineLaunchConfiguration.fromJson(config.toJson());
-      final command = restored.command(
-        executable: 'splash',
-        modelPath: '/model',
-        recognition: rules,
-      );
-      expect(
-        command.arguments.where((arg) => arg.startsWith('--compact-draft')),
-        isEmpty,
-      );
-      expect(command.arguments, isNot(contains('32768')));
-      expect(command.arguments, isNot(contains('512')));
-      expect(command.arguments, isNot(contains('/ranking/form.bin')));
-      expect(command.arguments, isNot(contains('/ranking/text.bin')));
-      expect(command.arguments.where((arg) => arg == 'off'), hasLength(1));
-      expect(command.arguments, containsAllInOrder(['--kv-format', 'q4h']));
-      expect(command.arguments, containsAllInOrder(['--prompt-lookup', 'on']));
-      expect(command.arguments, containsAllInOrder(['--fast-topk', 'off']));
-      expect(command.notices.join(), contains('已移除'));
-      expect(restored.toJson(), config.toJson());
-    }
-  });
+    },
+  );
 
   test(
     'start sends explicit BF16 only when current help supports it',

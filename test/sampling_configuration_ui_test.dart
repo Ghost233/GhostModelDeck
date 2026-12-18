@@ -200,30 +200,19 @@ void main() {
         await _settle(tester);
       });
       await selectParameterGroup(tester, '推测与采样优化');
-      final minimum = find.byKey(
-        const Key('parameter-choice:--prompt-lookup-min-match'),
-      );
-      await tester.ensureVisible(minimum);
-      await tester.tap(minimum);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('4').last);
-      await tester.pumpAndSettle();
-      await tester.runAsync(() => _settle(tester));
-      expect(find.textContaining('提示查找关闭，本项当前不适用'), findsOneWidget);
-      for (final key in ['--prompt-lookup', '--fast-topk']) {
-        final field = find.byKey(Key('parameter-choice:$key'));
-        await tester.ensureVisible(field);
-        await tester.tap(field);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('开启').last);
-        await tester.pumpAndSettle();
-        await tester.runAsync(() => _settle(tester));
+      for (final key in [
+        '--prompt-lookup',
+        '--prompt-lookup-min-match',
+        '--fast-topk',
+      ]) {
+        expect(find.byKey(Key('parameter-choice:$key')), findsNothing);
       }
-      expect(find.textContaining('未选择草稿验证路径'), findsOneWidget);
-      expect(find.textContaining('实例默认不满足快速路径条件'), findsOneWidget);
-      expect(find.textContaining('实际命中未知'), findsOneWidget);
+      expect(
+        find.byKey(const Key('parameter-choice:--verify-rows')),
+        findsOneWidget,
+      );
       await tester.runAsync(() async {
-        await tester.tap(find.widgetWithText(FilledButton, '保存'));
+        await tester.tap(find.widgetWithText(TextButton, '取消'));
         await _settle(
           tester,
           completed: () => find
@@ -233,23 +222,13 @@ void main() {
         );
       });
       expect(fixture.source.io.starts, 0);
-      final loading = fixture.store
-          .find(fixture.definition.id)!
-          .configuration
-          .formValues;
-      expect(loading['--prompt-lookup'], 'on');
-      expect(loading['--prompt-lookup-min-match'], '4');
-      expect(loading['--fast-topk'], 'on');
       await tester.runAsync(
         () => HttpOverrides.runWithHttpOverrides(() async {
           await fixture.store.start(fixture.definition.id);
           final arguments = fixture.source.io.launchArguments.last;
-          expect(arguments, containsAllInOrder(['--prompt-lookup', 'on']));
-          expect(
-            arguments,
-            containsAllInOrder(['--prompt-lookup-min-match', '4']),
-          );
-          expect(arguments, containsAllInOrder(['--fast-topk', 'on']));
+          expect(arguments, isNot(contains('--prompt-lookup')));
+          expect(arguments, isNot(contains('--prompt-lookup-min-match')));
+          expect(arguments, isNot(contains('--fast-topk')));
           for (final stream in [false, true]) {
             final response = await fixture.post({'stream': stream, 'min_p': 0});
             expect(response.status, 200, reason: response.body);

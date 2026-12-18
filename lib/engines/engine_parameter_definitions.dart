@@ -103,6 +103,9 @@ class EngineParameterDefinitions {
     '--compact-draft-head',
     '--compact-draft-capacity',
     '--compact-draft-ranking',
+    '--prompt-lookup',
+    '--prompt-lookup-min-match',
+    '--fast-topk',
   };
 
   static const groupLabels = {
@@ -422,33 +425,6 @@ class EngineParameterDefinitions {
       initial: 'false',
       advanced: true,
       help: '默认在请求执行期间阻止 Mac 自动睡眠；开启后允许系统睡眠，屏幕休眠不受此开关影响。',
-    ),
-    EngineParameterDefinition(
-      '--prompt-lookup',
-      '提示查找',
-      'lookup',
-      ParameterKind.toggle,
-      choices: ['on', 'off'],
-      initial: 'off',
-      help: '重启后生效；实际使用需要原生草稿验证路径，配置开启不代表匹配命中。',
-    ),
-    EngineParameterDefinition(
-      '--prompt-lookup-min-match',
-      '最小提示匹配长度',
-      'lookup',
-      ParameterKind.choice,
-      choices: ['2', '3', '4'],
-      initial: '2',
-      help: '只在提示查找启用时使用；关闭后保留所选匹配长度。',
-    ),
-    EngineParameterDefinition(
-      '--fast-topk',
-      'Fast Top K',
-      'lookup',
-      ParameterKind.toggle,
-      choices: ['on', 'off'],
-      initial: 'off',
-      help: '重启后生效；仅采样 lane、Top K 1～32 且 Min P 0 可使用，实际命中以原生计数为准。',
     ),
     EngineParameterDefinition(
       '--verify-rows',
