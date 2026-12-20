@@ -173,8 +173,13 @@ class EngineLaunchConfiguration {
 
   /// Native inference parallelism; HTTP admission and queue sizes are separate.
   int? get inferenceConcurrency {
-    if (family != EngineFamily.llamaCpp) return null;
-    final value = int.tryParse(argumentValue('--parallel') ?? '');
+    if (family != EngineFamily.llamaCpp &&
+        family != EngineFamily.ghostAneEmbed) {
+      return null;
+    }
+    final argument = argumentValue('--parallel');
+    if (argument == null && family == EngineFamily.ghostAneEmbed) return 1;
+    final value = int.tryParse(argument ?? '');
     return value != null && value > 0 ? value : null;
   }
 

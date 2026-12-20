@@ -106,9 +106,7 @@ class LlamaEngine
     final context = instance.properties['context_length'];
     final args = instance.launchCommand?.arguments ?? const <String>[];
     final index = args.indexWhere((arg) => arg == '--parallel' || arg == '-np');
-    final parallel = index >= 0 && index + 1 < args.length
-        ? args[index + 1]
-        : null;
+    final parallel = index >= 0 ? args.elementAtOrNull(index + 1) : null;
     if (context is! int || context <= 0) return null;
     return RuntimeCapacity(
       contextPerSlot: context,
@@ -219,25 +217,25 @@ class LlamaEngine
       const Duration(seconds: 2),
       cancellation: cancellation,
     );
-    final values = await Future.wait([
-      _isGhostAne ? Future<String?>.value() : read('/slots'),
-      read('/metrics'),
-    ]);
+    final values = await Future.wait([read('/slots'), read('/metrics')]);
     if (cancellation.isCancelled ||
         run.exitCode != null ||
         run.stopping ||
         !_isCurrent(run)) {
       throw StateError('实例已变化');
     }
+    final slots = values[0] == null ? null : jsonDecode(values[0]!);
     if (_isGhostAne) {
       return RuntimeTelemetry.ghostAneEmbed(
         values[1],
+        slots: slots,
         capacity: _runtimeCapacity(run.instance)?.slotCount,
       );
     }
     return RuntimeTelemetry.llama(
-      slots: values[0] == null ? null : jsonDecode(values[0]!),
+      slots: slots,
       metrics: values[1],
+      isEmbedding: run.instance.asset.kind == AssetKind.embedding,
       memory: run.startupMemory.snapshot(),
       capacity: RuntimeCapacity.fromLlamaProperties(run.instance.properties)
           ?.slotCount,

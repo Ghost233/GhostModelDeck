@@ -35,6 +35,7 @@ void main() {
       recognition: rules,
     );
     expect(config.contextLengthFor(recognition: rules), 2048);
+    expect(config.inferenceConcurrency, 1);
     expect(
       command.arguments,
       containsAll([

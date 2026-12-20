@@ -390,6 +390,7 @@ bool _telemetryEqual(RuntimeTelemetry? a, RuntimeTelemetry? b) {
   if (a == null || b == null) return false;
   return a.isEncoder == b.isEncoder &&
       a.isEmbedding == b.isEmbedding &&
+      a.hasSlotSnapshot == b.hasSlotSnapshot &&
       a.completedScoringTasks == b.completedScoringTasks &&
       a.prefillGpuSeconds == b.prefillGpuSeconds &&
       a.scoringBatchCapacity == b.scoringBatchCapacity &&
@@ -459,6 +460,7 @@ bool _requestsEqual(List<RequestProgress> a, List<RequestProgress> b) {
     final rb = b[i];
     if (ra.id != rb.id ||
         ra.phase != rb.phase ||
+        ra.embeddingStage != rb.embeddingStage ||
         ra.promptTokens != rb.promptTokens ||
         ra.processedTokens != rb.processedTokens ||
         ra.generatedTokens != rb.generatedTokens ||
