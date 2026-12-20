@@ -94,7 +94,16 @@ void main() {
         await fixture.catalog.refresh();
       });
       await tester.pumpAndSettle();
-      expect(find.text('下载最新'), findsOneWidget);
+      expect(find.text('下载最新'), findsWidgets);
+      for (final channel in RuntimeReleaseChannel.values) {
+        expect(
+          fixture.catalog.state.entries.any(
+            (entry) =>
+                entry.id == channel.id && entry.source == EngineSource.managed,
+          ),
+          isTrue,
+        );
+      }
       expect(find.textContaining('JEV'), findsNothing);
       final update = find.byKey(
         ValueKey('engine-update:${EngineCatalog.officialId}'),
@@ -167,7 +176,10 @@ void main() {
     () async {
       final fixture = await _Fixture.create();
       addTearDown(fixture.close);
-      expect(fixture.catalog.state.entries, hasLength(2));
+      expect(
+        fixture.catalog.state.entries,
+        hasLength(2 + RuntimeReleaseChannel.values.length),
+      );
       expect(
         fixture.catalog.state.entries.map(engineDisplayName).join(),
         isNot(contains('JEV')),
@@ -213,7 +225,9 @@ void main() {
     await reopened.refresh();
     expect(reopened.officialEngine.release.tag, 'v0.9.0');
     expect(
-      reopened.state.entries.single.status,
+      reopened.state.entries
+          .singleWhere((entry) => entry.id == EngineCatalog.officialId)
+          .status,
       LlamaInstallationStatus.installed,
     );
     expect(fixture.client.calls, 1);

@@ -1,7 +1,10 @@
 import 'engine_catalog.dart';
 import 'engine_runtime.dart';
+import 'managed_engine_release.dart';
 
 String engineDisplayName(EngineRegistration entry) {
+  final runtimeChannel = RuntimeReleaseChannel.forId(entry.id);
+  if (runtimeChannel != null) return runtimeChannel.label;
   if (entry.id == EngineCatalog.officialId) return 'llama.cpp · 官方发行包';
   if (entry.isOfficialLlamaMainline) {
     final officialName = EngineCatalog.officialSourceRequest.name;
@@ -20,6 +23,8 @@ String engineDisplayName(EngineRegistration entry) {
 }
 
 String engineSourceLabel(EngineRegistration entry) {
+  final runtimeChannel = RuntimeReleaseChannel.forId(entry.id);
+  if (runtimeChannel != null) return runtimeChannel.repository;
   final source = entry.sourceBuild?['source'] as String?;
   if (source != null) return repositoryDisplayLabel(source);
   if (entry.source == EngineSource.linked) return entry.path ?? '来源未知';

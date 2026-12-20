@@ -14,6 +14,7 @@ import 'omlx_engine.dart';
 import '../storage/model_use_registry.dart';
 import 'splash_engine.dart';
 import 'managed_engine_release.dart';
+import 'runtime_release_installation.dart';
 
 enum EngineSource { managed, linked }
 
@@ -244,9 +245,13 @@ class EngineCatalog {
   final OmlxEngine? omlxEngine;
   final ManagedEngineReleaseClient? releaseClient;
   final _managedReleases = <String, ManagedEngineRelease>{};
+  final _runtimeReleaseProgress = <String, EngineInstallProgress>{};
+  final _runtimeReleaseCancellations = <String, DecisionCancellation>{};
   bool canUpdateManaged(String id) =>
       releaseClient != null &&
-      (id == officialId || id == omlxId && omlxEngine != null);
+      (id == officialId ||
+          id == omlxId && omlxEngine != null ||
+          RuntimeReleaseChannel.forId(id) != null);
   bool managedOperationActive(String id) => _installations.containsKey(id);
   String canonicalManagedId(String id) =>
       [standardId, embeddingId].contains(id) && !_managed.containsKey(id)
@@ -456,6 +461,7 @@ class EngineCatalog {
   void cancelSourceBuild() => _sourceCancellation?.cancel();
 
   Map<String, EngineInstallProgress> get installationTasks => {
+    ..._runtimeReleaseProgress,
     if (omlxEngine?.installationProgress != null)
       omlxId: omlxEngine!.installationProgress!,
     for (final entry in _managed.entries)
@@ -463,6 +469,7 @@ class EngineCatalog {
         entry.key: entry.value.installationProgress!,
   };
   void cancelInstallation(String id) {
+    _runtimeReleaseCancellations[id]?.cancel();
     if (id == omlxId) {
       omlxEngine?.cancelInstallation();
     } else {
@@ -533,14 +540,32 @@ class EngineCatalog {
           binaryVersion: entry.value.binaryVersion,
           error: entry.value.state.error,
         ),
+      if (releaseClient != null)
+        for (final channel in RuntimeReleaseChannel.values)
+          if (!_linked.containsKey(channel.id) &&
+              !_splash.containsKey(channel.id))
+            EngineRegistration(
+              id: channel.id,
+              name: channel.label,
+              source: EngineSource.managed,
+              family: channel.family,
+              status: _registrationStatus(
+                channel.id,
+                LlamaInstallationStatus.absent,
+              ),
+            ),
       for (final entry in _linked.entries)
         EngineRegistration(
           id: entry.key,
           name: _names[entry.key]!,
           family: entry.value.family,
-          source: EngineSource.linked,
-          status: entry.value.state.installation,
-          version: entry.value.observedVersion,
+          source: _registrationSource(entry.key),
+          status: _registrationStatus(
+            entry.key,
+            entry.value.state.installation,
+          ),
+          version:
+              _managedReleases[entry.key]?.tag ?? entry.value.observedVersion,
           path: entry.value.linkedInstallation!.path,
           sha256: entry.value.linkedInstallation!.sha256,
           binarySha256: entry.value.binarySha256,
@@ -551,17 +576,51 @@ class EngineCatalog {
       for (final entry in _splash.entries)
         EngineRegistration(
           id: entry.key,
-          name: 'Splash',
+          name: RuntimeReleaseChannel.forId(entry.key)?.label ?? 'Splash',
           family: EngineFamily.splash,
-          source: EngineSource.linked,
-          status: entry.value.state.installation,
+          source: _registrationSource(entry.key),
+          status: _registrationStatus(
+            entry.key,
+            entry.value.state.installation,
+          ),
           path: entry.value.installation.root.path,
-          version: entry.value.installation.observedVersion,
+          version:
+              _managedReleases[entry.key]?.tag ??
+              entry.value.installation.observedVersion,
           splashInstallation: entry.value.installation,
           error: entry.value.state.error,
         ),
     ]),
   );
+  EngineSource _registrationSource(String id) =>
+      RuntimeReleaseChannel.forId(id) == null
+      ? EngineSource.linked
+      : EngineSource.managed;
+
+  LlamaInstallationStatus _registrationStatus(
+    String id,
+    LlamaInstallationStatus fallback,
+  ) => _runtimeReleaseProgress[id]?.active == true
+      ? LlamaInstallationStatus.installing
+      : fallback;
+
+  Directory _runtimeReleaseRoot(RuntimeReleaseChannel channel) =>
+      Directory('${registryFile.parent.path}/engines/github/${channel.id}');
+
+  bool _validRuntimePath(
+    RuntimeReleaseChannel channel,
+    ManagedEngineRelease release,
+    String path,
+  ) {
+    final prefix = '${_runtimeReleaseRoot(channel).path}/${release.tag}-';
+    if (!path.startsWith(prefix)) return false;
+    final suffix = path.substring(prefix.length);
+    return (channel.family == EngineFamily.splash
+            ? RegExp(r'^[a-zA-Z0-9]+/runtime$')
+            : RegExp(r'^[a-zA-Z0-9]+/runtime/ghost-ane-embed$'))
+        .hasMatch(suffix);
+  }
+
   Future<T> _serial<T>(Future<T> Function() work) {
     if (_shuttingDown) return Future.error(StateError('引擎管理器正在退出'));
     if (_recycling) {
@@ -713,7 +772,9 @@ class EngineCatalog {
           final release = ManagedEngineRelease.fromJson(entry.value);
           if (!(entry.key == officialId &&
                   release.family == EngineFamily.llamaCpp ||
-              entry.key == omlxId && release.family == EngineFamily.omlx)) {
+              entry.key == omlxId && release.family == EngineFamily.omlx ||
+              RuntimeReleaseChannel.forId(entry.key)?.accepts(release) ==
+                  true)) {
             throw const LlamaEngineException('主线引擎发行与来源不符');
           }
           managedReleases[entry.key] = release;
@@ -787,7 +848,12 @@ class EngineCatalog {
             !ids.add(row['id'] as String)) {
           throw const LlamaEngineException('关联引擎登记信息无效');
         }
+        final channel = RuntimeReleaseChannel.forId(row['id'] as String);
+        if (channel != null && managedReleases[channel.id] == null) {
+          throw const LlamaEngineException('受管运行时缺少正式发行记录');
+        }
         if (row['family'] == 'omlx') {
+          if (channel != null) throw const LlamaEngineException('发行渠道与运行时不匹配');
           if (![2, 3, 4, 5].contains(value['schema']) ||
               omlxEngine == null ||
               row['path'] is! String ||
@@ -805,6 +871,16 @@ class EngineCatalog {
             throw const LlamaEngineException('Splash 模型绑定登记无效');
           }
           final installation = SplashInstallation.fromJson(row['installation']);
+          if (channel != null &&
+              (channel.family != EngineFamily.splash ||
+                  installation.kind != SplashInstallationKind.packaged ||
+                  !_validRuntimePath(
+                    channel,
+                    managedReleases[channel.id]!,
+                    installation.root.path,
+                  ))) {
+            throw const LlamaEngineException('Splash 受管安装记录不匹配');
+          }
           splashRows[row['id'] as String] = (
             installation,
             (row['bindings'] as List).map(SplashModelBinding.fromJson).toList(),
@@ -822,6 +898,17 @@ class EngineCatalog {
             [officialId, standardId, embeddingId].contains(row['id']) ||
             _linked.containsKey(row['id'])) {
           throw const LlamaEngineException('关联引擎登记信息无效');
+        }
+        if (channel != null &&
+            (channel.family != EngineFamily.ghostAneEmbed ||
+                row['sourceBuild'] != null ||
+                !(row['version'] as String).startsWith('ghost-ane-embed ') ||
+                !_validRuntimePath(
+                  channel,
+                  managedReleases[channel.id]!,
+                  row['path'] as String,
+                ))) {
+          throw const LlamaEngineException('GhostAneEmbed 受管安装记录不匹配');
         }
         if (row['sourceBuild'] != null) {
           final data = row['sourceBuild'];
@@ -889,7 +976,7 @@ class EngineCatalog {
       for (final entry in managedReleases.entries) {
         if (entry.key == officialId) {
           officialEngine.selectRelease(_llamaRelease(entry.value));
-        } else {
+        } else if (entry.key == omlxId) {
           omlxEngine?.selectRelease(entry.value);
         }
       }
@@ -977,7 +1064,7 @@ class EngineCatalog {
       if ((managedReleases ?? _managedReleases).isNotEmpty)
         'managedReleases': {
           for (final entry in (managedReleases ?? _managedReleases).entries)
-            entry.key: entry.value.toJson(),
+            if (entry.key != excluding) entry.key: entry.value.toJson(),
         },
       'schema': versions.isNotEmpty
           ? 5
@@ -1077,6 +1164,11 @@ class EngineCatalog {
       await _load();
       return _configurationRegistration(id);
     });
+    if (RuntimeReleaseChannel.forId(id) != null &&
+        !_linked.containsKey(id) &&
+        !_splash.containsKey(id)) {
+      return;
+    }
     if (entry.family == EngineFamily.llamaCpp ||
         entry.family == EngineFamily.ghostAneEmbed) {
       await providerFor(id).readParameters();
@@ -1100,6 +1192,11 @@ class EngineCatalog {
 
   EngineParameterRecognition parameterRecognitionFor(String id) {
     final entry = _configurationRegistration(id);
+    if (RuntimeReleaseChannel.forId(id) != null &&
+        !_linked.containsKey(id) &&
+        !_splash.containsKey(id)) {
+      return EngineParameterRecognition.builtIn(family: entry.family);
+    }
     if (entry.family == EngineFamily.llamaCpp ||
         entry.family == EngineFamily.ghostAneEmbed) {
       return providerFor(id).parameterRecognition;
@@ -1444,11 +1541,23 @@ class EngineCatalog {
 
   Future<ManagedEngineRelease> _latestManagedRelease(String id) {
     if (!canUpdateManaged(id)) throw const LlamaEngineException('该来源不支持主线更新');
+    final channel = RuntimeReleaseChannel.forId(id);
+    if (channel != null) return releaseClient!.latestRuntime(channel);
     final family = id == omlxId ? EngineFamily.omlx : EngineFamily.llamaCpp;
     return releaseClient!.latest(family);
   }
 
   _ManagedVersion _managedVersion(String id) {
+    if (RuntimeReleaseChannel.forId(id) != null) {
+      final release = _managedReleases[id];
+      final installed =
+          _linked[id]?.state.installation ?? _splash[id]?.state.installation;
+      return (
+        tag: release?.tag ?? '',
+        sha256: release?.sha256 ?? '',
+        installed: installed == LlamaInstallationStatus.installed,
+      );
+    }
     final cpp = _managed[id];
     if (cpp != null) {
       return (
@@ -1486,6 +1595,194 @@ class EngineCatalog {
       supportsSystemone: build >= 11773,
       installationVersionTimeout: const Duration(seconds: 60),
     );
+  }
+
+  Future<ManagedEngineUpdate> _installRuntimeRelease(
+    RuntimeReleaseChannel channel,
+    File? archive,
+    ManagedEngineUpdateCandidate? checked, {
+    required bool redownload,
+  }) async {
+    final id = channel.id;
+    if (checked != null && checked._id != id) {
+      throw const LlamaEngineException('所选版本与引擎渠道不匹配');
+    }
+    final previous = _managedReleases[id];
+    final release =
+        checked?._release ??
+        (redownload ? previous : null) ??
+        await _latestManagedRelease(id);
+    final current = _managedVersion(id);
+    if (checked != null && checked._baseline != current) {
+      throw const LlamaEngineException('引擎版本已变化，请重新检查更新');
+    }
+    if (previous != null &&
+        previous.tag == release.tag &&
+        previous.sha256 != release.sha256) {
+      throw const LlamaEngineException('同一发行标签的摘要已改变，请使用新版本标签');
+    }
+    if (!redownload && _matchesManagedRelease(current, release)) {
+      return (version: release.tag, updated: false);
+    }
+    assertRedownloadable(id);
+    final cancellation = DecisionCancellation();
+    _runtimeReleaseCancellations[id] = cancellation;
+    void progress(EngineInstallProgress value) {
+      _runtimeReleaseProgress[id] = value;
+      _publish();
+    }
+
+    progress(
+      EngineInstallProgress(
+        EngineInstallPhase.downloading,
+        total: release.sizeBytes,
+      ),
+    );
+    Directory? staged;
+    var registered = false;
+    try {
+      staged = await stageRuntimeRelease(
+        root: _runtimeReleaseRoot(channel),
+        channel: channel,
+        release: release,
+        cancellation: cancellation,
+        progress: progress,
+        verifiedArchive: archive,
+      );
+      SplashInstallation? splash;
+      LinkedLlamaInstallation? native;
+      if (channel.family == EngineFamily.splash) {
+        final manifest = jsonDecode(
+          await File('${staged.path}/release.json').readAsString(),
+        );
+        if (manifest is! Map || manifest['version'] != release.version) {
+          throw const FormatException('Splash 包版本与发布标签不匹配');
+        }
+        splash = await SplashEngine.inspectInstallation(staged, io: splashIO);
+        final architecture = await io.run('/usr/bin/lipo', [
+          '-archs',
+          splash.nativeBinary.path,
+        ], timeout: const Duration(seconds: 10));
+        if (architecture.exitCode != 0 ||
+            architecture.stdout.trim() != 'arm64') {
+          throw const FormatException('Splash 发布包须使用 macOS arm64 引擎');
+        }
+      } else {
+        native = await inspectLinkedLlama(
+          File('${staged.path}/ghost-ane-embed'),
+          io,
+        );
+        if (native.family != channel.family ||
+            native.version != 'ghost-ane-embed ${release.version}') {
+          throw const FormatException('GhostAneEmbed 版本与发布标签不匹配');
+        }
+        final architecture = await io.run('/usr/bin/lipo', [
+          '-archs',
+          native.path,
+        ], timeout: const Duration(seconds: 10));
+        if (architecture.exitCode != 0 ||
+            architecture.stdout.trim() != 'arm64') {
+          throw const FormatException('GhostAneEmbed 发布包须使用 macOS arm64 引擎');
+        }
+      }
+      await _serial(() async {
+        if (cancellation.isCancelled || _managedVersion(id) != current) {
+          throw const LlamaEngineException('受管引擎安装已取消或登记发生变化');
+        }
+        assertRedownloadable(id);
+        final oldNative = _linked[id];
+        final oldSplash = _splash[id];
+        final oldRuntime = (oldNative as EngineRuntime?) ?? oldSplash;
+        final releaseOld = oldRuntime?.holdStartAdmission();
+        final oldNativeSubscription = _linkedSubscriptions[id];
+        final oldSplashSubscription = _splashSubscriptionsById[id];
+        try {
+          if (splash != null) {
+            _registerSplash(
+              id,
+              splash,
+              oldSplash?.bindings.toList() ?? const [],
+            );
+          } else {
+            _register(id, channel.label, native!);
+          }
+          final newRuntime = runtimeFor(id);
+          final releaseNew = newRuntime.holdStartAdmission();
+          try {
+            if (newRuntime is LlamaEngine) {
+              await newRuntime.refreshInstallation();
+            } else if (newRuntime is SplashEngine) {
+              await newRuntime.refreshInstallation();
+            }
+            if (cancellation.isCancelled) {
+              throw const LlamaEngineException('已取消引擎安装');
+            }
+            if (state.entries.singleWhere((entry) => entry.id == id).error !=
+                null) {
+              throw const LlamaEngineException('发行包未通过引擎安装检查');
+            }
+            await _save(managedReleases: {..._managedReleases, id: release});
+            _managedReleases[id] = release;
+            registered = true;
+          } catch (_) {
+            _runtimeAdmissions.remove(newRuntime)?.call();
+            if (newRuntime is LlamaEngine) {
+              await _linkedSubscriptions.remove(id)?.cancel();
+              _linked.remove(id);
+              _names.remove(id);
+              newRuntime.close();
+              if (oldNative != null) {
+                _linked[id] = oldNative;
+                _names[id] = channel.label;
+                _linkedSubscriptions[id] = oldNativeSubscription!;
+              }
+            } else if (newRuntime is SplashEngine) {
+              await _splashSubscriptionsById.remove(id)?.cancel();
+              _splash.remove(id);
+              await newRuntime.close();
+              if (oldSplash != null) {
+                _splash[id] = oldSplash;
+                _splashSubscriptionsById[id] = oldSplashSubscription!;
+              }
+            }
+            rethrow;
+          } finally {
+            releaseNew();
+          }
+          if (oldRuntime != null) _runtimeAdmissions.remove(oldRuntime)?.call();
+          await oldNativeSubscription?.cancel();
+          await oldSplashSubscription?.cancel();
+          oldNative?.close();
+          await oldSplash?.close();
+        } finally {
+          releaseOld?.call();
+        }
+      });
+      progress(
+        EngineInstallProgress(
+          EngineInstallPhase.complete,
+          received: release.sizeBytes,
+          total: release.sizeBytes,
+        ),
+      );
+      return (version: release.tag, updated: true);
+    } catch (error) {
+      if (staged != null && !registered) {
+        await staged.parent.delete(recursive: true);
+      }
+      progress(
+        EngineInstallProgress(
+          cancellation.isCancelled
+              ? EngineInstallPhase.cancelled
+              : EngineInstallPhase.failed,
+          total: release.sizeBytes,
+          error: '$error',
+        ),
+      );
+      rethrow;
+    } finally {
+      _runtimeReleaseCancellations.remove(id);
+    }
   }
 
   Future<ManagedEngineUpdate> _installLatestManaged(
@@ -1582,6 +1879,13 @@ class EngineCatalog {
   }
 
   void assertRedownloadable(String id) {
+    if (RuntimeReleaseChannel.forId(id) != null) {
+      if (_linked[id]?.hasLiveInstances == true ||
+          _splash[id]?.hasLiveInstances == true) {
+        throw const LlamaEngineException('请先停止该引擎的模型实例');
+      }
+      return;
+    }
     if (id == omlxId && omlxEngine != null) {
       omlxEngine!.assertRemovable();
       return;
@@ -1616,6 +1920,15 @@ class EngineCatalog {
     final operation =
         _serial<Future<ManagedEngineUpdate?> Function()>(() async {
           await _load();
+          final channel = RuntimeReleaseChannel.forId(id);
+          if (channel != null) {
+            return () => _installRuntimeRelease(
+              channel,
+              verifiedArchive,
+              candidate,
+              redownload: redownload,
+            );
+          }
           if (canUpdateManaged(id) &&
               (checkLatest || verifiedArchive == null && !redownload)) {
             return () => _installLatestManaged(id, verifiedArchive, candidate);
@@ -1760,6 +2073,17 @@ class EngineCatalog {
   });
   Future<EngineRemovalPlan> prepareRemoval(String id) => _serial(() async {
     final entry = state.entries.singleWhere((value) => value.id == id);
+    final channel = RuntimeReleaseChannel.forId(id);
+    if (channel != null) {
+      assertRedownloadable(id);
+      final path = _runtimePackagePath(channel, entry.path);
+      return EngineRemovalPlan._(
+        this,
+        entry: entry,
+        paths: [path.path],
+        sizeBytes: 0,
+      );
+    }
     if (entry.family == EngineFamily.splash) {
       if (_splash[id]!.hasLiveInstances) {
         throw const SplashEngineException('请先停止该引擎的模型实例');
@@ -1817,6 +2141,11 @@ class EngineCatalog {
         if (!confirmed) return;
         if (!identical(plan._owner, this)) {
           throw const LlamaEngineException('删除计划不属于当前引擎管理器');
+        }
+        final channel = RuntimeReleaseChannel.forId(plan.entry.id);
+        if (channel != null) {
+          await _removeRuntimeRelease(channel, plan);
+          return;
         }
         if (plan.entry.family == EngineFamily.splash) {
           final provider = _splash[plan.entry.id];
@@ -1900,6 +2229,69 @@ class EngineCatalog {
         }
       });
 
+  Directory _runtimePackagePath(RuntimeReleaseChannel channel, String? path) {
+    final release = _managedReleases[channel.id];
+    if (path == null ||
+        release == null ||
+        !_validRuntimePath(channel, release, path)) {
+      throw const LlamaEngineException('受管引擎路径或发行登记不匹配');
+    }
+    final runtime = channel.family == EngineFamily.splash
+        ? Directory(path)
+        : File(path).parent;
+    return runtime.parent;
+  }
+
+  Future<void> _removeRuntimeRelease(
+    RuntimeReleaseChannel channel,
+    EngineRemovalPlan plan,
+  ) async {
+    final id = channel.id;
+    final entry = state.entries.singleWhere((value) => value.id == id);
+    final directory = _runtimePackagePath(channel, entry.path);
+    if (entry.path != plan.entry.path || plan.paths.single != directory.path) {
+      throw const LlamaEngineException('引擎卸载计划已变化');
+    }
+    if (_installations.containsKey(id)) {
+      throw const LlamaEngineException('引擎安装正在进行');
+    }
+    assertRedownloadable(id);
+    if (await directory.exists() &&
+        await directory.resolveSymbolicLinks() != directory.path) {
+      throw const LlamaEngineException('受管目录已变化');
+    }
+    final native = _linked[id];
+    final splash = _splash[id];
+    final runtime = runtimeFor(id);
+    final release = runtime.holdStartAdmission();
+    try {
+      if (native != null) {
+        await native.detachLinked(persistRemoval: () => _save(excluding: id));
+        await _linkedSubscriptions.remove(id)?.cancel();
+        _linked.remove(id);
+        _names.remove(id);
+        native.close();
+      } else {
+        await splash!.detachLinked(persistRemoval: () => _save(excluding: id));
+        await _splashSubscriptionsById.remove(id)?.cancel();
+        _splash.remove(id);
+        await splash.close();
+      }
+      _runtimeAdmissions.remove(runtime)?.call();
+      _managedReleases.remove(id);
+      _runtimeReleaseProgress.remove(id);
+      _forgetLaunchConfiguration(id);
+      final hasLinkedUse = state.entries.any(
+        (entry) => entry.path?.startsWith('${directory.path}/') == true,
+      );
+      if (!hasLinkedUse && await directory.exists()) {
+        await directory.delete(recursive: true);
+      }
+    } finally {
+      release();
+    }
+  }
+
   bool _purgePreferredEngine(String id) {
     final before = _preferredModelEngines.length;
     _preferredModelEngines.removeWhere((_, engineId) => engineId == id);
@@ -1973,7 +2365,10 @@ class EngineCatalog {
     final ids = artifactIds.toSet();
     return [
       for (final entry in state.entries)
-        if (entry.family != EngineFamily.omlx)
+        if (entry.family != EngineFamily.omlx &&
+            (RuntimeReleaseChannel.forId(entry.id) == null ||
+                _linked.containsKey(entry.id) ||
+                _splash.containsKey(entry.id)))
           for (final instance in runtimeFor(entry.id).runtimeInstances)
             if (ids.contains(instance.artifactId)) EngineRun(entry, instance),
     ];
@@ -1982,6 +2377,9 @@ class EngineCatalog {
   Future<void> stopManaged() {
     if (_recycle != null) return _recycle!;
     _recycling = true;
+    for (final cancellation in _runtimeReleaseCancellations.values) {
+      cancellation.cancel();
+    }
     final releaseOmlx = omlxEngine?.holdInstallationAdmission();
     final initial = _providers.toSet();
     for (final provider in initial) {
@@ -2053,6 +2451,9 @@ class EngineCatalog {
     ++_runtimeIntent;
     _shuttingDown = true;
     cancelSourceBuild();
+    for (final cancellation in _runtimeReleaseCancellations.values) {
+      cancellation.cancel();
+    }
     sourceBuilder?.cancelBuild();
     omlxEngine?.beginShutdown();
     for (final provider in _splash.values) {
@@ -2092,6 +2493,11 @@ class EngineCatalog {
       onError: (Object _, StackTrace _) {},
     );
     await _operations;
+    await Future.wait([
+      for (final channel in RuntimeReleaseChannel.values)
+        if (_installations[channel.id] case final operation?)
+          operation.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    ]);
     for (final provider in _splash.values) {
       try {
         await provider.shutdown();

@@ -6,6 +6,65 @@ import 'package:crypto/crypto.dart';
 import 'engine_runtime.dart';
 import '../platform/github_release_http.dart';
 
+enum RuntimeReleaseChannel {
+  ghostSplash(
+    'ghost-splash-release',
+    'GhostSplash',
+    'Ghost233/GhostSplash',
+    EngineFamily.splash,
+  ),
+  officialSplash(
+    'official-splash-release',
+    'Splash · 官方发行包',
+    'incoai/splash',
+    EngineFamily.splash,
+  ),
+  ghostAneEmbed(
+    'ghost-ane-embed-release',
+    'GhostAneEmbed',
+    'Ghost233/GhostAneEmbed',
+    EngineFamily.ghostAneEmbed,
+  );
+
+  const RuntimeReleaseChannel(
+    this.id,
+    this.label,
+    this.repository,
+    this.family,
+  );
+  final String id;
+  final String label;
+  final String repository;
+  final EngineFamily family;
+
+  static RuntimeReleaseChannel? forId(String id) =>
+      values.where((channel) => channel.id == id).firstOrNull;
+
+  static final _versionTag = RegExp(r'^v?\d+\.\d+\.\d+$');
+  String assetName(String tag) {
+    if (!_versionTag.hasMatch(tag)) {
+      throw const FormatException('发行版本需要是正式三段版本号');
+    }
+    final version = tag.replaceFirst(RegExp(r'^v'), '');
+    return family == EngineFamily.splash
+        ? 'splash-$version-arm64-macos26.tar.gz'
+        : 'ghost-ane-embed-$version-arm64-macos';
+  }
+
+  bool accepts(ManagedEngineRelease release) =>
+      release.family == family && acceptsAsset(release.tag, release.url);
+
+  bool acceptsAsset(String tag, Uri url) =>
+      _versionTag.hasMatch(tag) &&
+      url.scheme == 'https' &&
+      url.host == 'github.com' &&
+      url.userInfo.isEmpty &&
+      !url.hasPort &&
+      !url.hasQuery &&
+      !url.hasFragment &&
+      url.path == '/$repository/releases/download/$tag/${assetName(tag)}';
+}
+
 class ManagedEngineRelease {
   const ManagedEngineRelease({
     required this.family,
@@ -48,7 +107,7 @@ class ManagedEngineRelease {
     final artifactTag = value['artifactTag'];
     final commit = value['commit'];
     if (familyName is! String ||
-        !['llamaCpp', 'omlx'].contains(familyName) ||
+        !EngineFamily.values.any((family) => family.name == familyName) ||
         tag is! String ||
         !RegExp(r'^[A-Za-z0-9][A-Za-z0-9.+_-]*$').hasMatch(tag) ||
         digest is! String ||
@@ -62,14 +121,24 @@ class ManagedEngineRelease {
     }
     final family = EngineFamily.values.byName(familyName);
     final url = Uri.tryParse(address);
-    final repository = family == EngineFamily.llamaCpp
-        ? 'ggml-org/llama.cpp'
-        : 'jundot/omlx';
+    final repository = switch (family) {
+      EngineFamily.llamaCpp => 'ggml-org/llama.cpp',
+      EngineFamily.omlx => 'jundot/omlx',
+      _ => null,
+    };
     if (url == null ||
         url.scheme != 'https' ||
         url.host != 'github.com' ||
         url.userInfo.isNotEmpty ||
-        !url.path.startsWith('/$repository/releases/download/')) {
+        (repository != null
+            ? !url.path.startsWith('/$repository/releases/download/')
+            : !RuntimeReleaseChannel.values.any(
+                (channel) =>
+                    channel.family == family && channel.acceptsAsset(tag, url),
+              )) ||
+        url.hasQuery ||
+        url.hasFragment ||
+        url.hasPort) {
       throw const FormatException('引擎发行地址不属于主线仓库');
     }
     if (family == EngineFamily.llamaCpp &&
@@ -104,9 +173,33 @@ class ManagedEngineReleaseClient {
   final int? macosMajor;
   final GithubReleaseHttpClient _http;
 
+  Future<ManagedEngineRelease> latestRuntime(
+    RuntimeReleaseChannel channel,
+  ) async {
+    final response = await _getResponse(
+      '/repos/${channel.repository}/releases/latest',
+    );
+    if (response.statusCode == HttpStatus.notFound) {
+      throw FormatException('${channel.label} 尚无可安装的正式发行版本');
+    }
+    final value = jsonDecode(utf8.decode(_checkResponse(response)));
+    if (value is! Map<String, Object?>) throw const FormatException('上游发行响应无效');
+    _checkRelease(value);
+    final tag = value['tag_name'] as String;
+    final candidate = _candidate(
+      channel.family,
+      tag,
+      _asset(value, channel.assetName(tag)),
+    );
+    if (!channel.accepts(candidate)) {
+      throw const FormatException('引擎发行地址与所选渠道不匹配');
+    }
+    return candidate;
+  }
+
   Future<ManagedEngineRelease> latest(EngineFamily family) async {
-    if (family == EngineFamily.splash) {
-      throw const FormatException('Splash 继续使用已关联的本地引擎');
+    if (family == EngineFamily.splash || family == EngineFamily.ghostAneEmbed) {
+      throw const FormatException('请选择指定的引擎发行渠道');
     }
     final repository = family == EngineFamily.llamaCpp
         ? 'ggml-org/llama.cpp'
@@ -237,14 +330,19 @@ class ManagedEngineReleaseClient {
     return value;
   }
 
-  Future<List<int>> _get(String path, {bool binary = false}) async {
-    final response = await _http.get(
-      _endpoint(path),
-      accept: binary
-          ? 'application/octet-stream'
-          : 'application/vnd.github+json',
-      userAgent: 'GhostModelDeck',
-    );
+  Future<List<int>> _get(String path, {bool binary = false}) async =>
+      _checkResponse(await _getResponse(path, binary: binary));
+
+  Future<GithubReleaseResponse> _getResponse(
+    String path, {
+    bool binary = false,
+  }) => _http.get(
+    _endpoint(path),
+    accept: binary ? 'application/octet-stream' : 'application/vnd.github+json',
+    userAgent: 'GhostModelDeck',
+  );
+
+  List<int> _checkResponse(GithubReleaseResponse response) {
     if (response.rateLimited) {
       throw HttpException(
         GithubReleaseHttpClient.rateLimitMessage(
