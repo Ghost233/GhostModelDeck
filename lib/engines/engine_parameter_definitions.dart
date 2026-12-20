@@ -1015,11 +1015,147 @@ class EngineParameterDefinitions {
     ),
   ];
 
+  static const ghostAneEmbed = [
+    EngineParameterDefinition(
+      '--model',
+      '模型路径',
+      'resources',
+      ParameterKind.file,
+      managed: true,
+    ),
+    EngineParameterDefinition(
+      '--alias',
+      '服务模型标识',
+      'resources',
+      ParameterKind.text,
+      managed: true,
+    ),
+    EngineParameterDefinition(
+      '--host',
+      '监听地址',
+      'resources',
+      ParameterKind.text,
+      managed: true,
+    ),
+    EngineParameterDefinition(
+      '--port',
+      '监听端口',
+      'resources',
+      ParameterKind.integer,
+      managed: true,
+    ),
+    EngineParameterDefinition(
+      '--embedding',
+      '嵌入服务',
+      'resources',
+      ParameterKind.flag,
+      managed: true,
+    ),
+    EngineParameterDefinition(
+      '--metrics',
+      '运行指标',
+      'resources',
+      ParameterKind.flag,
+      managed: true,
+    ),
+    EngineParameterDefinition(
+      '--ctx-size',
+      '上下文长度',
+      'resources',
+      ParameterKind.integer,
+      help: '留空或 0 使用模型上限',
+    ),
+    EngineParameterDefinition(
+      '--parallel',
+      '推理并发',
+      'resources',
+      ParameterKind.integer,
+      help: '1–64，留空使用引擎默认值',
+    ),
+    EngineParameterDefinition(
+      '--timeout',
+      'HTTP 超时（秒）',
+      'resources',
+      ParameterKind.integer,
+    ),
+    EngineParameterDefinition(
+      '--allow-truncate',
+      '允许截断超长文本',
+      'resources',
+      ParameterKind.flag,
+    ),
+    EngineParameterDefinition(
+      '--pooling',
+      '池化方式',
+      'resources',
+      ParameterKind.choice,
+      choices: ['mean', 'cls', 'last'],
+      help: '按所选模型支持的池化方式设置',
+    ),
+    EngineParameterDefinition(
+      '--ane-quant',
+      'ANE 量化档位',
+      'compute',
+      ParameterKind.choice,
+      choices: ['original', 'fp16', 'auto', 'w8a16', 'w8a8', 'w4a16'],
+    ),
+    EngineParameterDefinition(
+      '--ane-quant-records',
+      '自动量化记录',
+      'compute',
+      ParameterKind.file,
+    ),
+    EngineParameterDefinition(
+      '--cache-dir',
+      '编译与权重缓存',
+      'compute',
+      ParameterKind.directory,
+    ),
+    EngineParameterDefinition(
+      '--mmproj',
+      '视觉或媒体配套资源',
+      'compute',
+      ParameterKind.text,
+      help: '引擎接受的文件或目录',
+    ),
+    EngineParameterDefinition(
+      '--audio-mmproj',
+      'WeMM GGUF 音频配套资源',
+      'compute',
+      ParameterKind.file,
+    ),
+    EngineParameterDefinition(
+      '--preload-modalities',
+      '预加载媒体塔',
+      'compute',
+      ParameterKind.flag,
+    ),
+    EngineParameterDefinition(
+      '--modality-idle-timeout',
+      '媒体塔空闲卸载（秒）',
+      'compute',
+      ParameterKind.integer,
+    ),
+    EngineParameterDefinition(
+      '--api-key',
+      '服务鉴权密钥',
+      'network',
+      ParameterKind.secret,
+    ),
+    EngineParameterDefinition(
+      '--api-key-file',
+      '服务鉴权密钥文件',
+      'network',
+      ParameterKind.file,
+    ),
+  ];
+
   static List<EngineParameterDefinition> known(EngineFamily family) =>
       switch (family) {
         EngineFamily.llamaCpp => llama,
         EngineFamily.splash => splash,
         EngineFamily.omlx => omlx,
+        EngineFamily.ghostAneEmbed => ghostAneEmbed,
       };
 
   static List<EngineParameterDefinition> forEngine(
@@ -1153,6 +1289,15 @@ class EngineParameterDefinitions {
     '--help',
     '--version',
     '--list-devices',
+    '--pack-only',
+    '--self-check',
+    '--ane-segment',
+    '--chunk-state-check',
+    '--chunk-reference-dir',
+    '--chunk-size',
+    '--chunk-sizes',
+    '--self-check-output',
+    '--reference-dir',
     '--completion-bash',
     '--completion-zsh',
     '--print-completion-bash',

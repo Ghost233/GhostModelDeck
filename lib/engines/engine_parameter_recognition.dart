@@ -1,4 +1,5 @@
 import 'engine_runtime.dart';
+import 'engine_parameter_definitions.dart';
 
 enum EngineHelpStatus { notRead, available, partial, unavailable }
 
@@ -176,6 +177,11 @@ class EngineParameterRecognition {
         ? _splashDescriptions
         : family == EngineFamily.llamaCpp
         ? _llamaDescriptions
+        : family == EngineFamily.ghostAneEmbed
+        ? {
+            for (final field in EngineParameterDefinitions.ghostAneEmbed)
+              field.name: field.help.isEmpty ? field.label : field.help,
+          }
         : const {
             '--model-dir': '模型池目录',
             '--host': '监听地址',
@@ -191,6 +197,18 @@ class EngineParameterRecognition {
         ? const {'--alias': '--served-model-name'}
         : family == EngineFamily.llamaCpp
         ? _llamaAliases
+        : family == EngineFamily.ghostAneEmbed
+        ? const {
+            '-m': '--model',
+            '-a': '--alias',
+            '-c': '--ctx-size',
+            '-np': '--parallel',
+            '-to': '--timeout',
+            '-mm': '--mmproj',
+            '--embeddings': '--embedding',
+            '--preload-all': '--preload-modalities',
+            '--idle-unload-seconds': '--modality-idle-timeout',
+          }
         : const <String, String>{};
     final parameters = <String, EngineParameterDescription>{};
     for (final entry in descriptions.entries) {
