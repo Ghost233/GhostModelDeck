@@ -101,9 +101,7 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
         const SizedBox(height: 12),
         Text('运行实例 ${all.length}'),
         const SizedBox(height: 6),
-        const Text(
-          '生成模型显示槽位，决策模型显示评分任务，GhostAneEmbed 显示嵌入请求统计。生成速度为最近一分钟平均 token/s。',
-        ),
+        const Text('嵌入模型显示并发、排队与请求进度。生成速度为最近一分钟平均 token/s。'),
         const SizedBox(height: 16),
         Expanded(
           flex: 3,
@@ -241,6 +239,7 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
     }
     final encoder = data?.isEncoder == true;
     final embedding = data?.isEmbedding == true;
+    final showSlots = !embedding || data?.hasSlotSnapshot == true;
     final capacity = encoder
         ? data?.scoringBatchCapacity
         : data?.capacity ??
@@ -307,6 +306,8 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
         scale: scale,
         encoder: encoder,
         idle: request == null && idleKnown,
+        embedding: embedding,
+        slotNumber: embedding ? index + 1 : null,
         unknownLabel: reading.error != null ? '读取失败' : '状态 —',
       );
     }
@@ -315,6 +316,25 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (embedding)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 3,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Tooltip(
+                    message: target.name,
+                    child: Text(
+                      target.publicName,
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ),
+                  Text(target.engineName, style: theme.textTheme.bodySmall),
+                ],
+              ),
+            ),
           Column(
             key: Key('monitor-slots:${target.id}'),
             children: [
@@ -338,7 +358,7 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                     const Spacer(),
                     Text(
                       embedding
-                          ? 'HTTP 处理中 ${data?.running ?? '—'} · 嵌入排队 ${data?.queued ?? '—'}'
+                          ? '嵌入处理中 ${data?.running ?? '—'} · 排队 ${data?.queued ?? '—'}'
                           : encoder
                           ? '排队 ${data?.queued ?? '—'} · 评分任务 ${data?.completedScoringTasks ?? '—'}'
                           : '排队 ${data?.queued ?? '—'}',
@@ -347,12 +367,14 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                   ],
                 ),
               ),
-              if (!embedding && (data == null || laneCount == 0))
+              if (!showSlots || data == null || laneCount == 0)
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
                     reading.error != null
                         ? '读取失败'
+                        : !showSlots
+                        ? '引擎未提供单请求进度'
                         : encoder && data?.notice != null
                         ? '评分进度未提供'
                         : encoder
@@ -361,9 +383,9 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                     style: theme.textTheme.bodySmall,
                   ),
                 )
-              else if (!embedding && laneCount <= 4)
+              else if (laneCount <= 4)
                 ...List.generate(laneCount, laneAt)
-              else if (!embedding)
+              else
                 SizedBox(
                   height: 128 * scale,
                   child: ListView.builder(
@@ -382,32 +404,34 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  SizedBox(
-                    width: constraints.maxWidth * .22,
-                    child: Tooltip(
-                      message: '${target.name} · ${target.publicName}',
-                      child: Text(
-                        target.publicName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium,
+                  if (!embedding) ...[
+                    SizedBox(
+                      width: constraints.maxWidth * .22,
+                      child: Tooltip(
+                        message: '${target.name} · ${target.publicName}',
+                        child: Text(
+                          target.publicName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    width: constraints.maxWidth * .18,
-                    child: Tooltip(
-                      message: target.engineName,
-                      child: Text(
-                        target.engineName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall,
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: constraints.maxWidth * .18,
+                      child: Tooltip(
+                        message: target.engineName,
+                        child: Text(
+                          target.engineName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
+                    const SizedBox(width: 12),
+                  ],
                   if (encoder) ...[
                     Text(
                       'GPU 前向 ${data?.prefillGpuSeconds?.toStringAsFixed(3) ?? '—'} s',
@@ -420,7 +444,7 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                     style: theme.textTheme.bodySmall,
                   ),
                   const SizedBox(width: 12),
-                  if (embedding)
+                  if (embedding && data?.totalRequests != null)
                     Text(
                       '成功嵌入请求 ${data?.totalRequests ?? '—'}',
                       style: theme.textTheme.bodySmall,

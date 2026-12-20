@@ -17,6 +17,53 @@ import 'package:ghost_model_deck/gateway/model_scenarios.dart';
 import 'fixtures/council_runtime.dart';
 
 void main() {
+  test('embedding telemetry reports real llama.cpp and ANE worker state', () {
+    final llama = RuntimeTelemetry.llama(
+      isEmbedding: true,
+      slots: [
+        {'id': 0, 'is_processing': false},
+        {
+          'id': 1,
+          'id_task': 3,
+          'is_processing': true,
+          'n_prompt_tokens': 1505,
+          'n_prompt_tokens_processed': 512,
+          'next_token': [
+            {'n_decoded': 0},
+          ],
+        },
+      ],
+      metrics: 'llamacpp:requests_processing 1\nllamacpp:requests_deferred 2\n',
+    );
+    expect(llama.isEmbedding, isTrue);
+    expect(llama.hasSlotSnapshot, isTrue);
+    expect((llama.capacity, llama.running, llama.queued), (2, 1, 2));
+    expect(llama.requests.single.processedTokens, 512);
+    expect(llama.requests.single.generatedTokens, isNull);
+
+    final ane = RuntimeTelemetry.ghostAneEmbed(
+      'ghostane_requests_in_flight 2\nghostane_request_queue_depth 1\n',
+      slots: [
+        {'id': 0, 'is_processing': false},
+        {
+          'id': 1,
+          'is_processing': true,
+          'id_task': 5,
+          'phase': 'embedding',
+          'elapsed_ms': 40,
+        },
+      ],
+    );
+    expect((ane.capacity, ane.running, ane.queued), (2, 1, 1));
+    expect(ane.hasSlotSnapshot, isTrue);
+    final slot = ane.requests.single;
+    expect(slot.id, 'slot-1-task-5');
+    expect(slot.embeddingStage, EmbeddingStage.embedding);
+    expect(slot.elapsedMs, 40);
+    expect(slot.processedTokens, isNull);
+    expect(RuntimeTelemetry.ghostAneEmbed(null).hasSlotSnapshot, isFalse);
+  });
+
   test(
     'GhostAneEmbed exposes aggregate counters and live memory without slots',
     () {

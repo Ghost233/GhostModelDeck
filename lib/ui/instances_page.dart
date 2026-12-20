@@ -445,6 +445,15 @@ class _InstancesPageState extends State<InstancesPage> {
     }
   }
 
+  int? _parallelism(LaunchInstance definition) =>
+      widget.instances
+          .runsFor(definition.id)
+          .where((run) => run.hasLiveProcess)
+          .map((run) => run.inferenceConcurrency)
+          .nonNulls
+          .firstOrNull ??
+      definition.configuration.inferenceConcurrency;
+
   String _stateLabel(LaunchInstance definition) {
     if (_preparing) return '准备中';
     final missing = widget.instances.missingReason(definition);
@@ -753,14 +762,10 @@ class _InstancesPageState extends State<InstancesPage> {
                   minWidth: 90,
                   flex: 0,
                   compare: (a, b) =>
-                      (a.configuration.inferenceConcurrency ?? -1).compareTo(
-                        b.configuration.inferenceConcurrency ?? -1,
-                      ),
+                      (_parallelism(a) ?? -1).compareTo(_parallelism(b) ?? -1),
                   cell: (value) => Tooltip(
-                    message: '保存的推理并发配置；修改后重启生效。',
-                    child: Text(
-                      '${value.configuration.inferenceConcurrency ?? '—'}',
-                    ),
+                    message: '运行时显示已生效的并发；未运行时显示已保存设置。',
+                    child: Text('${_parallelism(value) ?? '—'}'),
                   ),
                 ),
                 ManagementColumn(

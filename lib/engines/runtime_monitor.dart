@@ -9,6 +9,8 @@ import 'runtime_memory.dart';
 
 enum RequestPhase { queued, prefill, decode, running }
 
+enum EmbeddingStage { preparing, embedding, responding }
+
 class RequestProgress {
   const RequestProgress({
     required this.id,
@@ -20,6 +22,7 @@ class RequestProgress {
     this.tokensPerSecond,
     this.slotIndex,
     this.elapsedMs,
+    this.embeddingStage,
   });
   final String id;
   final RequestPhase phase;
@@ -30,9 +33,9 @@ class RequestProgress {
   final double? tokensPerSecond;
   final int? slotIndex;
 
-  /// Milliseconds since the request was submitted; the engine counts queue
-  /// time into it, so it is not time since prefill began.
+  /// Elapsed milliseconds reported by the engine for this request.
   final double? elapsedMs;
+  final EmbeddingStage? embeddingStage;
 }
 
 /// A read-only engine observation. Null means the engine did not supply it.
@@ -40,6 +43,7 @@ class RuntimeTelemetry {
   RuntimeTelemetry({
     this.isEncoder = false,
     this.isEmbedding = false,
+    this.hasSlotSnapshot = false,
     this.completedScoringTasks,
     this.prefillGpuSeconds,
     this.scoringBatchCapacity,
@@ -76,6 +80,7 @@ class RuntimeTelemetry {
   }) : requests = List.unmodifiable(requests);
   final bool isEncoder;
   final bool isEmbedding;
+  final bool hasSlotSnapshot;
   final int? completedScoringTasks;
   final double? prefillGpuSeconds;
 
@@ -284,6 +289,7 @@ class RuntimeTelemetry {
     String? metrics,
     int? capacity,
     RuntimeMemory? memory,
+    bool isEmbedding = false,
   }) {
     final values = <String, double>{};
     if (metrics != null) {
@@ -301,6 +307,11 @@ class RuntimeTelemetry {
     }
     final progress = <RequestProgress>[];
     final nativeSlots = _rows(slots).toList();
+    final hasSlotSnapshot =
+        slots is List &&
+        nativeSlots.isNotEmpty &&
+        nativeSlots.length == slots.length &&
+        nativeSlots.every((slot) => slot['is_processing'] is bool);
     for (var index = 0; index < nativeSlots.length; index++) {
       final slot = nativeSlots[index];
       if (slot['is_processing'] != true) continue;
@@ -313,8 +324,8 @@ class RuntimeTelemetry {
           id: taskId == null
               ? 'slot-${slot['id']}'
               : 'slot-${slot['id']}-task-$taskId',
-          slotIndex: index,
-          phase: generated == null
+          slotIndex: _int(slot['id']) ?? index,
+          phase: generated == null || isEmbedding
               ? RequestPhase.running
               : generated > 0
               ? RequestPhase.decode
@@ -326,20 +337,23 @@ class RuntimeTelemetry {
               : RequestPhase.running,
           promptTokens: _int(slot['n_prompt_tokens']),
           processedTokens: _int(slot['n_prompt_tokens_processed']),
-          generatedTokens: generated,
+          generatedTokens: isEmbedding ? null : generated,
+          embeddingStage:
+              isEmbedding && (_int(slot['n_prompt_tokens']) ?? 0) > 0
+              ? EmbeddingStage.embedding
+              : null,
           maxTokens: _int(_map(slot['params'])['n_predict']),
         ),
       );
     }
     return RuntimeTelemetry(
-      capacity: slots is List ? slots.length : capacity,
+      isEmbedding: isEmbedding,
+      hasSlotSnapshot: hasSlotSnapshot,
+      capacity: hasSlotSnapshot ? nativeSlots.length : capacity,
       memory: memory,
       running:
           _int(values['llamacpp:requests_processing']) ??
-          (slots is List &&
-                  nativeSlots.every((slot) => slot['is_processing'] is bool)
-              ? progress.length
-              : null),
+          (hasSlotSnapshot ? progress.length : null),
       queued: _int(values['llamacpp:requests_deferred']),
       prefilling: slots is List
           ? progress.where((p) => p.phase == RequestPhase.prefill).length
@@ -362,7 +376,11 @@ class RuntimeTelemetry {
     );
   }
 
-  factory RuntimeTelemetry.ghostAneEmbed(String? metrics, {int? capacity}) {
+  factory RuntimeTelemetry.ghostAneEmbed(
+    String? metrics, {
+    Object? slots,
+    int? capacity,
+  }) {
     final values = <String, int>{};
     final counters = RegExp(r'^ghostane_([a-z_]+)\s+(\d+)$');
     final requests = RegExp(
@@ -385,11 +403,32 @@ class RuntimeTelemetry {
         ? null
         : RuntimeMemoryItem('进程物理占用', footprint);
     final tokens = values['embedding_prompt_tokens_total'];
+    final nativeSlots = _rows(slots).toList();
+    final hasSlotSnapshot =
+        slots is List &&
+        nativeSlots.isNotEmpty &&
+        nativeSlots.length == slots.length &&
+        nativeSlots.every((slot) => slot['is_processing'] is bool);
+    final progress = <RequestProgress>[
+      for (final (index, slot) in nativeSlots.indexed)
+        if (slot['is_processing'] == true)
+          RequestProgress(
+            id: 'slot-${slot['id'] ?? index}-task-${slot['id_task'] ?? 'unknown'}',
+            phase: RequestPhase.running,
+            slotIndex: _int(slot['id']) ?? index,
+            elapsedMs: _number(slot['elapsed_ms']),
+            embeddingStage: EmbeddingStage.values
+                .where((stage) => stage.name == slot['phase'])
+                .firstOrNull,
+          ),
+    ];
     return RuntimeTelemetry(
       isEmbedding: true,
-      capacity: capacity,
-      running: values['requests_in_flight'],
+      hasSlotSnapshot: hasSlotSnapshot,
+      capacity: hasSlotSnapshot ? nativeSlots.length : capacity,
+      running: hasSlotSnapshot ? progress.length : values['requests_in_flight'],
       queued: values['request_queue_depth'],
+      requests: progress,
       totalRequests: completed ?? (tokens == null ? null : 0),
       promptTokens: tokens,
       memory: resident == null && physical == null

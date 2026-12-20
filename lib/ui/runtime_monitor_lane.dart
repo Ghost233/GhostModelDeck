@@ -21,6 +21,8 @@ class LaneRow extends StatelessWidget {
     required this.scale,
     this.idle = false,
     this.encoder = false,
+    this.embedding = false,
+    this.slotNumber,
     this.unknownLabel = '状态 —',
   });
 
@@ -32,6 +34,8 @@ class LaneRow extends StatelessWidget {
   /// True when the engine reports a free lane; the row then shows 空闲.
   final bool idle;
   final bool encoder;
+  final bool embedding;
+  final int? slotNumber;
   final String unknownLabel;
 
   @override
@@ -42,9 +46,17 @@ class LaneRow extends StatelessWidget {
     final dualPhase =
         request != null &&
         !encoder &&
+        !embedding &&
         (phase == RequestPhase.prefill || phase == RequestPhase.decode);
     final label = request == null
         ? (idle ? '空闲' : unknownLabel)
+        : embedding
+        ? switch (request.embeddingStage) {
+            EmbeddingStage.preparing => '准备输入',
+            EmbeddingStage.embedding => '嵌入计算',
+            EmbeddingStage.responding => '组装响应',
+            null => '处理中',
+          }
         : switch (phase!) {
             RequestPhase.queued => '排队',
             RequestPhase.prefill => encoder ? '评分中' : 'prefill',
@@ -53,6 +65,8 @@ class LaneRow extends StatelessWidget {
           };
     final amount = request == null
         ? null
+        : embedding
+        ? _embeddingAmount(request)
         : encoder
         ? '输入 ${request.promptTokens ?? '—'} token'
         : dualPhase
@@ -61,7 +75,9 @@ class LaneRow extends StatelessWidget {
     final eta = request != null && phase == RequestPhase.prefill
         ? _eta(request, progress)
         : null;
-    final elapsed = request == null ? null : _elapsed(request);
+    final elapsed = request == null
+        ? null
+        : _elapsed(request, embedding: embedding);
     final style = theme.textTheme.bodySmall?.copyWith(height: 1.2);
     final boldStyle = style?.copyWith(fontWeight: FontWeight.w600);
     final labelStyle = style;
@@ -77,6 +93,8 @@ class LaneRow extends StatelessWidget {
             spacing: 6,
             runSpacing: 2,
             children: [
+              if (slotNumber case final slot?)
+                Text('槽位 $slot', style: boldStyle),
               Text(label, style: labelStyle),
               if (amount != null) Text(amount, style: amountStyle),
               if (dualPhase) ...[
@@ -95,7 +113,7 @@ class LaneRow extends StatelessWidget {
               ],
             ],
           ),
-          if (!encoder)
+          if (!encoder && !embedding)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: SizedBox(
@@ -125,9 +143,19 @@ class LaneRow extends StatelessWidget {
     return '预计 ~${(remaining / rate).round()}s';
   }
 
-  static String? _elapsed(RequestProgress request) {
+  static String? _embeddingAmount(RequestProgress request) {
+    final total = request.promptTokens;
+    if (total == null || total <= 0) return null;
+    final done = request.processedTokens;
+    return done == null || done < 0 || done > total
+        ? '输入 $total token'
+        : '$done / $total token';
+  }
+
+  static String? _elapsed(RequestProgress request, {required bool embedding}) {
     final ms = request.elapsedMs;
     if (ms == null) return null;
+    if (embedding && ms < 1000) return '已用 ${ms.round()} ms';
     final seconds = (ms / 1000).round();
     return seconds < 60
         ? '已用 ${seconds}s'

@@ -342,6 +342,74 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             find.descendant(of: slots, matching: find.text('空闲')),
             findsNWidgets(3),
           );
+          for (final (engine, observation, progress) in [
+            (
+              'llama.cpp',
+              RuntimeTelemetry.llama(
+                slots: [
+                  {
+                    'id': 0,
+                    'is_processing': true,
+                    'id_task': 1,
+                    'n_prompt_tokens': 1505,
+                    'n_prompt_tokens_processed': 512,
+                  },
+                  for (var id = 1; id < 4; id++)
+                    {'id': id, 'is_processing': false},
+                ],
+                metrics: 'llamacpp:requests_deferred 2',
+                isEmbedding: true,
+              ),
+              '512 / 1505 token',
+            ),
+            (
+              'GhostAneEmbed',
+              RuntimeTelemetry.ghostAneEmbed(
+                'ghostane_request_queue_depth 2',
+                slots: [
+                  {
+                    'id': 0,
+                    'is_processing': true,
+                    'id_task': 2,
+                    'phase': 'embedding',
+                    'elapsed_ms': 120,
+                  },
+                  for (var id = 1; id < 4; id++)
+                    {'id': id, 'is_processing': false},
+                ],
+              ),
+              '已用 120 ms',
+            ),
+          ]) {
+            source.response = observation;
+            await controller.refresh();
+            await tester.pump();
+            expect(
+              find.descendant(of: slots, matching: find.text('并发 4')),
+              findsOneWidget,
+              reason: engine,
+            );
+            expect(
+              find.descendant(of: slots, matching: find.text('嵌入处理中 1 · 排队 2')),
+              findsOneWidget,
+            );
+            expect(
+              find.descendant(of: slots, matching: find.text('嵌入计算')),
+              findsOneWidget,
+            );
+            expect(
+              find.descendant(of: slots, matching: find.text(progress)),
+              findsOneWidget,
+            );
+            expect(
+              find.descendant(of: slots, matching: find.text('空闲')),
+              findsNWidgets(3),
+            );
+            expect(
+              find.descendant(of: slots, matching: find.text('decode')),
+              findsNothing,
+            );
+          }
           source.response = RuntimeTelemetry.splash({
             ...splashStatus(),
             'memory_actual': {'current_bytes': 8 << 30, 'peak_bytes': 9 << 30},
