@@ -4,7 +4,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'byte_size_formatter.dart';
+import 'app_theme.dart';
 import '../engines/launch_instances.dart';
+import '../engines/engine_runtime.dart';
 import '../engines/engine_logs.dart';
 import 'engine_logs_panel.dart';
 import '../engines/runtime_memory.dart';
@@ -99,7 +101,9 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
         const SizedBox(height: 12),
         Text('运行实例 ${all.length}'),
         const SizedBox(height: 6),
-        const Text('生成模型按原生推理槽位显示阶段，决策模型显示评分任务；速度为最近一分钟平均 token/s。未提供的字段显示 —。'),
+        const Text(
+          '生成模型显示槽位，决策模型显示评分任务，GhostAneEmbed 显示嵌入请求统计。生成速度为最近一分钟平均 token/s。',
+        ),
         const SizedBox(height: 16),
         Expanded(
           flex: 3,
@@ -195,7 +199,48 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
     final reading = widget.reading;
     final data = reading.telemetry;
     final target = reading.target;
+    final theme = Theme.of(context);
+    Widget card(Widget child) => Container(
+      key: Key('monitor-instance:${target.id}'),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: child,
+    );
+    if (target.run?.status == RuntimeInstanceStatus.initializing) {
+      return card(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(target.publicName, style: theme.textTheme.bodyMedium),
+                JevStatusChip(label: target.status),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                Text(target.engineName, style: theme.textTheme.bodySmall),
+                if (target.run?.startupProgress case final progress?)
+                  Text(progress, style: theme.textTheme.bodySmall),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
     final encoder = data?.isEncoder == true;
+    final embedding = data?.isEmbedding == true;
     final capacity = encoder
         ? data?.scoringBatchCapacity
         : data?.capacity ??
@@ -245,7 +290,6 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
               running >= lanes.length &&
               running <= capacity;
     final laneProgress = _laneProgress;
-    final theme = Theme.of(context);
     Widget laneAt(int index) {
       var request = assigned[index];
       final gap = index - assigned.keys.where((slot) => slot < index).length;
@@ -267,16 +311,8 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
       );
     }
 
-    return Container(
-      key: Key('monitor-instance:${target.id}'),
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border.all(color: theme.colorScheme.outlineVariant),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
+    return card(
+      Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Column(
@@ -301,7 +337,9 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                     ),
                     const Spacer(),
                     Text(
-                      encoder
+                      embedding
+                          ? 'HTTP 处理中 ${data?.running ?? '—'} · 嵌入排队 ${data?.queued ?? '—'}'
+                          : encoder
                           ? '排队 ${data?.queued ?? '—'} · 评分任务 ${data?.completedScoringTasks ?? '—'}'
                           : '排队 ${data?.queued ?? '—'}',
                       style: theme.textTheme.bodySmall,
@@ -309,7 +347,7 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                   ],
                 ),
               ),
-              if (data == null || laneCount == 0)
+              if (!embedding && (data == null || laneCount == 0))
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
@@ -323,9 +361,9 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                     style: theme.textTheme.bodySmall,
                   ),
                 )
-              else if (laneCount <= 4)
+              else if (!embedding && laneCount <= 4)
                 ...List.generate(laneCount, laneAt)
-              else
+              else if (!embedding)
                 SizedBox(
                   height: 128 * scale,
                   child: ListView.builder(
@@ -382,24 +420,31 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                     style: theme.textTheme.bodySmall,
                   ),
                   const SizedBox(width: 12),
-                  Text(
-                    encoder
-                        ? '输出 0（无文本生成）'
-                        : '输出 ${data?.generatedTokens ?? '—'}',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    'prefill ${_rate(reading.minutePrefillPerSecond)}',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    encoder
-                        ? 'decode 不适用'
-                        : 'decode ${_rate(reading.minuteDecodePerSecond)}',
-                    style: theme.textTheme.bodySmall,
-                  ),
+                  if (embedding)
+                    Text(
+                      '成功嵌入请求 ${data?.totalRequests ?? '—'}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  if (!embedding) ...[
+                    Text(
+                      encoder
+                          ? '输出 0（无文本生成）'
+                          : '输出 ${data?.generatedTokens ?? '—'}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      'prefill ${_rate(reading.minutePrefillPerSecond)}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      encoder
+                          ? 'decode 不适用'
+                          : 'decode ${_rate(reading.minuteDecodePerSecond)}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
                   if (reading.error != null || data?.notice != null) ...[
                     Padding(
                       padding: const EdgeInsets.only(left: 8),

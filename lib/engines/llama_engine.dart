@@ -47,6 +47,7 @@ class LlamaEngine
     LlamaRelease? release,
     ModelUseRegistry? useRegistry,
     this.loadTimeout = const Duration(seconds: 120),
+    this.textPreparationTimeout = const Duration(minutes: 10),
     this.linkedInstallation,
     Map<String, Object?>? sourceBuild,
     String? installationId,
@@ -140,6 +141,7 @@ class LlamaEngine
   ) => _readLaunchConfiguration = readConfiguration;
   final ModelUseRegistry useRegistry;
   final Duration loadTimeout;
+  final Duration textPreparationTimeout;
   LinkedLlamaInstallation? linkedInstallation;
   final String? installationId;
   final Map<String, Object?>? sourceBuild;
@@ -217,12 +219,21 @@ class LlamaEngine
       const Duration(seconds: 2),
       cancellation: cancellation,
     );
-    final values = await Future.wait([read('/slots'), read('/metrics')]);
+    final values = await Future.wait([
+      _isGhostAne ? Future<String?>.value() : read('/slots'),
+      read('/metrics'),
+    ]);
     if (cancellation.isCancelled ||
         run.exitCode != null ||
         run.stopping ||
         !_isCurrent(run)) {
       throw StateError('实例已变化');
+    }
+    if (_isGhostAne) {
+      return RuntimeTelemetry.ghostAneEmbed(
+        values[1],
+        capacity: _runtimeCapacity(run.instance)?.slotCount,
+      );
     }
     return RuntimeTelemetry.llama(
       slots: values[0] == null ? null : jsonDecode(values[0]!),
@@ -237,6 +248,9 @@ class LlamaEngine
     id: instance.id,
     artifactId: instance.asset.id,
     status: switch (instance.status) {
+      LlamaInstanceStatus.starting
+          when _running[instance.id]?.textPreparationProgress != null =>
+        RuntimeInstanceStatus.initializing,
       LlamaInstanceStatus.starting => RuntimeInstanceStatus.starting,
       LlamaInstanceStatus.ready => RuntimeInstanceStatus.ready,
       LlamaInstanceStatus.stopping => RuntimeInstanceStatus.stopping,
@@ -247,6 +261,9 @@ class LlamaEngine
     activeRequests: instance.activeRequests,
     acceptingRequests: instance.acceptingRequests,
     hasLiveProcess: instance.hasLiveProcess,
+    startupProgress: instance.status == LlamaInstanceStatus.starting
+        ? _running[instance.id]?.textPreparationProgress
+        : null,
     temporaryTest: _temporaryTestIds.contains(instance.id),
     launchInstanceId: _launchIdentities[instance.id]?.$1,
     launchRevision: _launchIdentities[instance.id]?.$2,
@@ -402,11 +419,14 @@ class LlamaEngine
       // reads that snapshot; start still verifies the current file before use.
       modelPath: _modelPath(assets.single, files),
       recognition: _parameterRecognition,
-      executableArguments: assets.single.kind == AssetKind.embedding
-          ? const ['--embedding']
-          : const [],
+      executableArguments: _executableArguments(assets.single),
     );
   }
+
+  List<String> _executableArguments(LibraryArtifact asset) => [
+    '--metrics',
+    if (asset.kind == AssetKind.embedding) '--embedding',
+  ];
 
   Future<LlamaInstance> start(
     String artifactId, {
@@ -521,10 +541,7 @@ class LlamaEngine
             managedArguments: {
               if (draftFiles.isNotEmpty) '--spec-draft-model': draftFiles.first,
             },
-            executableArguments: [
-              '--metrics',
-              if (asset.kind == AssetKind.embedding) '--embedding',
-            ],
+            executableArguments: _executableArguments(asset),
           );
           var instance = LlamaInstance(
             id: alias,
@@ -568,6 +585,8 @@ class LlamaEngine
           _instances[alias] = instance;
           _publishInstances();
           owned = running;
+          final attempt = owned;
+          final watch = Stopwatch()..start();
           for (final output in [
             (child.stdout, 'stdout'),
             (child.stderr, 'stderr'),
@@ -582,9 +601,15 @@ class LlamaEngine
               redact: owned.safe,
               onLine: output.$2 == 'stderr'
                   ? (line) {
-                      if (owned.instance.status ==
+                      if (attempt.instance.status ==
                           LlamaInstanceStatus.starting) {
-                        owned.startupMemory.add(line);
+                        attempt.startupMemory.add(line);
+                        if (_isGhostAne &&
+                            _isCurrent(attempt) &&
+                            attempt.observeTextPreparation(line)) {
+                          watch.reset();
+                          _publishInstances();
+                        }
                       }
                     }
                   : null,
@@ -637,9 +662,11 @@ class LlamaEngine
             }, onError: (Object _) {}),
           );
           checkStartup();
-          final watch = Stopwatch()..start();
           healthy = false;
-          while (watch.elapsed < loadTimeout &&
+          while (watch.elapsed <
+                  (owned.textPreparationProgress == null
+                      ? loadTimeout
+                      : textPreparationTimeout) &&
               !startupCancellation.isCancelled &&
               owned.exitCode == null &&
               !_shuttingDown &&

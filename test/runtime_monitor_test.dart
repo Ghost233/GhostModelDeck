@@ -18,6 +18,35 @@ import 'fixtures/council_runtime.dart';
 
 void main() {
   test(
+    'GhostAneEmbed exposes aggregate counters and live memory without slots',
+    () {
+      final data = RuntimeTelemetry.ghostAneEmbed('''
+ghostane_http_requests_total{endpoint="/health",method="GET",status="200"} 99
+ghostane_http_requests_total{endpoint="/v1/embeddings",method="POST",status="400"} 2
+ghostane_http_requests_total{endpoint="/v1/embeddings",method="POST",status="200"} 3
+ghostane_embedding_prompt_tokens_total 25
+ghostane_requests_in_flight 4
+ghostane_request_queue_depth 2
+ghostane_process_physical_footprint_bytes 1024
+''', capacity: 4);
+      expect(data.isEmbedding, isTrue);
+      expect(data.capacity, 4);
+      expect(data.running, 4);
+      expect(data.queued, 2);
+      expect(data.totalRequests, 3);
+      expect(data.promptTokens, 25);
+      expect(data.memory?.summary?.bytes, 1024);
+      expect(data.requests, isEmpty);
+      expect(data.generatedTokens, isNull);
+      expect(data.notice, isNull);
+      expect(
+        RuntimeTelemetry.ghostAneEmbed(null).notice,
+        contains('--metrics'),
+      );
+    },
+  );
+
+  test(
     'memory separates live measured, startup, budget and estimated values',
     () {
       final splash = RuntimeTelemetry.splash({

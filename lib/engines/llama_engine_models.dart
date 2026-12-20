@@ -512,6 +512,37 @@ class _Running {
   String get log => _logBuffer.toString();
   void appendLogBytes(List<int> bytes) => _logBuffer.addBytes(bytes);
   final startupMemory = LlamaStartupMemory();
+  static final _textPreparationLine = RegExp(
+    r'^ghost-ane-embed: gemma gguf text preparation: bucket_tokens=(\d+) step=(\d+)/(\d+)$',
+  );
+  ({int tokens, int step, int total})? _textPreparation;
+  String? get textPreparationProgress {
+    final progress = _textPreparation;
+    return progress == null
+        ? null
+        : '准备模型 ${progress.step}/${progress.total} · ${progress.tokens} tokens';
+  }
+
+  bool observeTextPreparation(String line) {
+    final match = _textPreparationLine.firstMatch(line);
+    if (match == null) return false;
+    final tokens = int.tryParse(match[1]!);
+    final step = int.tryParse(match[2]!);
+    final total = int.tryParse(match[3]!);
+    final previous = _textPreparation;
+    if (tokens == null ||
+        tokens <= (previous?.tokens ?? 0) ||
+        step == null ||
+        step != (previous?.step ?? 0) + 1 ||
+        total == null ||
+        total < step ||
+        (previous != null && total != previous.total)) {
+      return false;
+    }
+    _textPreparation = (tokens: tokens, step: step, total: total);
+    return true;
+  }
+
   final active = RequestPermitPool<RequestPermit>();
   final DecisionCancellation startupCancellation;
 }
