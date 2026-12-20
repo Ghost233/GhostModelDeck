@@ -143,6 +143,40 @@ Future<String> detectSplashProjector({
   return path;
 }
 
+/// Only accept Splash's pinned compatibility bundle. Never execute stderr.
+class MissingSplashTokenizer extends StateError {
+  MissingSplashTokenizer._(
+    super.message,
+    this._io,
+    this._python,
+    this.revision,
+  );
+  final EngineProcessIO _io;
+  final String _python;
+  final String revision;
+  static const repo = 'Qwen/Qwen4-35B-A3B';
+  static final _hint = RegExp(
+    "it holds only a tiktoken tokenizer, which Splash does not load, and its tokenizer is $repo's tokenizer-compat/: .*; run 'hf download $repo "
+    r'''--revision ([0-9a-f]{40}) --include "tokenizer-compat/\*"'$''',
+  );
+
+  Future<void> download() async {
+    final result = await _io.run(_python, [
+      '-I',
+      '-B',
+      '-c',
+      'import sys; from huggingface_hub import snapshot_download; '
+          'snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2], '
+          'allow_patterns=["tokenizer-compat/*"], token=False)',
+      repo,
+      revision,
+    ], timeout: const Duration(minutes: 3));
+    if (result.exitCode != 0) {
+      throw StateError('兼容分词器下载失败：${result.stderr.trim()}');
+    }
+  }
+}
+
 /// Uses the engine's public local preparer when available. New preparations may
 /// read source digests; subsequent preparations reuse the engine's inventory.
 Future<Directory> prepareSplashModel({
@@ -209,7 +243,12 @@ Future<Directory> prepareSplashModel({
   }
   checkCancellation();
   if (result.exitCode != 0) {
-    throw StateError('Splash 模型准备失败：${result.stderr.trim()}');
+    final message = 'Splash 模型准备失败：${result.stderr.trim()}';
+    final hint = MissingSplashTokenizer._hint.firstMatch(message);
+    if (hint != null) {
+      throw MissingSplashTokenizer._(message, io, python.path, hint[1]!);
+    }
+    throw StateError(message);
   }
   final value = jsonDecode(result.stdout);
   if (value is! Map || value['directory'] is! String) {

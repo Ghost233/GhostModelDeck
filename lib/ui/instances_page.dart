@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import '../engines/engine_labels.dart';
 import '../engines/launch_instances.dart';
+import '../engines/splash_preparation.dart';
 import '../gateway/jev_models.dart';
 import '../storage/local_model_package.dart';
 import 'model_run_dialog.dart';
@@ -39,6 +40,8 @@ class _InstancesPageState extends State<InstancesPage> {
   final _working = <String>{};
   String? _error;
   String? _errorFile;
+  ({LaunchInstance instance, MissingSplashTokenizer tokenizer})? _repair;
+  String? _downloading;
   bool _preparing = true;
   StreamSubscription<void>? _startupChanges;
   @override
@@ -71,24 +74,32 @@ class _InstancesPageState extends State<InstancesPage> {
     }
   }
 
-  Future<void> _showFailure(Object error, StackTrace stack) async {
+  Future<void> _showFailure(
+    Object error,
+    StackTrace stack, {
+    LaunchInstance? instance,
+    MissingSplashTokenizer? retry,
+  }) async {
+    final tokenizer = error is MissingSplashTokenizer ? error : retry;
+    String summary;
+    String? path;
     try {
       final failure = await widget.instances.recordFailure(error, stack);
-      if (mounted) {
-        setState(() {
-          _error = failure.summary;
-          _errorFile = failure.path;
-        });
-      }
+      path = failure.path;
+      summary = error is MissingSplashTokenizer
+          ? 'Splash 缺少兼容分词器。可从 Hugging Face 下载 ${MissingSplashTokenizer.repo} 的分词器，无需重新下载模型权重。'
+          : failure.summary;
     } catch (loggingError) {
-      if (mounted) {
-        setState(() {
-          _error =
-              '${error.toString().split('\n').first}；完整错误保存失败：$loggingError';
-          _errorFile = null;
-        });
-      }
+      summary = '${error.toString().split('\n').first}；完整错误保存失败：$loggingError';
     }
+    if (!mounted) return;
+    setState(() {
+      _error = summary;
+      _errorFile = path;
+      _repair = instance != null && tokenizer != null
+          ? (instance: instance, tokenizer: tokenizer)
+          : null;
+    });
   }
 
   @override
@@ -254,18 +265,42 @@ class _InstancesPageState extends State<InstancesPage> {
     );
   }
 
-  Future<void> _operate(String id, Future<void> Function() action) async {
+  Future<void> _operate(
+    String id,
+    Future<void> Function() action, {
+    MissingSplashTokenizer? download,
+  }) async {
     if (!_working.add(id)) return;
+    final store = widget.instances;
+    final instance = store.find(id);
+    final generation = store.catalog.runtimeGeneration;
     setState(() {
       _error = null;
       _errorFile = null;
+      _repair = null;
+      if (download != null) _downloading = id;
     });
     try {
+      if (download != null) {
+        await download.download();
+        if (!mounted || store != widget.instances) return;
+        setState(() => _downloading = null);
+        if (store.find(id) != instance ||
+            generation != store.catalog.runtimeGeneration) {
+          throw StateError('分词器已下载，实例或引擎状态已变更，请手动运行');
+        }
+      }
       await action();
     } catch (error, stack) {
-      await _showFailure(error, stack);
+      await _showFailure(
+        error,
+        stack,
+        instance: instance,
+        retry: _downloading == id ? download : null,
+      );
     } finally {
       _working.remove(id);
+      if (_downloading == id) _downloading = null;
       if (mounted) setState(() {});
     }
   }
@@ -647,6 +682,28 @@ class _InstancesPageState extends State<InstancesPage> {
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodyMedium
                   ?.copyWith(color: Theme.of(context).colorScheme.error),
+            ),
+          if (_downloading != null) const Text('正在从 Hugging Face 下载兼容分词器…'),
+          if (_repair case final repair?
+              when store.find(repair.instance.id) == repair.instance)
+            TextButton.icon(
+              icon: const Icon(Icons.download_outlined),
+              label: Text(
+                '下载兼容分词器并重试「${repair.instance.name}」',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onPressed:
+                  _downloading != null ||
+                      !store.catalog.runtimeEnabled ||
+                      store.isStarting(repair.instance.id) ||
+                      store
+                          .runsFor(repair.instance.id)
+                          .any((run) => run.hasLiveProcess)
+                  ? null
+                  : () => _operate(repair.instance.id, () async {
+                      await store.start(repair.instance.id);
+                    }, download: repair.tokenizer),
             ),
           if (_errorFile != null) ...[
             const Text('完整错误文件'),
