@@ -239,11 +239,15 @@ extension _LlamaEngineInstallation on LlamaEngine {
         io,
       );
       if (_shuttingDown || _detached || generation != _generation) return;
+      if (current.family != family) {
+        throw const LlamaEngineException('关联引擎类型已变化，请重新关联');
+      }
       linkedInstallation = current;
       executablePath = current.path;
       observedVersion = current.version;
       _parameterRecognition = EngineParameterRecognition.fromHelp(
         current.helpOutput ?? '',
+        family: family,
         version: current.version,
         executablePath: current.path,
         previous: _parameterRecognition,

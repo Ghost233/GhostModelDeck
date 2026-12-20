@@ -287,12 +287,25 @@ class EngineCatalog {
         engineId ?? (asset == null ? null : preferredEngineFor(asset.id));
     if (preferred != null) {
       final id = canonicalManagedId(preferred);
-      return installed.where((entry) => entry.id == id).firstOrNull;
+      return installed
+          .where(
+            (entry) =>
+                entry.id == id &&
+                (entry.family != EngineFamily.ghostAneEmbed ||
+                    asset == null ||
+                    supportsModel(entry.family, asset)),
+          )
+          .firstOrNull;
     }
     final compatible = installed.where(
-      (entry) =>
-          asset == null || _supportsModelFormat(entry.family, asset.format),
+      (entry) => asset == null || supportsModel(entry.family, asset),
     );
+    if (asset?.kind == AssetKind.embedding) {
+      final native = compatible
+          .where((entry) => entry.family == EngineFamily.ghostAneEmbed)
+          .firstOrNull;
+      if (native != null && asset?.format == 'Safetensors') return native;
+    }
     if (asset?.format == 'GGUF') {
       final release = compatible
           .where((entry) => entry.id == officialId)
@@ -306,11 +319,12 @@ class EngineCatalog {
     return compatible.firstOrNull;
   }
 
-  bool _supportsModelFormat(EngineFamily family, String format) =>
+  static bool supportsModel(EngineFamily family, LibraryArtifact asset) =>
       switch (family) {
-        EngineFamily.llamaCpp => format == 'GGUF',
-        EngineFamily.splash => ['GGUF', 'Safetensors'].contains(format),
-        EngineFamily.omlx => format == 'Safetensors',
+        EngineFamily.llamaCpp => asset.format == 'GGUF',
+        EngineFamily.splash => ['GGUF', 'Safetensors'].contains(asset.format),
+        EngineFamily.omlx => asset.format == 'Safetensors',
+        EngineFamily.ghostAneEmbed => LlamaEngine.supportsGhostAneModel(asset),
       };
 
   final _launchDefaults = <String, EngineLaunchConfiguration>{};
@@ -523,6 +537,7 @@ class EngineCatalog {
         EngineRegistration(
           id: entry.key,
           name: _names[entry.key]!,
+          family: entry.value.family,
           source: EngineSource.linked,
           status: entry.value.state.installation,
           version: entry.value.observedVersion,
@@ -836,7 +851,7 @@ class EngineCatalog {
       final families = <String, EngineFamily>{
         for (final id in _managed.keys) id: EngineFamily.llamaCpp,
         if (omlxEngine != null) omlxId: EngineFamily.omlx,
-        for (final id in cppRows.keys) id: EngineFamily.llamaCpp,
+        for (final row in cppRows.entries) row.key: row.value.$2.family,
         for (final id in nativeRows.keys) id: EngineFamily.omlx,
         for (final id in splashRows.keys) id: EngineFamily.splash,
       };
@@ -1062,7 +1077,8 @@ class EngineCatalog {
       await _load();
       return _configurationRegistration(id);
     });
-    if (entry.family == EngineFamily.llamaCpp) {
+    if (entry.family == EngineFamily.llamaCpp ||
+        entry.family == EngineFamily.ghostAneEmbed) {
       await providerFor(id).readParameters();
     } else if (entry.family == EngineFamily.splash) {
       await _splash[id]!.readParameters();
@@ -1084,7 +1100,8 @@ class EngineCatalog {
 
   EngineParameterRecognition parameterRecognitionFor(String id) {
     final entry = _configurationRegistration(id);
-    if (entry.family == EngineFamily.llamaCpp) {
+    if (entry.family == EngineFamily.llamaCpp ||
+        entry.family == EngineFamily.ghostAneEmbed) {
       return providerFor(id).parameterRecognition;
     }
     if (entry.family == EngineFamily.splash) {
@@ -1227,14 +1244,15 @@ class EngineCatalog {
   void _requireModelConfigurationTarget(String id, String artifactId) {
     final family = _configurationRegistration(id).family;
     if (!library.state.artifacts.any(
-      (asset) =>
-          asset.id == artifactId && _supportsModelFormat(family, asset.format),
+      (asset) => asset.id == artifactId && supportsModel(family, asset),
     )) {
       throw LlamaEngineException(
         family == EngineFamily.llamaCpp
             ? '请选择当前模型库中的 GGUF 变体'
             : family == EngineFamily.splash
             ? '请选择当前模型库中的 GGUF 或 Safetensors 变体'
+            : family == EngineFamily.ghostAneEmbed
+            ? '请选择 GhostAneEmbed 支持的 Gemma 或 WeMM 嵌入模型'
             : '请选择当前模型库中的 Safetensors 变体；仅保存配置',
       );
     }
@@ -1692,7 +1710,9 @@ class EngineCatalog {
       return state.entries.singleWhere((entry) => entry.id == id);
     }
     final binary = type == FileSystemEntityType.directory
-        ? File('$path/llama-server')
+        ? (await File('$path/ghost-ane-embed').exists()
+              ? File('$path/ghost-ane-embed')
+              : File('$path/llama-server'))
         : File(path);
     final location = await inspectLinkedLlama(binary, io);
     for (final provider in _managed.values) {
@@ -1718,7 +1738,9 @@ class EngineCatalog {
     ).join();
     _register(
       id,
-      'llama.cpp · ${File(location.path).parent.uri.pathSegments.where((value) => value.isNotEmpty).last}',
+      location.family == EngineFamily.ghostAneEmbed
+          ? 'GhostAneEmbed'
+          : 'llama.cpp · ${File(location.path).parent.uri.pathSegments.where((value) => value.isNotEmpty).last}',
       location,
     );
     try {

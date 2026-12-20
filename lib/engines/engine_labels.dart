@@ -13,6 +13,7 @@ String engineDisplayName(EngineRegistration entry) {
     EngineFamily.llamaCpp => 'llama.cpp',
     EngineFamily.omlx => 'oMLX',
     EngineFamily.splash => 'Splash',
+    EngineFamily.ghostAneEmbed => 'GhostAneEmbed',
   };
   final release = entry.release?.artifactTag ?? entry.release?.tag;
   return '$family${release == null ? '' : ' · $release'}';

@@ -71,6 +71,8 @@ class PublicRouteTarget {
       ? EngineFamily.splash
       : runtime is OmlxEngine
       ? EngineFamily.omlx
+      : runtime is LlamaEngine
+      ? (runtime as LlamaEngine).family
       : EngineFamily.llamaCpp;
 }
 

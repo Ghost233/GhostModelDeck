@@ -1491,6 +1491,7 @@ _SafetensorsGroups _groupSafetensorsSync(
     var kind = AssetKind.unknown;
     String? architecture;
     String? decision;
+    int? embeddingDimensions;
     final adapter = companion('adapter_config.json');
     final config = companion('config.json');
     if (adapter?['peft_type'] is String &&
@@ -1557,6 +1558,33 @@ _SafetensorsGroups _groupSafetensorsSync(
               (vocab is! Map || !vocab.containsKey(token)) && !inAdded) {
             missing('Tokenizer 缺少 $key');
           }
+        }
+      }
+    } else if (config != null &&
+        (config['model_type'] == 'embedding_gemma2' ||
+            (config['architectures'] is List &&
+                (config['architectures'] as List).contains(
+                  'WeMMEmbeddingOmniModel',
+                )) ||
+            (config['model_type'] == 'qwen3_5' &&
+                config['auto_map'] is Map &&
+                (config['auto_map'] as Map).values.any(
+                  (value) => value is String && value.contains('WeMMEmbedding'),
+                )))) {
+      kind = AssetKind.embedding;
+      architecture = config['model_type'] as String?;
+      final dims = config['embedding_dimension'];
+      if (dims is int && dims > 0) embeddingDimensions = dims;
+      for (final name in [
+        'tokenizer.json',
+        'tokenizer_config.json',
+        'processor_config.json',
+        'preprocessor_config.json',
+        'chat_template.json',
+      ]) {
+        final value = companion(name);
+        if (name == 'tokenizer.json' && value == null) {
+          missing('缺少嵌入模型 tokenizer.json');
         }
       }
     } else {
@@ -1659,6 +1687,7 @@ _SafetensorsGroups _groupSafetensorsSync(
             ? NativeModelConfiguration.fromJson(config)?.quantization
             : null,
         decisionType: decision,
+        embeddingDimensions: embeddingDimensions,
         engineCapability: EngineCapability.awaitingVerification,
         diagnostics: diagnostics,
       ),
@@ -2234,6 +2263,12 @@ LibraryArtifact _ggufArtifact(List<_ScannedFile> files) {
           }
         }
       }
+    } else if (!decisionMarker &&
+        architecture == 'qwen35' &&
+        metadata['wemm.embedding_token_id'] is int) {
+      kind = AssetKind.embedding;
+      final dimension = metadata['qwen35.embedding_length'];
+      if (dimension is int && dimension > 0) embeddingDimensions = dimension;
     } else if (!decisionMarker &&
         [
           'gemma-embedding',

@@ -60,13 +60,61 @@ class LlamaEngine
        io = io ?? NativeEngineProcessIO(),
        useRegistry = useRegistry ?? ModelUseRegistry(library),
        _parameterRecognition = linkedInstallation?.helpOutput == null
-           ? EngineParameterRecognition.builtIn()
+           ? EngineParameterRecognition.builtIn(
+               family: linkedInstallation?.family ?? EngineFamily.llamaCpp,
+             )
            : EngineParameterRecognition.fromHelp(
                linkedInstallation!.helpOutput!,
+               family: linkedInstallation.family,
                version: linkedInstallation.version,
                executablePath: linkedInstallation.path,
                contentFingerprint: linkedInstallation.sha256,
              );
+  EngineFamily get family =>
+      linkedInstallation?.family ?? EngineFamily.llamaCpp;
+  bool get _isGhostAne => family == EngineFamily.ghostAneEmbed;
+
+  static bool supportsGhostAneModel(LibraryArtifact asset) =>
+      asset.kind == AssetKind.embedding &&
+      (asset.format == 'Safetensors' ||
+          asset.format == 'GGUF' &&
+              const {
+                'gemma-embedding2',
+                'qwen35',
+              }.contains(asset.architecture));
+
+  String _modelPath(LibraryArtifact asset, List<LibraryFile> files) {
+    if (_isGhostAne && asset.format == 'Safetensors') {
+      final config = files
+          .where(
+            (file) => File(file.path).uri.pathSegments.last == 'config.json',
+          )
+          .singleOrNull;
+      if (config == null) {
+        throw const LlamaEngineException('缺少嵌入模型 config.json');
+      }
+      return File(config.path).parent.path;
+    }
+    return files.first.path;
+  }
+
+  RuntimeCapacity? _runtimeCapacity(LlamaInstance instance) {
+    if (!_isGhostAne) {
+      return RuntimeCapacity.fromLlamaProperties(instance.properties);
+    }
+    final context = instance.properties['context_length'];
+    final args = instance.launchCommand?.arguments ?? const <String>[];
+    final index = args.indexWhere((arg) => arg == '--parallel' || arg == '-np');
+    final parallel = index >= 0 && index + 1 < args.length
+        ? args[index + 1]
+        : null;
+    if (context is! int || context <= 0) return null;
+    return RuntimeCapacity(
+      contextPerSlot: context,
+      slotCount: int.tryParse(parallel ?? '') ?? 1,
+    );
+  }
+
   final ModelLibrary library;
   @override
   final engineLogs = EngineLogBuffer();
@@ -103,7 +151,8 @@ class LlamaEngine
       (sourceBuild!['supports_systemone'] ?? true) == true;
   @override
   bool get supportsSystemone =>
-      sourceBuild == null ? release.supportsSystemone : declaresSystemone;
+      !_isGhostAne &&
+      (sourceBuild == null ? release.supportsSystemone : declaresSystemone);
   final _changes = StreamController<LlamaEngineState>.broadcast();
   LlamaEngineState _state = const LlamaEngineState();
   LlamaEngineState get state => _state;
@@ -201,9 +250,12 @@ class LlamaEngine
     temporaryTest: _temporaryTestIds.contains(instance.id),
     launchInstanceId: _launchIdentities[instance.id]?.$1,
     launchRevision: _launchIdentities[instance.id]?.$2,
-    inferenceConcurrency: RuntimeCapacity.fromLlamaProperties(
-      instance.properties,
-    )?.slotCount,
+    inferenceConcurrency: _runtimeCapacity(instance)?.slotCount,
+    inputModalities: _isGhostAne && instance.properties['modalities'] is List
+        ? (instance.properties['modalities'] as List)
+              .whereType<String>()
+              .toList()
+        : null,
     capabilities: {
       for (final capability in instance.capabilities)
         switch (capability) {
@@ -221,7 +273,7 @@ class LlamaEngine
         instance.status == LlamaInstanceStatus.ready &&
             instance.acceptingRequests &&
             instance.hasLiveProcess
-        ? RuntimeCapacity.fromLlamaProperties(instance.properties)
+        ? _runtimeCapacity(instance)
         : null,
   );
 
@@ -343,12 +395,12 @@ class LlamaEngine
     final selectedConfiguration =
         configuration ??
         _readLaunchConfiguration?.call(artifactId) ??
-        EngineLaunchConfiguration();
+        EngineLaunchConfiguration(family: family);
     return selectedConfiguration.command(
       executable: executable,
       // The library snapshot already stores canonical real-file paths. Preview
       // reads that snapshot; start still verifies the current file before use.
-      modelPath: files.first.path,
+      modelPath: _modelPath(assets.single, files),
       recognition: _parameterRecognition,
       executableArguments: assets.single.kind == AssetKind.embedding
           ? const ['--embedding']
@@ -387,11 +439,11 @@ class LlamaEngine
       final selectedConfiguration =
           configuration ??
           _readLaunchConfiguration?.call(artifactId) ??
-          EngineLaunchConfiguration();
+          EngineLaunchConfiguration(family: family);
       checkStartup();
       if (_detached) throw const LlamaEngineException('该引擎关联已解除');
       final recognition = _parameterRecognition;
-      if (selectedConfiguration.family != EngineFamily.llamaCpp) {
+      if (selectedConfiguration.family != family) {
         throw const LlamaEngineException('启动配置与引擎家族不一致');
       }
       selectedConfiguration.validateArgumentText();
@@ -404,8 +456,16 @@ class LlamaEngine
       final assets = library.state.artifacts
           .where((value) => value.id == artifactId)
           .toList();
-      if (assets.length != 1 || assets.single.format != 'GGUF') {
-        throw const LlamaEngineException('请选择 GGUF 模型变体');
+      if (assets.length != 1 ||
+          assets.single.files.isEmpty ||
+          (_isGhostAne
+              ? !supportsGhostAneModel(assets.single)
+              : assets.single.format != 'GGUF')) {
+        throw LlamaEngineException(
+          _isGhostAne
+              ? '请选择 GhostAneEmbed 支持的 Gemma 或 WeMM 嵌入模型'
+              : '请选择 GGUF 模型变体',
+        );
       }
       final asset = assets.single;
       final alias =
@@ -436,7 +496,12 @@ class LlamaEngine
         checkStartup();
         final files = asset.files.toList()
           ..sort((a, b) => a.path.compareTo(b.path));
-        final path = await File(files.first.path).resolveSymbolicLinks();
+        final selectedPath = _modelPath(asset, files);
+        final path =
+            await (_isGhostAne && asset.format == 'Safetensors'
+                    ? Directory(selectedPath)
+                    : File(selectedPath))
+                .resolveSymbolicLinks();
         late Uri endpoint;
         late EngineLaunchCommand command;
         late _Running owned;
@@ -509,7 +574,9 @@ class LlamaEngine
           ]) {
             engineLogs.capture(
               output.$1,
-              engine: 'llama.cpp · ${release.artifactTag ?? release.tag}',
+              engine: _isGhostAne
+                  ? 'GhostAneEmbed'
+                  : 'llama.cpp · ${release.artifactTag ?? release.tag}',
               instance: '$alias · ${asset.name}',
               channel: output.$2,
               redact: owned.safe,
@@ -978,6 +1045,15 @@ class LlamaEngine
         '受管进程已停止',
         kind: DecisionFailureKind.cancelled,
       );
+    }
+    if (_isGhostAne) {
+      if (value is! Map<String, dynamic> ||
+          value['owned_by'] != 'ghostane' ||
+          value['alias'] != running.instance.id ||
+          value['model'] != running.instance.id) {
+        throw const _InstanceIdentityException('GhostAneEmbed 实际引擎或模型别名不匹配');
+      }
+      return Map.unmodifiable(value);
     }
     final paths =
         running.instance.asset.files.map((value) => value.path).toList()

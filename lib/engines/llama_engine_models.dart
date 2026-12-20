@@ -58,6 +58,9 @@ class LinkedLlamaInstallation {
   final String version;
   final Map<String, String> fingerprints;
   final String? helpOutput;
+  EngineFamily get family => version.startsWith('ghost-ane-embed ')
+      ? EngineFamily.ghostAneEmbed
+      : EngineFamily.llamaCpp;
   String? get sha256 => fingerprints[path];
 }
 
