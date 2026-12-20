@@ -138,6 +138,44 @@ void main() {
     },
   );
 
+  test(
+    'three default runtime sources accept only their own arm64 assets',
+    () async {
+      for (final channel in RuntimeReleaseChannel.values) {
+        const tag = 'v1.2.3';
+        final endpoint = '/repos/${channel.repository}/releases/latest';
+        final name = channel.assetName(tag);
+        responses[endpoint] = release(tag, [
+          asset(channel.repository, tag, name),
+        ]);
+        final candidate = await client.latestRuntime(channel);
+        expect(candidate.family, channel.family);
+        expect(candidate.url.path, endsWith('/$tag/$name'));
+        expect(
+          channel.accepts(ManagedEngineRelease.fromJson(candidate.toJson())),
+          isTrue,
+        );
+        responses[endpoint] = release(tag, [
+          asset('different/repo', tag, name),
+        ]);
+        await expectLater(client.latestRuntime(channel), throwsFormatException);
+      }
+    },
+  );
+
+  test('missing runtime release shows a channel-specific message', () async {
+    await expectLater(
+      client.latestRuntime(RuntimeReleaseChannel.ghostAneEmbed),
+      throwsA(
+        isA<FormatException>().having(
+          (error) => error.message,
+          'message',
+          contains('尚无可安装'),
+        ),
+      ),
+    );
+  });
+
   test('missing release digest is rejected instead of weakening archive validation', () async {
     responses['/repos/jundot/omlx/releases/latest'] = release('v0.7.4.dev1', [
       {
