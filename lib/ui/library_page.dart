@@ -740,6 +740,7 @@ class _LibraryPageState extends State<LibraryPage> {
     final active =
         instance.status == RuntimeInstanceStatus.ready ||
         instance.status == RuntimeInstanceStatus.starting ||
+        instance.status == RuntimeInstanceStatus.initializing ||
         instance.status == RuntimeInstanceStatus.stopping ||
         (instance.status == RuntimeInstanceStatus.failed &&
             instance.hasLiveProcess);
@@ -759,6 +760,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     ? '停止中'
                     : switch (instance.status) {
                         RuntimeInstanceStatus.starting => '启动中',
+                        RuntimeInstanceStatus.initializing => '初始化中',
                         RuntimeInstanceStatus.ready => '运行中',
                         RuntimeInstanceStatus.stopping => '停止中',
                         RuntimeInstanceStatus.stopped => '已停止',

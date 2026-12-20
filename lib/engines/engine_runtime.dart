@@ -5,7 +5,14 @@ import '../gateway/embedding_protocol.dart';
 
 enum EngineFamily { llamaCpp, omlx, splash, ghostAneEmbed }
 
-enum RuntimeInstanceStatus { starting, ready, stopping, stopped, failed }
+enum RuntimeInstanceStatus {
+  starting,
+  initializing,
+  ready,
+  stopping,
+  stopped,
+  failed,
+}
 
 enum RuntimeCapability {
   choiceProbability,
@@ -60,6 +67,7 @@ class RuntimeInstance {
     required this.hasLiveProcess,
     required Set<RuntimeCapability> capabilities,
     this.error,
+    this.startupProgress,
     this.capacity,
     this.inferenceConcurrency,
     List<String>? inputModalities,
@@ -79,6 +87,7 @@ class RuntimeInstance {
   final bool hasLiveProcess;
   final Set<RuntimeCapability> capabilities;
   final String? error;
+  final String? startupProgress;
   final bool temporaryTest;
   final String? launchInstanceId;
   final int? launchRevision;

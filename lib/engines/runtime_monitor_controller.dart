@@ -83,6 +83,7 @@ class RuntimeMonitorController extends ChangeNotifier {
                             : instances.missingReason(definition) ?? '已保存'
                       : switch (run.status) {
                           RuntimeInstanceStatus.starting => '启动中',
+                          RuntimeInstanceStatus.initializing => '初始化中',
                           RuntimeInstanceStatus.ready => '运行中',
                           RuntimeInstanceStatus.stopping => '停止中',
                           RuntimeInstanceStatus.stopped => '已停止',
@@ -369,6 +370,7 @@ bool _targetChanged(MonitorTarget a, MonitorTarget b) =>
     a.name != b.name ||
     a.publicName != b.publicName ||
     a.status != b.status ||
+    a.run?.startupProgress != b.run?.startupProgress ||
     a.engineName != b.engineName ||
     a.configuredConcurrency != b.configuredConcurrency ||
     !identical(a.source, b.source);
@@ -387,6 +389,7 @@ bool _telemetryEqual(RuntimeTelemetry? a, RuntimeTelemetry? b) {
   if (identical(a, b)) return true;
   if (a == null || b == null) return false;
   return a.isEncoder == b.isEncoder &&
+      a.isEmbedding == b.isEmbedding &&
       a.completedScoringTasks == b.completedScoringTasks &&
       a.prefillGpuSeconds == b.prefillGpuSeconds &&
       a.scoringBatchCapacity == b.scoringBatchCapacity &&

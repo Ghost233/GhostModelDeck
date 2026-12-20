@@ -39,6 +39,7 @@ class RequestProgress {
 class RuntimeTelemetry {
   RuntimeTelemetry({
     this.isEncoder = false,
+    this.isEmbedding = false,
     this.completedScoringTasks,
     this.prefillGpuSeconds,
     this.scoringBatchCapacity,
@@ -74,6 +75,7 @@ class RuntimeTelemetry {
     this.notice,
   }) : requests = List.unmodifiable(requests);
   final bool isEncoder;
+  final bool isEmbedding;
   final int? completedScoringTasks;
   final double? prefillGpuSeconds;
 
@@ -356,6 +358,50 @@ class RuntimeTelemetry {
           ? '引擎未提供 /metrics；启用 --metrics 后可读取累计 token 和平均速度。'
           : slots is! List
           ? '引擎未提供 /slots，无法展示各请求进度。'
+          : null,
+    );
+  }
+
+  factory RuntimeTelemetry.ghostAneEmbed(String? metrics, {int? capacity}) {
+    final values = <String, int>{};
+    final counters = RegExp(r'^ghostane_([a-z_]+)\s+(\d+)$');
+    final requests = RegExp(
+      r'^ghostane_http_requests_total\{endpoint="/v1/embeddings",method="POST",status="200"\}\s+(\d+)$',
+    );
+    int? completed;
+    for (final line in const LineSplitter().convert(metrics ?? '')) {
+      final match = counters.firstMatch(line.trim());
+      if (match != null) {
+        final count = int.tryParse(match[2]!);
+        if (count != null) values[match[1]!] = count;
+      }
+      final request = requests.firstMatch(line.trim());
+      if (request != null) completed = int.tryParse(request[1]!);
+    }
+    final footprint = values['process_physical_footprint_bytes'];
+    final rss = values['process_resident_memory_bytes'];
+    final resident = rss == null ? null : RuntimeMemoryItem('进程驻留内存', rss);
+    final physical = footprint == null
+        ? null
+        : RuntimeMemoryItem('进程物理占用', footprint);
+    final tokens = values['embedding_prompt_tokens_total'];
+    return RuntimeTelemetry(
+      isEmbedding: true,
+      capacity: capacity,
+      running: values['requests_in_flight'],
+      queued: values['request_queue_depth'],
+      totalRequests: completed ?? (tokens == null ? null : 0),
+      promptTokens: tokens,
+      memory: resident == null && physical == null
+          ? null
+          : RuntimeMemory([
+              (
+                source: RuntimeMemorySource.current,
+                items: [?physical, ?resident],
+              ),
+            ], summary: physical ?? resident),
+      notice: tokens == null
+          ? 'GhostAneEmbed 未提供嵌入指标，请确认实例启用了 --metrics。'
           : null,
     );
   }

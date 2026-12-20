@@ -450,11 +450,14 @@ class _InstancesPageState extends State<InstancesPage> {
     final missing = widget.instances.missingReason(definition);
     String liveState(String state) =>
         missing == null ? state : '$state · $missing';
-    if (widget.instances.isStarting(definition.id)) return liveState('启动中');
     final runs = widget.instances.runsFor(definition.id);
     if (runs.any((run) => run.status == RuntimeInstanceStatus.stopping)) {
       return liveState('停止中');
     }
+    if (runs.any((run) => run.status == RuntimeInstanceStatus.initializing)) {
+      return liveState('初始化中');
+    }
+    if (widget.instances.isStarting(definition.id)) return liveState('启动中');
     if (runs.any(
       (run) =>
           run.status == RuntimeInstanceStatus.ready &&

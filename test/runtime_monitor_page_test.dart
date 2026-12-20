@@ -77,8 +77,31 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           );
           final source = TestMonitorSource();
           var now = DateTime.utc(2026, 10, 17);
+          String? preparation = '准备模型 1/3 · 512 tokens';
           final controller = RuntimeMonitorController(
-            targets: () => [for (var i = 0; i < 25; i++) target('$i', source)],
+            targets: () => preparation == null
+                ? [for (var i = 0; i < 25; i++) target('$i', source)]
+                : [
+                    MonitorTarget(
+                      id: '0',
+                      name: '嵌入模型',
+                      publicName: 'embedding-model-with-a-long-public-name',
+                      status: '初始化中',
+                      engineName: 'GhostAneEmbed',
+                      source: source,
+                      run: RuntimeInstance(
+                        id: 'run-0',
+                        artifactId: 'asset-0',
+                        status: RuntimeInstanceStatus.initializing,
+                        generation: 1,
+                        activeRequests: 0,
+                        acceptingRequests: false,
+                        hasLiveProcess: true,
+                        capabilities: const {},
+                        startupProgress: preparation,
+                      ),
+                    ),
+                  ],
             interval: const Duration(hours: 1),
             now: () => now,
           );
@@ -116,6 +139,18 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           );
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 30));
+          expect(find.text('初始化中'), findsOneWidget);
+          expect(find.text('准备模型 1/3 · 512 tokens'), findsOneWidget);
+          expect(find.byKey(const Key('monitor-slots:0')), findsNothing);
+          expect(source.calls, 0);
+          preparation = '准备模型 2/3 · 768 tokens';
+          await controller.refresh();
+          await tester.pump();
+          expect(find.text('准备模型 2/3 · 768 tokens'), findsOneWidget);
+          preparation = null;
+          await controller.refresh();
+          await tester.pump();
+          expect(find.text('初始化中'), findsNothing);
           expect(find.text('运行监控'), findsOneWidget);
           expect(find.text('引擎日志'), findsOneWidget);
           expect(find.textContaining('native engine ready'), findsOneWidget);
@@ -131,7 +166,8 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             redact: (line) => line,
           );
           await tester.pump();
-          await tester.pump();
+          // EngineLogFeed coalesces live output over a 50 ms window.
+          await tester.pump(const Duration(milliseconds: 50));
           expect(find.textContaining('live log update'), findsOneWidget);
           expect(find.text('运行实例 25'), findsOneWidget);
           expect(find.text('instance-24'), findsNothing);

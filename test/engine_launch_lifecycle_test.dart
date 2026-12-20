@@ -24,6 +24,74 @@ import 'fixtures/decision_gguf.dart';
 import 'fixtures/engine_archive.dart';
 
 void main() {
+  for (final preparation in [
+    'completed',
+    'cancelled',
+    'stalled',
+    'unreported',
+  ]) {
+    test(
+      'GhostAneEmbed text preparation: $preparation',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final fixture = await _LifecycleFixture.create(embedding: true);
+        addTearDown(fixture.close);
+        fixture.io
+          ..version = 'ghost-ane-embed 0.1.0'
+          ..healthDelay = Duration(
+            milliseconds: preparation == 'completed' ? 450 : 2000,
+          )
+          ..startupLog = preparation == 'unreported' ? '' : 'ghost-ane-embed: gemma gguf text preparation: bucket_tokens=8192 step=1/1\n';
+        final engine = LlamaEngine(
+          library: fixture.library,
+          installationDirectory: Directory('${fixture.root.path}/ane-managed'),
+          io: fixture.io,
+          linkedInstallation: await inspectLinkedLlama(
+            fixture.binary,
+            fixture.io,
+          ),
+          loadTimeout: const Duration(milliseconds: 200),
+          textPreparationTimeout: Duration(
+            milliseconds: preparation == 'stalled' ? 300 : 1000,
+          ),
+        );
+        addTearDown(() async {
+          await engine.shutdown();
+          engine.close();
+        });
+        await engine.refreshInstallation();
+        if (preparation == 'completed' || preparation == 'cancelled') {
+          final progress = engine.engineLogs.changes.firstWhere(
+            (entry) => entry.message.contains('gemma gguf text preparation:'),
+          );
+          final started = engine.start(fixture.asset.id);
+          await progress;
+          final preparing = engine.runtimeInstances.single;
+          expect(preparing.status, RuntimeInstanceStatus.initializing);
+          expect(preparing.acceptingRequests, isFalse);
+          expect(preparing.startupProgress, contains('1/1 · 8192 tokens'));
+          if (preparation == 'cancelled') {
+            final rejected = expectLater(
+              started,
+              throwsA(isA<LlamaEngineException>()),
+            );
+            await engine.stop(preparing.id);
+            await rejected;
+            expect(engine.runtimeInstances.single.hasLiveProcess, isFalse);
+          } else {
+            expect((await started).status, LlamaInstanceStatus.ready);
+          }
+          expect(engine.runtimeInstances.single.startupProgress, isNull);
+        } else {
+          await expectLater(
+            engine.start(fixture.asset.id),
+            throwsA(isA<LlamaEngineException>()),
+          );
+          expect(engine.runtimeInstances.single.hasLiveProcess, isFalse);
+        }
+        expect(fixture.io.startedArguments, hasLength(1));
+      }, _LifecycleNetwork()),
+    );
+  }
   test(
     'llama spawn failures hide CLI keys before process ownership starts',
     () => HttpOverrides.runWithHttpOverrides(() async {
@@ -639,11 +707,15 @@ void main() {
         final emptyPreview = await catalog
             .providerFor(id)
             .previewLaunch(asset.id);
-        expect(emptyPreview.arguments, hasLength(8));
+        expect(emptyPreview.arguments, contains('--metrics'));
+        expect(emptyPreview.arguments, isNot(contains('--ctx-size')));
+        expect(emptyPreview.arguments, isNot(contains('--old-option')));
         await HttpOverrides.runWithHttpOverrides(() async {
           final instance = await catalog.providerFor(id).start(asset.id);
           expect(instance.launchCommand!.arguments, io.startedArguments.single);
-          expect(io.startedArguments.single, hasLength(8));
+          expect(io.startedArguments.single, contains('--metrics'));
+          expect(io.startedArguments.single, isNot(contains('--ctx-size')));
+          expect(io.startedArguments.single, isNot(contains('--old-option')));
           await catalog.providerFor(id).stop(instance.id);
         }, _LifecycleNetwork());
       }
@@ -942,17 +1014,19 @@ class _LifecycleFixture {
   late LlamaEngine official;
   late EngineCatalog catalog;
   late LibraryArtifact asset;
-  static Future<_LifecycleFixture> create() async {
+  static Future<_LifecycleFixture> create({bool embedding = false}) async {
     final root = await Directory.systemTemp.createTemp('gmd-launch-lifecycle-');
     final binary = await File('${root.path}/external/llama-server')
         .create(recursive: true);
     await binary.writeAsString('original linked engine');
     await Process.run('/bin/chmod', ['+x', binary.path]);
     await Directory('${root.path}/managed').create();
-    await writeDecisionKev(
-      Directory('${root.path}/models'),
-      ordinaryChat: true,
-    );
+    final models = Directory('${root.path}/models');
+    if (embedding) {
+      await writeEmbeddingGguf(models);
+    } else {
+      await writeDecisionKev(models, ordinaryChat: true);
+    }
     final fixture = _LifecycleFixture(root, binary).._open();
     fixture.asset = (await fixture.library.scan(
       Directory('${root.path}/models'),
@@ -1003,6 +1077,8 @@ class _LifecycleFixture {
 
 class _LifecycleIO implements EngineProcessIO {
   String? inferenceError;
+  Duration healthDelay = Duration.zero;
+  String startupLog = '';
   bool failStart = false;
   Completer<void>? startEntered;
   Completer<void>? releaseStart;
@@ -1073,6 +1149,7 @@ class _LifecycleIO implements EngineProcessIO {
         );
       }
     }
+    final watch = Stopwatch()..start();
     server.listen((request) async {
       request.response.headers.contentType = ContentType.json;
       if (keys.isNotEmpty &&
@@ -1092,12 +1169,19 @@ class _LifecycleIO implements EngineProcessIO {
         return;
       }
       if (request.uri.path == '/health') {
-        request.response.write('{"status":"ok"}');
+        final loading = watch.elapsed < healthDelay;
+        if (loading) request.response.statusCode = 503;
+        request.response.write(
+          jsonEncode({'status': loading ? 'loading' : 'ok'}),
+        );
       } else if (request.uri.path == '/props') {
         request.response.write(
           jsonEncode({
             'model_alias': value('--alias'),
             'model_path': value('--model'),
+            'alias': value('--alias'),
+            'model': value('--alias'),
+            'owned_by': 'ghostane',
           }),
         );
       } else if (request.uri.path == '/slots') {
@@ -1171,13 +1255,14 @@ class _LifecycleIO implements EngineProcessIO {
       }
       await request.response.close();
     });
-    return _LifecycleChild(server);
+    return _LifecycleChild(server, startupLog);
   }
 }
 
 class _LifecycleChild implements EngineChild {
-  _LifecycleChild(this.server);
+  _LifecycleChild(this.server, this.startupLog);
   final HttpServer server;
+  final String startupLog;
   final exited = Completer<int>();
   @override
   int get pid => 43431;
@@ -1186,7 +1271,7 @@ class _LifecycleChild implements EngineChild {
   @override
   Stream<List<int>> get stdout => const Stream.empty();
   @override
-  Stream<List<int>> get stderr => const Stream.empty();
+  Stream<List<int>> get stderr => Stream.value(utf8.encode(startupLog));
   @override
   bool kill(ProcessSignal signal) {
     server.close(force: true).then((_) {

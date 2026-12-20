@@ -521,6 +521,7 @@ class LauncherInferenceService {
             !instance.temporaryTest &&
             instance.hasLiveProcess &&
             (instance.status == RuntimeInstanceStatus.starting ||
+                instance.status == RuntimeInstanceStatus.initializing ||
                 instance.status == RuntimeInstanceStatus.ready),
       )
       .firstOrNull;
