@@ -11,7 +11,7 @@ const Color kLanePrefill = Color(0xFF43A047);
 const Color kLaneDecode = Color(0xFF00ACC1);
 const Color kLanePriorKv = Color(0xFF1E88E5);
 
-/// One lane: a text line over a KV bar with 50% and 80% attention lines.
+/// A slot summary above its input progress or KV occupancy track.
 class LaneRow extends StatelessWidget {
   const LaneRow({
     super.key,
@@ -43,6 +43,17 @@ class LaneRow extends StatelessWidget {
     final theme = Theme.of(context);
     final request = this.request;
     final phase = request?.phase;
+    final inputTokens = request?.promptTokens;
+    final processedTokens = request?.processedTokens;
+    final inputProgress =
+        embedding &&
+            inputTokens != null &&
+            inputTokens > 0 &&
+            processedTokens != null &&
+            processedTokens >= 0 &&
+            processedTokens <= inputTokens
+        ? processedTokens / inputTokens
+        : null;
     final dualPhase =
         request != null &&
         !encoder &&
@@ -66,7 +77,7 @@ class LaneRow extends StatelessWidget {
     final amount = request == null
         ? null
         : embedding
-        ? _embeddingAmount(request)
+        ? _embeddingAmount(request, inputProgress)
         : encoder
         ? '输入 ${request.promptTokens ?? '—'} token'
         : dualPhase
@@ -113,15 +124,18 @@ class LaneRow extends StatelessWidget {
               ],
             ],
           ),
-          if (!encoder && !embedding)
+          if (!encoder)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: SizedBox(
                 height: 6,
-                child: _KvBar(
+                child: _LaneBar(
                   request: request,
                   progress: progress,
                   capacity: kvCapacityTokens,
+                  embedding: embedding,
+                  inputProgress: inputProgress,
+                  idle: idle,
                 ),
               ),
             ),
@@ -143,13 +157,12 @@ class LaneRow extends StatelessWidget {
     return '预计 ~${(remaining / rate).round()}s';
   }
 
-  static String? _embeddingAmount(RequestProgress request) {
+  static String? _embeddingAmount(RequestProgress request, double? progress) {
     final total = request.promptTokens;
     if (total == null || total <= 0) return null;
-    final done = request.processedTokens;
-    return done == null || done < 0 || done > total
+    return progress == null
         ? '输入 $total token'
-        : '$done / $total token';
+        : '${request.processedTokens} / $total token';
   }
 
   static String? _elapsed(RequestProgress request, {required bool embedding}) {
@@ -163,57 +176,97 @@ class LaneRow extends StatelessWidget {
   }
 }
 
-/// KV share bar: prior sample blue, new this sample green (prefill) or cyan
-/// (decode), with amber at 50% and red at 80% of instance KV capacity.
-class _KvBar extends StatelessWidget {
-  const _KvBar({this.request, required this.progress, required this.capacity});
+class _LaneBar extends StatelessWidget {
+  const _LaneBar({
+    required this.request,
+    required this.progress,
+    required this.capacity,
+    required this.embedding,
+    required this.inputProgress,
+    required this.idle,
+  });
 
   final RequestProgress? request;
   final LaneProgress? progress;
   final int? capacity;
+  final bool embedding;
+  final double? inputProgress;
+  final bool idle;
 
   @override
   Widget build(BuildContext context) {
     final kv = progress?.kvTokens;
     final prior = progress?.priorKvTokens;
     final usable = capacity != null && capacity! > 0;
-    final description = request == null
+    final description = embedding
+        ? request == null
+              ? (idle ? '槽位空闲' : '槽位状态未提供')
+              : inputProgress == null
+              ? '处理中，输入进度未提供'
+              : '输入处理 ${request!.processedTokens} / ${request!.promptTokens} token'
+        : request == null
         ? 'KV 空闲'
         : usable && kv != null
         ? 'KV 估算 $kv / $capacity token（上下文上限）；蓝色为上次采样，绿色或青色为新增'
         : 'KV 占用或上下文上限未提供';
+    final trackColor = Theme.of(context).colorScheme.surfaceContainerHigh;
+    final indeterminate =
+        embedding &&
+        request != null &&
+        inputProgress == null &&
+        TickerMode.valuesOf(context).enabled &&
+        !MediaQuery.disableAnimationsOf(context);
     return Tooltip(
       message: description,
       child: Semantics(
         label: description,
-        child: LayoutBuilder(
-          builder: (context, constraints) => CustomPaint(
-            size: Size(constraints.maxWidth, 6),
-            painter: _KvBarPainter(
-              ratio: usable && kv != null ? kv / capacity! : null,
-              priorRatio: usable && prior != null ? prior / capacity! : null,
-              decoding: request?.phase == RequestPhase.decode,
-              trackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-            ),
-          ),
-        ),
+        child: indeterminate
+            ? LinearProgressIndicator(
+                backgroundColor: trackColor,
+                color: kLanePrefill,
+                borderRadius: BorderRadius.zero,
+                trackGap: 0,
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) => CustomPaint(
+                  size: Size(constraints.maxWidth, 6),
+                  painter: _LaneBarPainter(
+                    ratio: embedding
+                        ? inputProgress
+                        : usable && kv != null
+                        ? kv / capacity!
+                        : null,
+                    priorRatio: !embedding && usable && prior != null
+                        ? prior / capacity!
+                        : null,
+                    fillColor:
+                        !embedding && request?.phase == RequestPhase.decode
+                        ? kLaneDecode
+                        : kLanePrefill,
+                    trackColor: trackColor,
+                    showKvThresholds: !embedding,
+                  ),
+                ),
+              ),
       ),
     );
   }
 }
 
-class _KvBarPainter extends CustomPainter {
-  const _KvBarPainter({
+class _LaneBarPainter extends CustomPainter {
+  const _LaneBarPainter({
     required this.ratio,
     required this.priorRatio,
-    required this.decoding,
+    required this.fillColor,
     required this.trackColor,
+    required this.showKvThresholds,
   });
 
   final double? ratio;
   final double? priorRatio;
-  final bool decoding;
+  final Color fillColor;
   final Color trackColor;
+  final bool showKvThresholds;
 
   static const double _warn = 0.5;
   static const double _critical = 0.8;
@@ -239,9 +292,10 @@ class _KvBarPainter extends CustomPainter {
       final to = current;
       canvas.drawRect(
         Rect.fromLTRB(prior, 0, to, size.height),
-        Paint()..color = decoding ? kLaneDecode : kLanePrefill,
+        Paint()..color = fillColor,
       );
     }
+    if (!showKvThresholds) return;
     for (final entry in [
       (_warn, const Color(0xFFFFB300)),
       (_critical, const Color(0xFFE53935)),
@@ -261,9 +315,10 @@ class _KvBarPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_KvBarPainter old) =>
+  bool shouldRepaint(_LaneBarPainter old) =>
       old.ratio != ratio ||
       old.priorRatio != priorRatio ||
-      old.decoding != decoding ||
-      old.trackColor != trackColor;
+      old.fillColor != fillColor ||
+      old.trackColor != trackColor ||
+      old.showKvThresholds != showKvThresholds;
 }

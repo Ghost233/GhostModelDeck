@@ -396,6 +396,7 @@ bool _telemetryEqual(RuntimeTelemetry? a, RuntimeTelemetry? b) {
       a.scoringBatchCapacity == b.scoringBatchCapacity &&
       a.capacity == b.capacity &&
       a.running == b.running &&
+      a.applicationRequestsInFlight == b.applicationRequestsInFlight &&
       a.queued == b.queued &&
       a.prefilling == b.prefilling &&
       a.decoding == b.decoding &&

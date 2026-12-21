@@ -33,13 +33,22 @@ void main() {
           ],
         },
       ],
-      metrics: 'llamacpp:requests_processing 1\nllamacpp:requests_deferred 2\n',
+      metrics: 'llamacpp:requests_processing 0\nllamacpp:requests_deferred 2\n',
     );
     expect(llama.isEmbedding, isTrue);
     expect(llama.hasSlotSnapshot, isTrue);
     expect((llama.capacity, llama.running, llama.queued), (2, 1, 2));
     expect(llama.requests.single.processedTokens, 512);
     expect(llama.requests.single.generatedTokens, isNull);
+    final idle = RuntimeTelemetry.llama(
+      isEmbedding: true,
+      slots: [
+        {'id': 0, 'is_processing': false},
+      ],
+      metrics: 'llamacpp:requests_processing 1',
+    );
+    expect(idle.running, 0);
+    expect(idle.requests, isEmpty);
 
     final ane = RuntimeTelemetry.ghostAneEmbed(
       'ghostane_requests_in_flight 2\nghostane_request_queue_depth 1\n',
@@ -56,6 +65,7 @@ void main() {
     );
     expect((ane.capacity, ane.running, ane.queued), (2, 1, 1));
     expect(ane.hasSlotSnapshot, isTrue);
+    expect(ane.applicationRequestsInFlight, isNull);
     final slot = ane.requests.single;
     expect(slot.id, 'slot-1-task-5');
     expect(slot.embeddingStage, EmbeddingStage.embedding);
@@ -78,7 +88,8 @@ ghostane_process_physical_footprint_bytes 1024
 ''', capacity: 4);
       expect(data.isEmbedding, isTrue);
       expect(data.capacity, 4);
-      expect(data.running, 4);
+      expect(data.running, isNull);
+      expect(data.applicationRequestsInFlight, 4);
       expect(data.queued, 2);
       expect(data.totalRequests, 3);
       expect(data.promptTokens, 25);
