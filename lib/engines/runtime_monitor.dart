@@ -49,6 +49,7 @@ class RuntimeTelemetry {
     this.scoringBatchCapacity,
     this.capacity,
     this.running,
+    this.applicationRequestsInFlight,
     this.queued,
     this.prefilling,
     this.decoding,
@@ -88,6 +89,9 @@ class RuntimeTelemetry {
   final int? scoringBatchCapacity;
   final int? capacity;
   final int? running;
+
+  /// HTTP handler activity, including control requests outside inference slots.
+  final int? applicationRequestsInFlight;
   final int? queued;
   final int? prefilling;
   final int? decoding;
@@ -346,14 +350,16 @@ class RuntimeTelemetry {
         ),
       );
     }
+    final slotRunning = hasSlotSnapshot ? progress.length : null;
+    final metricsRunning = _int(values['llamacpp:requests_processing']);
     return RuntimeTelemetry(
       isEmbedding: isEmbedding,
       hasSlotSnapshot: hasSlotSnapshot,
       capacity: hasSlotSnapshot ? nativeSlots.length : capacity,
       memory: memory,
-      running:
-          _int(values['llamacpp:requests_processing']) ??
-          (hasSlotSnapshot ? progress.length : null),
+      running: isEmbedding
+          ? slotRunning ?? metricsRunning
+          : metricsRunning ?? slotRunning,
       queued: _int(values['llamacpp:requests_deferred']),
       prefilling: slots is List
           ? progress.where((p) => p.phase == RequestPhase.prefill).length
@@ -426,7 +432,10 @@ class RuntimeTelemetry {
       isEmbedding: true,
       hasSlotSnapshot: hasSlotSnapshot,
       capacity: hasSlotSnapshot ? nativeSlots.length : capacity,
-      running: hasSlotSnapshot ? progress.length : values['requests_in_flight'],
+      running: hasSlotSnapshot ? progress.length : null,
+      applicationRequestsInFlight: hasSlotSnapshot
+          ? null
+          : values['requests_in_flight'],
       queued: values['request_queue_depth'],
       requests: progress,
       totalRequests: completed ?? (tokens == null ? null : 0),

@@ -342,7 +342,11 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             find.descendant(of: slots, matching: find.text('空闲')),
             findsNWidgets(3),
           );
-          for (final (engine, observation, progress) in [
+          final firstLane = find.byKey(const ValueKey('monitor-lane:0:0'));
+          Finder track(String tooltip) =>
+              find.descendant(of: firstLane, matching: find.byTooltip(tooltip));
+          final generationTrackSize = tester.getSize(track('KV 占用或上下文上限未提供'));
+          for (final (engine, observation, progress, trackTooltip) in [
             (
               'llama.cpp',
               RuntimeTelemetry.llama(
@@ -357,10 +361,13 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
                   for (var id = 1; id < 4; id++)
                     {'id': id, 'is_processing': false},
                 ],
-                metrics: 'llamacpp:requests_deferred 2',
+                metrics:
+                    'llamacpp:requests_processing 2\n'
+                    'llamacpp:requests_deferred 2',
                 isEmbedding: true,
               ),
               '512 / 1505 token',
+              '输入处理 512 / 1505 token',
             ),
             (
               'GhostAneEmbed',
@@ -379,6 +386,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
                 ],
               ),
               '已用 120 ms',
+              '处理中，输入进度未提供',
             ),
           ]) {
             source.response = observation;
@@ -409,6 +417,27 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
               find.descendant(of: slots, matching: find.text('decode')),
               findsNothing,
             );
+            expect(
+              find.descendant(of: summary, matching: find.text('instance-0')),
+              findsOneWidget,
+            );
+            expect(tester.getSize(track(trackTooltip)), generationTrackSize);
+            expect(
+              find.descendant(of: slots, matching: find.byTooltip('槽位空闲')),
+              findsNWidgets(3),
+            );
+            final busyTrack = find.descendant(
+              of: firstLane,
+              matching: find.byType(LinearProgressIndicator),
+            );
+            if (engine == 'GhostAneEmbed') {
+              expect(
+                tester.widget<LinearProgressIndicator>(busyTrack).value,
+                isNull,
+              );
+            } else {
+              expect(busyTrack, findsNothing);
+            }
           }
           source.response = RuntimeTelemetry.splash({
             ...splashStatus(),

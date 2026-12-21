@@ -111,9 +111,10 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
                   itemCount: readings.length,
                   itemBuilder: (context, index) {
                     final reading = readings[index];
-                    return _InstanceMonitor(
+                    return TickerMode(
                       key: ValueKey(reading.target.identity),
-                      reading: reading,
+                      enabled: widget.active,
+                      child: _InstanceMonitor(reading: reading),
                     );
                   },
                 ),
@@ -156,7 +157,7 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
 }
 
 class _InstanceMonitor extends StatefulWidget {
-  const _InstanceMonitor({super.key, required this.reading});
+  const _InstanceMonitor({required this.reading});
   final MonitorReading reading;
 
   @override
@@ -238,7 +239,10 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
       );
     }
     final encoder = data?.isEncoder == true;
-    final embedding = data?.isEmbedding == true;
+    final embedding =
+        data?.isEmbedding ??
+        (target.run?.capabilities.contains(RuntimeCapability.embeddings) ??
+            false);
     final showSlots = !embedding || data?.hasSlotSnapshot == true;
     final capacity = encoder
         ? data?.scoringBatchCapacity
@@ -255,6 +259,10 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
         ...?data?.requests.where((r) => r.phase == RequestPhase.queued),
     ];
     final running = data?.running;
+    final applicationRequests = data?.applicationRequestsInFlight;
+    final embeddingActivity = running == null && applicationRequests != null
+        ? 'HTTP 处理中 $applicationRequests'
+        : '嵌入处理中 ${running ?? '—'}';
     final laneCount = capacity == null
         ? lanes.length
         : math.max(capacity, lanes.length);
@@ -298,17 +306,20 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
           phase: RequestPhase.running,
         );
       }
-      return LaneRow(
-        key: ValueKey('monitor-lane:${target.id}:$index'),
-        request: request,
-        progress: request == null ? null : laneProgress[request.id],
-        kvCapacityTokens: data?.kvCapacityTokens,
-        scale: scale,
-        encoder: encoder,
-        idle: request == null && idleKnown,
-        embedding: embedding,
-        slotNumber: embedding ? index + 1 : null,
-        unknownLabel: reading.error != null ? '读取失败' : '状态 —',
+      return TickerMode(
+        enabled: !reading.stale,
+        child: LaneRow(
+          key: ValueKey('monitor-lane:${target.id}:$index'),
+          request: request,
+          progress: request == null ? null : laneProgress[request.id],
+          kvCapacityTokens: data?.kvCapacityTokens,
+          scale: scale,
+          encoder: encoder,
+          idle: request == null && idleKnown,
+          embedding: embedding,
+          slotNumber: embedding ? index + 1 : null,
+          unknownLabel: reading.error != null ? '读取失败' : '状态 —',
+        ),
       );
     }
 
@@ -316,23 +327,17 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (embedding)
+          if (reading.stale)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 3,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Tooltip(
-                    message: target.name,
-                    child: Text(
-                      target.publicName,
-                      style: theme.textTheme.bodyMedium,
-                    ),
+              child: Tooltip(
+                message: reading.error ?? '等待新的监控采样',
+                child: Text(
+                  '监控数据已过期',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.error,
                   ),
-                  Text(target.engineName, style: theme.textTheme.bodySmall),
-                ],
+                ),
               ),
             ),
           Column(
@@ -341,28 +346,35 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Tooltip(
-                      message: encoder && capacity != null
-                          ? '单个评分批次最多处理 $capacity 个任务；较长输入可能单独处理。'
-                          : '原生推理并发',
-                      child: Text(
-                        encoder
-                            ? capacity == null
-                                  ? '活动任务 ${data?.running ?? '—'}'
-                                  : '评分批量 $capacity'
-                            : '并发 ${capacity ?? '—'}',
-                        style: theme.textTheme.bodySmall,
+                    Expanded(
+                      child: Tooltip(
+                        message: encoder && capacity != null
+                            ? '单个评分批次最多处理 $capacity 个任务；较长输入可能单独处理。'
+                            : '原生推理并发',
+                        child: Text(
+                          encoder
+                              ? capacity == null
+                                    ? '活动任务 ${data?.running ?? '—'}'
+                                    : '评分批量 $capacity'
+                              : '并发 ${capacity ?? '—'}',
+                          style: theme.textTheme.bodySmall,
+                        ),
                       ),
                     ),
-                    const Spacer(),
-                    Text(
-                      embedding
-                          ? '嵌入处理中 ${data?.running ?? '—'} · 排队 ${data?.queued ?? '—'}'
-                          : encoder
-                          ? '排队 ${data?.queued ?? '—'} · 评分任务 ${data?.completedScoringTasks ?? '—'}'
-                          : '排队 ${data?.queued ?? '—'}',
-                      style: theme.textTheme.bodySmall,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 3,
+                      child: Text(
+                        embedding
+                            ? '$embeddingActivity · 排队 ${data?.queued ?? '—'}'
+                            : encoder
+                            ? '排队 ${data?.queued ?? '—'} · 评分任务 ${data?.completedScoringTasks ?? '—'}'
+                            : '排队 ${data?.queued ?? '—'}',
+                        textAlign: TextAlign.end,
+                        style: theme.textTheme.bodySmall,
+                      ),
                     ),
                   ],
                 ),
@@ -373,7 +385,7 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                   child: Text(
                     reading.error != null
                         ? '读取失败'
-                        : !showSlots
+                        : data != null && !showSlots
                         ? '引擎未提供单请求进度'
                         : encoder && data?.notice != null
                         ? '评分进度未提供'
@@ -404,34 +416,32 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  if (!embedding) ...[
-                    SizedBox(
-                      width: constraints.maxWidth * .22,
-                      child: Tooltip(
-                        message: '${target.name} · ${target.publicName}',
-                        child: Text(
-                          target.publicName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium,
-                        ),
+                  SizedBox(
+                    width: constraints.maxWidth * .22,
+                    child: Tooltip(
+                      message: '${target.name} · ${target.publicName}',
+                      child: Text(
+                        target.publicName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium,
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    SizedBox(
-                      width: constraints.maxWidth * .18,
-                      child: Tooltip(
-                        message: target.engineName,
-                        child: Text(
-                          target.engineName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall,
-                        ),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: constraints.maxWidth * .18,
+                    child: Tooltip(
+                      message: target.engineName,
+                      child: Text(
+                        target.engineName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
                       ),
                     ),
-                    const SizedBox(width: 12),
-                  ],
+                  ),
+                  const SizedBox(width: 12),
                   if (encoder) ...[
                     Text(
                       'GPU 前向 ${data?.prefillGpuSeconds?.toStringAsFixed(3) ?? '—'} s',
@@ -469,13 +479,12 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
-                  if (reading.error != null || data?.notice != null) ...[
+                  if (!reading.stale &&
+                      (reading.error != null || data?.notice != null))
                     Padding(
                       padding: const EdgeInsets.only(left: 8),
                       child: Tooltip(
-                        message: reading.stale && reading.error != null
-                            ? '已过期：${reading.error!}'
-                            : reading.error ?? data!.notice!,
+                        message: reading.error ?? data!.notice!,
                         child: Icon(
                           Icons.info_outline,
                           size: 16,
@@ -485,16 +494,6 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                         ),
                       ),
                     ),
-                    if (reading.stale) ...[
-                      const SizedBox(width: 4),
-                      Text(
-                        '已过期',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.error,
-                        ),
-                      ),
-                    ],
-                  ],
                 ],
               ),
             ),
