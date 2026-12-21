@@ -7,6 +7,60 @@ import 'package:ghost_model_deck/engines/runtime_monitor_progress.dart';
 import 'runtime_monitor_test.dart' show splashStatus;
 
 void main() {
+  testWidgets('Splash lane separates cached tokens from new prefill', (
+    tester,
+  ) async {
+    Future<void> showLane(Map<String, Object> status) async {
+      final telemetry = RuntimeTelemetry.splash({
+        'scheduler': {'prefilling': 1},
+        'active_requests': [
+          {'id': 1, 'prompt_tokens': 20235, ...status},
+        ],
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LaneRow(
+            request: telemetry.requests.single,
+            progress: null,
+            kvCapacityTokens: null,
+            scale: 1,
+          ),
+        ),
+      );
+    }
+
+    await showLane({
+      'phase': 'prefill',
+      'cached_prompt_tokens': 12345,
+      'prompt_processed': 12545,
+    });
+    expect(find.text('cache 12345 token'), findsOneWidget);
+    expect(find.text('200 / 7890 token'), findsOneWidget);
+    expect(find.text('0'), findsOneWidget);
+
+    await showLane({
+      'phase': 'decode',
+      'cached_prompt_tokens': 12345,
+      'prompt_processed': 20235,
+      'generated_tokens': 123,
+    });
+    expect(find.text('cache 12345 token'), findsOneWidget);
+    expect(find.text('7890 / 7890 token'), findsOneWidget);
+    expect(find.text('123'), findsOneWidget);
+
+    await showLane({'phase': 'prefill', 'prompt_processed': 12545});
+    expect(find.textContaining('cache'), findsNothing);
+    expect(find.text('12545 / 20235 token'), findsOneWidget);
+
+    await showLane({
+      'phase': 'prefill',
+      'cached_prompt_tokens': 0,
+      'prompt_processed': 200,
+    });
+    expect(find.text('cache 0 token'), findsOneWidget);
+    expect(find.text('200 / 20235 token'), findsOneWidget);
+  });
+
   test('Splash reports fractional request age and allocated KV capacity', () {
     final telemetry = RuntimeTelemetry.splash({
       'scheduler': {'prefilling': 1},

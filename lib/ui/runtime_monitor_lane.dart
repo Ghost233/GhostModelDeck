@@ -74,6 +74,23 @@ class LaneRow extends StatelessWidget {
             RequestPhase.decode => encoder ? 'decode' : 'prefill',
             RequestPhase.running => encoder ? '处理中' : '运行',
           };
+    var prefillTotal = request?.promptTokens;
+    var prefillProcessed =
+        request?.processedTokens ??
+        (phase == RequestPhase.decode ? prefillTotal : null);
+    final cachedPromptTokens = request?.cachedPromptTokens;
+    final showCache =
+        dualPhase &&
+        prefillTotal != null &&
+        cachedPromptTokens != null &&
+        cachedPromptTokens >= 0 &&
+        cachedPromptTokens <= prefillTotal;
+    if (showCache) {
+      prefillTotal -= cachedPromptTokens;
+      prefillProcessed = (prefillProcessed == null)
+          ? null
+          : (prefillProcessed - cachedPromptTokens).clamp(0, prefillTotal);
+    }
     final amount = request == null
         ? null
         : embedding
@@ -81,7 +98,7 @@ class LaneRow extends StatelessWidget {
         : encoder
         ? '输入 ${request.promptTokens ?? '—'} token'
         : dualPhase
-        ? '${request.processedTokens ?? (phase == RequestPhase.decode ? request.promptTokens : null) ?? '—'} / ${request.promptTokens ?? '—'} token'
+        ? '${prefillProcessed ?? '—'} / ${prefillTotal ?? '—'} token'
         : null;
     final eta = request != null && phase == RequestPhase.prefill
         ? _eta(request, progress)
@@ -106,6 +123,8 @@ class LaneRow extends StatelessWidget {
             children: [
               if (slotNumber case final slot?)
                 Text('槽位 $slot', style: boldStyle),
+              if (showCache)
+                Text('cache $cachedPromptTokens token', style: style),
               Text(label, style: labelStyle),
               if (amount != null) Text(amount, style: amountStyle),
               if (dualPhase) ...[

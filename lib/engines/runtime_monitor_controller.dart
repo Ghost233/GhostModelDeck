@@ -464,6 +464,7 @@ bool _requestsEqual(List<RequestProgress> a, List<RequestProgress> b) {
         ra.embeddingStage != rb.embeddingStage ||
         ra.promptTokens != rb.promptTokens ||
         ra.processedTokens != rb.processedTokens ||
+        ra.cachedPromptTokens != rb.cachedPromptTokens ||
         ra.generatedTokens != rb.generatedTokens ||
         ra.maxTokens != rb.maxTokens ||
         ra.tokensPerSecond != rb.tokensPerSecond ||

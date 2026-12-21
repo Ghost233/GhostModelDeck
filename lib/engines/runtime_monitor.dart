@@ -17,6 +17,7 @@ class RequestProgress {
     required this.phase,
     this.promptTokens,
     this.processedTokens,
+    this.cachedPromptTokens,
     this.generatedTokens,
     this.maxTokens,
     this.tokensPerSecond,
@@ -28,6 +29,7 @@ class RequestProgress {
   final RequestPhase phase;
   final int? promptTokens;
   final int? processedTokens;
+  final int? cachedPromptTokens;
   final int? generatedTokens;
   final int? maxTokens;
   final double? tokensPerSecond;
@@ -194,6 +196,7 @@ class RuntimeTelemetry {
           phase: _phase(request['phase']),
           promptTokens: _int(request['prompt_tokens']),
           processedTokens: _int(request['prompt_processed']),
+          cachedPromptTokens: _int(request['cached_prompt_tokens']),
           generatedTokens: _int(request['generated_tokens']),
           maxTokens: _int(request['max_new_tokens']),
           elapsedMs: _number(request['age_ms']),
