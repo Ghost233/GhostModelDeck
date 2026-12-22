@@ -125,6 +125,8 @@ class EngineParameterDefinitions {
 
   static const splashModernOptions = {
     '--ple-file-cache',
+    '--expert-file-cache',
+    '--decode-gap',
     '--cached-states',
     '--cache-history-spacing',
     '--sampling-default',
@@ -171,6 +173,16 @@ class EngineParameterDefinitions {
       choices: ['on', 'off'],
       initial: 'off',
       help: '适用于流式读取 PLE 表的 MLX 模型。开启后，macOS 可缓存表的量化缩放和偏置，减少行缓存未命中时的 SSD 读取。系统文件缓存独立于 --max-memory，并可在内存紧张时回收。默认关闭，GGUF 的 PLE 读取方式不受影响。',
+    ),
+    EngineParameterDefinition(
+      '--expert-file-cache',
+      '专家权重文件缓存',
+      'resources',
+      ParameterKind.choice,
+      choices: ['off', 'on'],
+      initial: 'off',
+      help:
+          '默认关闭。开启后，内存压力正常时 macOS 可缓存流式专家权重，减少重复读取 SSD。缓存可回收，不计入 --max-memory。',
     ),
     EngineParameterDefinition(
       '--expert-memory',
@@ -344,6 +356,14 @@ class EngineParameterDefinitions {
       help: '同时执行推理的请求数，可设 1–8，默认 4。增加槽位会占用更多内存，单个请求可能变慢。',
     ),
     EngineParameterDefinition(
+      '--decode-gap',
+      '解码间隔上限（毫秒）',
+      'limits',
+      ParameterKind.integer,
+      initial: '500',
+      help: '范围 1–30000，默认 500。其他请求正在解码时，限制单次预填充时长。调低可让输出更平滑，但会减慢预填充。',
+    ),
+    EngineParameterDefinition(
       '--decode-share',
       '解码调度份额',
       'limits',
@@ -475,7 +495,7 @@ class EngineParameterDefinitions {
       '内置 Web UI',
       'network',
       ParameterKind.flag,
-      initial: 'false',
+      help: '默认关闭，可手动开启。模型 API 仍可用。',
     ),
     EngineParameterDefinition(
       '--chat-template',
@@ -613,6 +633,13 @@ class EngineParameterDefinitions {
   ];
 
   static const llama = <EngineParameterDefinition>[
+    EngineParameterDefinition(
+      '--no-webui',
+      '内置 Web UI',
+      'network',
+      ParameterKind.flag,
+      help: '默认关闭，可手动开启。模型 API 仍可用。',
+    ),
     EngineParameterDefinition(
       '--reasoning',
       '服务模板思考模式',

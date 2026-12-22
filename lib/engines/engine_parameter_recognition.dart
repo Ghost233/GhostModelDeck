@@ -76,6 +76,10 @@ class EngineParameterRecognition {
   bool supportsSplashOption(String name) =>
       family == EngineFamily.splash && _observedNames.contains(name);
 
+  bool get supportsWebUiSwitch =>
+      (family == EngineFamily.splash || family == EngineFamily.llamaCpp) &&
+      (!hasObservedHelp || _observedNames.contains('--no-webui'));
+
   bool get usesSplashChatTemplateFile =>
       supportsSplashOption('--chat-template-file');
 
@@ -136,6 +140,7 @@ class EngineParameterRecognition {
     '--draft-p-min': '--spec-draft-p-min',
   };
   static const _llamaDescriptions = {
+    '--no-webui': '内置 Web UI',
     '--ctx-size': '上下文大小',
     '--batch-size': '批量大小',
     '--ubatch-size': '微批量大小',

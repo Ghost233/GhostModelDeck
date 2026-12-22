@@ -269,6 +269,10 @@ class EngineLaunchConfiguration {
     final rules =
         recognition ?? EngineParameterRecognition.builtIn(family: family);
     final formValues = {...this.formValues};
+    const webUiFlag = '--no-webui';
+    if (rules.supportsWebUiSwitch && (formValues[webUiFlag]?.isEmpty ?? true)) {
+      formValues[webUiFlag] = 'true';
+    }
     if (rules.usesSplashChatTemplateFile) {
       final legacy = formValues.remove('--chat-template');
       if (legacy != null &&
@@ -527,6 +531,13 @@ class EngineLaunchConfiguration {
         continue;
       }
       arguments.add(argument);
+      if (rules.supportsWebUiSwitch &&
+          (name == webUiFlag ||
+              family == EngineFamily.llamaCpp &&
+                  const {'--webui', '--ui', '--no-ui'}.contains(name))) {
+        overridden.add(webUiFlag);
+        continue;
+      }
       final canonical =
           definitions.values
               .where((field) => field.negativeFlag == rules.canonicalName(name))
@@ -914,6 +925,8 @@ class EngineLaunchCommand {
   late final List<String> _displayArguments;
 
   /// Display and copying only. Execution receives the original argument array.
+  String get argumentPreview => _displayArguments.map(_quote).join(' ');
+
   String get displayText => [
     if (!isConfigurationOnly) _displayExecutable,
     ..._displayArguments,

@@ -795,6 +795,11 @@ class _ParameterEditorState extends State<ParameterEditor> {
           definition: f,
           value: value,
           disabled: disabled,
+          inheritLabel:
+              f.name == '--no-webui' &&
+                  (widget.recognition?.supportsWebUiSwitch ?? true)
+              ? '默认关闭'
+              : '继承引擎默认',
           overridden: widget.command?.overriddenForm.contains(f.name) ?? false,
           onChanged: (v) => _setForm(f.name, v),
         ),
@@ -1336,35 +1341,64 @@ class _ParameterEditorState extends State<ParameterEditor> {
               children: [
                 SizedBox(
                   width: 160,
-                  child: ListView(
-                    key: const Key('parameter-group-navigation'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      for (final group in groups.entries)
-                        ListTile(
-                          dense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                          ),
-                          selected: group.key == selected && _query.isEmpty,
-                          selectedTileColor: Theme.of(context)
-                              .colorScheme
-                              .primary
-                              .withValues(alpha: .07),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          title: Text(
-                            group.value,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          onTap: () {
-                            setState(() {
-                              _selected = group.key;
-                              _query = '';
-                              _search.clear();
-                            });
-                          },
+                      if (widget.command case final command?) ...[
+                        Text(
+                          '启动参数预览',
+                          style: Theme.of(context).textTheme.labelLarge,
                         ),
+                        const SizedBox(height: 6),
+                        Flexible(
+                          flex: 2,
+                          child: SingleChildScrollView(
+                            child: SelectableText(
+                              command.arguments.isEmpty
+                                  ? '无额外参数'
+                                  : command.argumentPreview,
+                              key: const Key('launch-argument-preview'),
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ),
+                        const Divider(),
+                      ],
+                      Expanded(
+                        flex: 5,
+                        child: ListView(
+                          key: const Key('parameter-group-navigation'),
+                          children: [
+                            for (final group in groups.entries)
+                              ListTile(
+                                dense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                selected:
+                                    group.key == selected && _query.isEmpty,
+                                selectedTileColor: Theme.of(context)
+                                    .colorScheme
+                                    .primary
+                                    .withValues(alpha: .07),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                title: Text(
+                                  group.value,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                onTap: () {
+                                  setState(() {
+                                    _selected = group.key;
+                                    _query = '';
+                                    _search.clear();
+                                  });
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
