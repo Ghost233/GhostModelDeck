@@ -9,6 +9,27 @@ import 'package:ghost_model_deck/engines/engine_runtime.dart';
 import 'package:ghost_model_deck/platform/startlux_runtime.dart';
 
 void main() {
+  test('multi-chunk extraction preserves bytes and observes cancellation before publication', () async {
+    final root = await _temp();
+    final data = Uint8List(2 * 1024 * 1024 + 1)
+      ..[1024 * 1024] = 3
+      ..[2 * 1024 * 1024] = 7;
+    final archive = await File('${root.path}/archive.gz')
+        .writeAsBytes(_tar([_Entry('payload', 'file', data)]));
+    final destination = Directory('${root.path}/out');
+    final token = DecisionCancellation();
+    final pending = extractStartluxRuntimeArchive(archive, destination, token);
+    token.cancel();
+    await expectLater(pending, throwsA(isA<StartluxRuntimeCancelled>()));
+    expect(await destination.exists(), isFalse);
+    await extractStartluxRuntimeArchive(
+      archive,
+      destination,
+      DecisionCancellation(),
+    );
+    final output = File('${destination.path}/payload');
+    expect(await sha256.bind(output.openRead()).first, sha256.convert(data));
+  });
   test(
     'pre-cancelled runtime never loads assets or changes foreign files',
     () async {

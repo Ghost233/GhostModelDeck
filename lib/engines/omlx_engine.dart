@@ -87,6 +87,9 @@ class OmlxEngine
   OmlxState get state => _state;
   Stream<OmlxState> get changes => _changes.stream;
   EngineInstallProgress? installationProgress;
+  final _downloadTicks = StreamController<void>.broadcast();
+  Stream<void> get downloadTicks => _downloadTicks.stream;
+  EngineInstallTiming? _installTiming;
   DecisionCancellation? _downloadCancellation;
   void cancelInstallation() {
     if (_state.status != OmlxInstallationStatus.installing) return;
@@ -100,6 +103,10 @@ class OmlxEngine
     double bytesPerSecond = 0,
     String? error,
   }) {
+    final bytesOnly =
+        phase == EngineInstallPhase.downloading &&
+        installationProgress?.phase == phase;
+    (_installTiming ??= EngineInstallTiming('omlx')).enter(phase.name);
     installationProgress = EngineInstallProgress(
       phase,
       received: bytes,
@@ -107,7 +114,13 @@ class OmlxEngine
       bytesPerSecond: bytesPerSecond,
       error: error,
     );
-    if (!_changes.isClosed) _changes.add(_state);
+    if (!installationProgress!.active) _installTiming = null;
+    if (_changes.isClosed) return;
+    if (bytesOnly) {
+      _downloadTicks.add(null);
+    } else {
+      _changes.add(_state);
+    }
   }
 
   final _lifecycle = RuntimeLifecycleCoordinator(
@@ -1689,6 +1702,7 @@ class OmlxEngine
       child.close();
     }
     if (_ownsLogs) unawaited(engineLogs.close());
+    _downloadTicks.close();
     _changes.close();
   }
 }

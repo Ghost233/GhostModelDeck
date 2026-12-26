@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -6,10 +7,74 @@ import 'package:ghost_model_deck/engines/engine_catalog.dart';
 import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/engines/llama_engine.dart';
 import 'package:ghost_model_deck/engines/managed_engine_release.dart';
+import 'package:ghost_model_deck/engines/omlx_engine.dart';
 import 'package:ghost_model_deck/storage/model_library.dart';
 import 'package:ghost_model_deck/storage/model_use_registry.dart';
 
 void main() {
+  test(
+    'a pending oMLX transfer leaves registration and progress independent',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp('peer-install-');
+      final root = Directory(await tmp.resolveSymbolicLinks());
+      final library = ModelLibrary();
+      final releases = _RuntimeClient();
+      final io = _PausedDownload();
+      final omlx = OmlxEngine(
+        installationDirectory: Directory('${root.path}/omlx'),
+        io: io,
+      );
+      final catalog = EngineCatalog(
+        library: library,
+        useRegistry: ModelUseRegistry(library),
+        io: _EngineIO(),
+        registryFile: File('${root.path}/engines.json'),
+        officialEngine: LlamaEngine(
+          library: library,
+          installationDirectory: Directory('${root.path}/llama'),
+        ),
+        omlxEngine: omlx,
+        releaseClient: releases,
+      );
+      final install = expectLater(
+        omlx.install(),
+        throwsA(isA<OmlxException>()),
+      );
+      try {
+        final report = await io.started.future.timeout(
+          const Duration(seconds: 5),
+        );
+        await Future<void>.delayed(Duration.zero);
+        var broadcasts = 0;
+        final sub = catalog.changes.listen((_) => broadcasts++);
+        final tick = catalog.downloadChanges.first;
+        report(4096);
+        await tick.timeout(const Duration(seconds: 2));
+        await Future<void>.delayed(Duration.zero);
+        expect(catalog.installationTasks[EngineCatalog.omlxId]!.received, 4096);
+        expect(broadcasts, 0);
+        await sub.cancel();
+        const channel = RuntimeReleaseChannel.ghostAneEmbed;
+        final archive = await _fixture(root, releases, '0.1.0');
+        await catalog
+            .installManaged(channel.id, verifiedArchive: archive)
+            .timeout(const Duration(seconds: 5));
+        expect(
+          catalog.installationTasks[channel.id]!.phase,
+          EngineInstallPhase.complete,
+        );
+        expect(omlx.installationProgress!.active, isTrue);
+      } finally {
+        omlx.cancelInstallation();
+        await install;
+        await catalog.shutdown();
+        catalog.close();
+        library.close();
+        await root.delete(recursive: true);
+      }
+    },
+  );
+
   test(
     'managed updates retain stable configuration and reject bad checksums',
     () async {
@@ -82,6 +147,21 @@ void main() {
       expect(await catalog.checkManagedUpdate(channel.id), isNull);
     },
   );
+}
+
+class _PausedDownload extends NativeOmlxProcessIO {
+  final started = Completer<void Function(int)>();
+  @override
+  Future<void> downloadWithProgress(
+    Uri url,
+    File destination, {
+    required DecisionCancellation cancellation,
+    required void Function(int bytes) onProgress,
+  }) async {
+    started.complete(onProgress);
+    await cancellation.whenCancelled;
+    throw const OmlxException('cancelled');
+  }
 }
 
 class _RuntimeClient extends ManagedEngineReleaseClient {

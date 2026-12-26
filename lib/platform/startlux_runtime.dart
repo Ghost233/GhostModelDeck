@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -794,7 +795,55 @@ Future<void> extractStartluxRuntimeArchive(
       FileSystemEntityType.notFound) {
     throw const FormatException('解包目标必须是本次创建的新目录');
   }
-  final bytes = gzip.decode(await archive.readAsBytes());
+  final entries = await _readArchive(archive.absolute.path);
+  _check(cancellation);
+  await destination.create();
+  for (final entry in entries.where((e) => e.type != 50)) {
+    _check(cancellation);
+    final path = '${destination.path}/${entry.name}';
+    if (entry.type == 53) {
+      await Directory(path).create(recursive: true);
+    } else {
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      await file.create(exclusive: true);
+      final output = await file.open(mode: FileMode.writeOnly);
+      try {
+        const chunk = 1024 * 1024;
+        for (var start = 0; start < entry.bytes.length; start += chunk) {
+          _check(cancellation);
+          final end = (start + chunk).clamp(0, entry.bytes.length);
+          await output.writeFrom(entry.bytes, start, end);
+        }
+      } finally {
+        await output.close();
+      }
+      if (entry.mode & 0x49 != 0) {
+        final result = await Process.run('/bin/chmod', ['755', path]);
+        if (result.exitCode != 0) throw const FormatException('tar可执行文件权限准备失败');
+      }
+    }
+  }
+  for (final entry in entries.where((e) => e.type == 50)) {
+    _check(cancellation);
+    final link = Link('${destination.path}/${entry.name}');
+    await link.parent.create(recursive: true);
+    await link.create(entry.link);
+  }
+  final canonical = await destination.resolveSymbolicLinks();
+  for (final entry in entries.where((e) => e.type == 50)) {
+    final resolved = await Link('${destination.path}/${entry.name}')
+        .resolveSymbolicLinks();
+    if (resolved != canonical && !resolved.startsWith('$canonical/')) {
+      throw const FormatException('tar链接链指向解包目录外');
+    }
+  }
+}
+
+// Keep the cancellation token and all writes on the owner isolate. Only
+// the path crosses into the worker, which transfers its result on exit.
+Future<List<_TarEntry>> _readArchive(String path) => Isolate.run(() async {
+  final bytes = gzip.decode(await File(path).readAsBytes());
   final entries = <_TarEntry>[];
   Map<String, String> pax = {};
   Map<String, String> globalPax = {};
@@ -802,7 +851,6 @@ Future<void> extractStartluxRuntimeArchive(
   String? longLink;
   var ended = false;
   for (var offset = 0; offset + 512 <= bytes.length;) {
-    _check(cancellation);
     final header = bytes.sublist(offset, offset + 512);
     if (header.every((byte) => byte == 0)) {
       if (offset + 1024 > bytes.length ||
@@ -823,7 +871,9 @@ Future<void> extractStartluxRuntimeArchive(
     if (size < 0 || start + size > bytes.length) {
       throw const FormatException('tar内容不完整');
     }
-    final data = bytes.sublist(start, start + size);
+    final data = bytes is Uint8List
+        ? Uint8List.sublistView(bytes, start, start + size)
+        : bytes.sublist(start, start + size);
     final type = header[156];
     var name = _tarString(header, 0, 100);
     final prefix = _tarString(header, 345, 155);
@@ -878,43 +928,8 @@ Future<void> extractStartluxRuntimeArchive(
       }
     }
   }
-  await destination.create();
-  for (final entry in entries.where((e) => e.type != 50)) {
-    _check(cancellation);
-    final path = '${destination.path}/${entry.name}';
-    if (entry.type == 53) {
-      await Directory(path).create(recursive: true);
-    } else {
-      final file = File(path);
-      await file.parent.create(recursive: true);
-      await file.create(exclusive: true);
-      final output = await file.open(mode: FileMode.writeOnly);
-      try {
-        await output.writeFrom(entry.bytes);
-      } finally {
-        await output.close();
-      }
-      if (entry.mode & 0x49 != 0) {
-        final result = await Process.run('/bin/chmod', ['755', path]);
-        if (result.exitCode != 0) throw const FormatException('tar可执行文件权限准备失败');
-      }
-    }
-  }
-  for (final entry in entries.where((e) => e.type == 50)) {
-    _check(cancellation);
-    final link = Link('${destination.path}/${entry.name}');
-    await link.parent.create(recursive: true);
-    await link.create(entry.link);
-  }
-  final canonical = await destination.resolveSymbolicLinks();
-  for (final entry in entries.where((e) => e.type == 50)) {
-    final resolved = await Link('${destination.path}/${entry.name}')
-        .resolveSymbolicLinks();
-    if (resolved != canonical && !resolved.startsWith('$canonical/')) {
-      throw const FormatException('tar链接链指向解包目录外');
-    }
-  }
-}
+  return entries;
+});
 
 class _TarEntry {
   const _TarEntry(this.name, this.type, this.bytes, this.link, this.mode);

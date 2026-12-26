@@ -206,6 +206,7 @@ class EngineCatalog {
       _subscriptions.add(entry.value.changes.listen((_) => _publish()));
     }
     _omlxSubscription = omlxEngine?.changes.listen((_) => _publish());
+    _omlxTicks = omlxEngine?.downloadTicks.listen((_) => _publishDownload());
     _sourceSubscription = sourceBuilder?.changes.listen((progress) {
       if (_sourceOperation == null) return;
       _sourceProgress = progress.phase == EngineSourceBuildPhase.complete
@@ -269,6 +270,9 @@ class EngineCatalog {
       <String, StreamSubscription<SplashEngineState>>{};
   final _splashAdmissions = <SplashEngine, void Function()>{};
   StreamSubscription<OmlxState>? _omlxSubscription;
+  StreamSubscription<void>? _omlxTicks;
+  final _downloadChanges = StreamController<void>.broadcast();
+  Stream<void> get downloadChanges => _downloadChanges.stream;
   final _linkedOmlx = <String, _LinkedOmlx>{};
   final ModelUseRegistry useRegistry;
   final File registryFile;
@@ -1627,9 +1631,17 @@ class EngineCatalog {
     assertRedownloadable(id);
     final cancellation = DecisionCancellation();
     _runtimeReleaseCancellations[id] = cancellation;
+    final timing = EngineInstallTiming(id);
     void progress(EngineInstallProgress value) {
+      timing.enter(value.phase.name);
+      final previous = _runtimeReleaseProgress[id];
       _runtimeReleaseProgress[id] = value;
-      _publish();
+      if (value.phase == EngineInstallPhase.downloading &&
+          previous?.phase == value.phase) {
+        _publishDownload();
+      } else {
+        _publish();
+      }
     }
 
     progress(
@@ -1649,6 +1661,7 @@ class EngineCatalog {
         progress: progress,
         verifiedArchive: archive,
       );
+      timing.enter('inspection');
       SplashInstallation? splash;
       LinkedLlamaInstallation? native;
       if (channel.family == EngineFamily.splash) {
@@ -1685,6 +1698,7 @@ class EngineCatalog {
           throw const FormatException('GhostAneEmbed 发布包须使用 macOS arm64 引擎');
         }
       }
+      timing.enter('registration');
       await _serial(() async {
         if (cancellation.isCancelled || _managedVersion(id) != current) {
           throw const LlamaEngineException('受管引擎安装已取消或登记发生变化');
@@ -2520,7 +2534,12 @@ class EngineCatalog {
     if (errors.isNotEmpty) throw StateError('引擎管理器退出未完成：${errors.join('; ')}');
   }
 
+  void _publishDownload() {
+    if (!_downloadChanges.isClosed) _downloadChanges.add(null);
+  }
+
   void _publish() {
+    _publishDownload();
     if (!_changes.isClosed) _changes.add(state);
   }
 
@@ -2533,6 +2552,8 @@ class EngineCatalog {
     for (final provider in _splash.values) {
       unawaited(provider.close());
     }
+    _omlxTicks?.cancel();
+    _downloadChanges.close();
     _omlxSubscription?.cancel();
     omlxEngine?.close();
     for (final subscription in _subscriptions) {

@@ -160,6 +160,8 @@ class _DownloadViewCatalog extends EngineCatalog {
   @override
   Stream<EngineCatalogState> get changes => _updates.stream;
   @override
+  Stream<void> get downloadChanges => changes.map<void>((_) {});
+  @override
   void close() {
     unawaited(_updates.close());
     super.close();
