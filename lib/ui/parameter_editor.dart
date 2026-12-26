@@ -677,24 +677,10 @@ class _ParameterEditorState extends State<ParameterEditor> {
         (_loadingValue('--default-reasoning-effort')?.isNotEmpty ?? false)) {
       return '强制思考强度与服务默认思考强度不能同时设置，请清空其中一项。';
     }
-    if (field.name == '--encoder-option-queries' && !widget.decisionModel) {
-      return '仅适用于 ModernBERT 决策编码器；当前配置未指定决策用途，不据此声明该能力已启用。';
-    }
     if (field.name == '--persistent-cache' &&
         _loadingValue('--persistent-cache') == 'true' &&
         _loadingValue('--max-cache-disk') == '0') {
       return '持久缓存需要启用磁盘缓存；请改为自动或指定非零容量，或关闭持久缓存。';
-    }
-    if (field.name == '--ane-ffn-minimum-rows' &&
-        (widget.formValues[field.name]?.isNotEmpty ?? false) &&
-        ['auto', null, ''].contains(_loadingValue('--ane-ffn-share'))) {
-      return 'ANE 最小提交行数需要固定 FFN 分担比例；请指定份额，或清除行数以继承原生默认。';
-    }
-    if (field.name == '--ane-recovery-max-power-percent' &&
-        _loadingValue('--ane-power-recovery') == 'on' &&
-        (widget.formValues[field.name]?.isNotEmpty ?? false) &&
-        ['off', null, ''].contains(_loadingValue('--ane-power-reference'))) {
-      return '功耗百分比需要有效功耗参考；请选择自动或指定瓦数，或清除百分比以使用绝对阈值。';
     }
     return null;
   }
@@ -808,10 +794,6 @@ class _ParameterEditorState extends State<ParameterEditor> {
         if (f.name == '--activations' &&
             widget.recognition?.supportsSplashActivations != true)
           _notice('当前引擎帮助未确认支持激活精度设置。'),
-        if (f.name == '--activations' &&
-            value == 'int8' &&
-            widget.recognition?.supportsSplashActivationChoice('int8') != true)
-          _notice('已保留 INT8 激活设置。当前引擎帮助未确认支持，本次启动省略该值。'),
       ],
     );
   }

@@ -407,11 +407,15 @@ class EngineLaunchConfiguration {
     String? formatOmission(String name, String? value) {
       if (!validateSupport || family != EngineFamily.splash) return null;
       if (name == '--kv-format') {
-        if (const {'q4_0', 'q4_0_unrotated'}.contains(value)) {
+        if (const {'q4h', 'q4_0', 'q4_0_unrotated'}.contains(value)) {
           return '当前 Splash 已移除 --kv-format $value。已保留原设置，本次启动省略该值。';
         }
         if (value == 'nvfp4' && !rules.supportsSplashNvfp4Kv) {
           return '当前 Splash 引擎帮助未确认支持 --kv-format nvfp4。已保留原设置，本次启动省略该值。';
+        }
+        if (value == 'q4_gs32_zpf16' &&
+            !rules.supportsSplashKvFormatChoice('q4_gs32_zpf16')) {
+          return '当前 Splash 引擎帮助未确认支持 --kv-format q4_gs32_zpf16。已保留原设置，本次启动省略该值。';
         }
         return null;
       }
@@ -425,11 +429,8 @@ class EngineLaunchConfiguration {
             : null;
       }
       if (name != '--activations') return null;
-      if (value == 'q4h') {
-        return '当前 Splash 已移除 --activations q4h。已保留原设置，本次启动省略该值。';
-      }
-      if (value == 'int8' && !rules.supportsSplashActivationChoice('int8')) {
-        return '当前 Splash 引擎帮助未确认支持 --activations int8。已保留原设置，本次启动省略该值。';
+      if (value == 'q4h' || value == 'int8') {
+        return '当前 Splash 已移除 --activations $value。已保留原设置，本次启动省略该值。';
       }
       return rules.supportsSplashActivations
           ? null
@@ -787,10 +788,10 @@ class EngineLaunchConfiguration {
           return '$name 通常需要正整数字节或带单位的容量（如 2.5G），仍保留并交由引擎判断。';
         }
       } else if (name == '--kv-format' &&
-          !const ['int8', 'bf16', 'nvfp4', 'q4h'].contains(value)) {
+          !const ['int8', 'bf16', 'nvfp4', 'q4_gs32_zpf16'].contains(value)) {
         return '$name 不属于当前内置格式，仍保留并交由引擎判断。';
       } else if (name == '--activations' &&
-          !const ['auto', 'bf16', 'int8'].contains(value)) {
+          !const ['auto', 'bf16'].contains(value)) {
         return '$name 的可选值以引擎帮助为准，仍保留并交由引擎判断。';
       } else if (name == '--queue-size' &&
           (!RegExp(r'^[+]?\d+$').hasMatch(value.trim()) ||

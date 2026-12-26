@@ -19,7 +19,7 @@ void main() {
     for (final supported in [true, false]) {
       final rules = EngineParameterRecognition.fromHelp(
         '$splashCurrentHelp\n  --kv-format '
-        '${supported ? "{int8,bf16,nvfp4,q4h}" : "{int8,bf16,q4h}"}  cache\n'
+        '${supported ? "{int8,bf16,nvfp4,q4_gs32_zpf16}" : "{int8,bf16,q4h}"}  cache\n'
         '${supported ? "  --ple-file-cache {on,off}  cache\n  --gpu-share PERCENT  gpu share\n" : ""}',
         family: EngineFamily.splash,
         version: 'KV option fixture',
@@ -56,6 +56,9 @@ void main() {
         find.byKey(const Key('parameter-choice:--kv-format')),
       );
       expect(choice.value, 'nvfp4');
+      final choices = choice.items!.map((item) => item.value);
+      expect(choices.contains('q4_gs32_zpf16'), supported);
+      expect(choices, isNot(contains('q4h')));
       expect(
         choice.items!.singleWhere((item) => item.value == 'nvfp4').enabled,
         supported,
@@ -121,7 +124,7 @@ void main() {
         );
         expect(choice.value, 'int8');
         final entry = choice.items!.singleWhere((item) => item.value == 'int8');
-        expect(entry.enabled, supported);
+        expect(entry.enabled, isFalse);
         expect(tester.takeException(), isNull);
         await tester.tap(find.widgetWithText(TextButton, '取消'));
         await tester.pumpAndSettle();

@@ -106,6 +106,15 @@ class EngineParameterDefinitions {
     '--prompt-lookup',
     '--prompt-lookup-min-match',
     '--fast-topk',
+    // Non-official custom options absent from official Splash 1.9.2.
+    '--ane-ffn-share',
+    '--ane-ffn-minimum-rows',
+    '--ane-power-reference',
+    '--ane-power-recovery',
+    '--ane-recovery-idle-watts',
+    '--ane-recovery-max-power-percent',
+    '--encoder-option-queries',
+    '--encoder-submit-batch-size',
   };
 
   static const groupLabels = {
@@ -117,7 +126,6 @@ class EngineParameterDefinitions {
     'limits': '服务请求限制',
     'thinking': '服务思考默认值',
     'network': '访问与 Web',
-    'encoder': '决策编码器',
     'samplingDefaults': '服务启动采样默认值',
     'extra': '其他引擎参数',
     'managed': '软件管理字段',
@@ -222,8 +230,8 @@ class EngineParameterDefinitions {
       'KV 缓存格式',
       'resources',
       ParameterKind.choice,
-      choices: ['int8', 'bf16', 'nvfp4', 'q4h'],
-      help: '留空时由当前启动入口决定，Splash 通用入口默认 int8。NVFP4 仅适用于 Qwen4-35B-A3B，其目标 KV 约占 INT8 的 58%。Q4H 将注意力缓存的 K/V 量化为 4 位。',
+      choices: ['int8', 'bf16', 'nvfp4', 'q4_gs32_zpf16'],
+      help: '官方默认 int8，bf16 约占两倍内存；nvfp4 仅适用于 Qwen4-35B-A3B，q4_gs32_zpf16 仅适用于 Muse Glimmer，后两者以当前引擎帮助支持为准。',
     ),
     EngineParameterDefinition(
       '--activations',
@@ -232,7 +240,7 @@ class EngineParameterDefinitions {
       ParameterKind.choice,
       choices: ['auto', 'bf16'],
       initial: 'auto',
-      help: 'Splash 1.6.1 起支持。auto 在 M5 及更新芯片的受支持 GPU 路径使用 INT8，其余保持 BF16。bf16 始终使用 BF16。',
+      help: '官方可选 auto 或 bf16。auto 在 M5 及更新芯片的受支持 GPU 路径使用 INT8，其余保持 BF16；bf16 始终使用 BF16。不设置时由引擎按模型选择默认。',
     ),
     EngineParameterDefinition(
       '--weights',
@@ -395,58 +403,6 @@ class EngineParameterDefinitions {
       help: '启动时重新测量长提示词的 Neural Engine 分担比例。需要启用 Neural Engine。',
     ),
     EngineParameterDefinition(
-      '--ane-ffn-share',
-      'ANE FFN 分担比例',
-      'compute',
-      ParameterKind.text,
-      initial: 'auto',
-      choices: ['auto', '0', '0.25', '0.5', '0.75', '1'],
-      help: 'auto、0（关闭）或 0–1。',
-    ),
-    EngineParameterDefinition(
-      '--ane-ffn-minimum-rows',
-      'ANE 最小提交行数',
-      'compute',
-      ParameterKind.integer,
-      initial: '512',
-      help: '512–8192；需要固定 FFN 分担比例，实际最大值仍取决于原生编译的预填充预算。',
-    ),
-    EngineParameterDefinition(
-      '--ane-power-recovery',
-      'ANE 功耗恢复',
-      'compute',
-      ParameterKind.toggle,
-      choices: ['on', 'off'],
-      initial: 'off',
-      advanced: true,
-    ),
-    EngineParameterDefinition(
-      '--ane-power-reference',
-      '功耗参考',
-      'compute',
-      ParameterKind.text,
-      choices: ['off', 'auto'],
-      initial: 'off',
-      advanced: true,
-      help: 'off、auto 或正瓦数。',
-    ),
-    EngineParameterDefinition(
-      '--ane-recovery-idle-watts',
-      '空闲恢复功耗（W）',
-      'compute',
-      ParameterKind.decimal,
-      initial: '0.05',
-      advanced: true,
-    ),
-    EngineParameterDefinition(
-      '--ane-recovery-max-power-percent',
-      '恢复功耗百分比',
-      'compute',
-      ParameterKind.decimal,
-      advanced: true,
-      help: '0–100；设置后使用有效功耗参考并覆盖绝对阈值。',
-    ),
-    EngineParameterDefinition(
       '--allow-idle-sleep',
       '允许请求期间自动睡眠',
       'compute',
@@ -563,23 +519,6 @@ class EngineParameterDefinitions {
       'samplingDefaults',
       ParameterKind.list,
       help: '按名称=数值逐项添加，如 temperature=0.6。仅供未指定该项的请求使用。支持 temperature、top_p、top_k、presence_penalty、frequency_penalty、repetition_penalty、min_p。',
-    ),
-    EngineParameterDefinition(
-      '--encoder-submit-batch-size',
-      '编码器提交批次',
-      'encoder',
-      ParameterKind.choice,
-      choices: ['1', '2', '4'],
-      initial: '4',
-    ),
-    EngineParameterDefinition(
-      '--encoder-option-queries',
-      '编码器选项查询',
-      'encoder',
-      ParameterKind.toggle,
-      choices: ['on', 'off'],
-      initial: 'on',
-      help: '按当前决策编码器的实际能力应用。',
     ),
     EngineParameterDefinition(
       '--host',
@@ -1208,26 +1147,12 @@ class EngineParameterDefinitions {
         kv.kind,
         choices: [
           for (final choice in kv.choices)
-            if (choice != 'nvfp4' || recognition?.supportsSplashNvfp4Kv == true)
+            if (choice == 'int8' ||
+                choice == 'bf16' ||
+                recognition?.supportsSplashKvFormatChoice(choice) == true)
               choice,
         ],
         help: kv.help,
-      );
-    }
-    final activations = result['--activations'];
-    if (activations != null) {
-      result[activations.name] = EngineParameterDefinition(
-        activations.name,
-        activations.label,
-        activations.group,
-        activations.kind,
-        choices: [
-          ...activations.choices,
-          if (recognition?.supportsSplashActivationChoice('int8') == true)
-            'int8',
-        ],
-        initial: activations.initial,
-        help: '${activations.help} 其他精度的适用范围以当前引擎帮助为准。',
       );
     }
     if (recognition != null) {

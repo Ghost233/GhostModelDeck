@@ -36,7 +36,11 @@ void main() {
         recognition: rules,
       );
       expect(fields.map((field) => field.name), isNot(contains(_option)));
-      expect(fields.map((field) => field.name), contains('--ane-ffn-share'));
+      expect(
+        fields.map((field) => field.name),
+        isNot(contains('--ane-ffn-share')),
+      );
+      expect(fields.map((field) => field.name), contains('--disable-ane'));
     }
   });
 
@@ -75,16 +79,11 @@ void main() {
           );
           expect(command.arguments, isNot(contains('on')));
           expect(command.arguments, isNot(contains('off')));
+          expect(command.arguments, isNot(contains('--ane-ffn-share')));
+          expect(command.arguments, isNot(contains('0.25')));
           expect(
             command.arguments,
-            containsAll([
-              '--ane-ffn-share',
-              '0.25',
-              '--max-context',
-              '8192',
-              '--kv-format',
-              'bf16',
-            ]),
+            containsAll(['--max-context', '8192', '--kv-format', 'bf16']),
           );
           expect(command.notices.join(), contains('已移除'));
           expect(restored.toJson(), config.toJson());

@@ -6,7 +6,6 @@ import 'package:ghost_model_deck/engines/engine_runtime.dart';
 import 'package:ghost_model_deck/engines/launch_instances.dart';
 import 'package:ghost_model_deck/storage/model_library.dart';
 import 'package:ghost_model_deck/engines/splash_engine.dart';
-import 'package:ghost_model_deck/engines/splash_preparation.dart';
 
 import 'fixtures/splash_1_6_help.dart';
 import 'splash_engine_test.dart' show SplashRuntimeFixture;
@@ -168,7 +167,7 @@ void main() {
       for (final name in restored.formValues.keys) {
         expect(
           argv.any((argument) => argument.split('=').first == name),
-          supported,
+          supported && name != '--activations',
           reason: name,
         );
       }
@@ -185,7 +184,6 @@ void main() {
           ],
           ['--max-concurrent-requests', '2'],
           ['--shutdown-timeout', 'off'],
-          ['--activations', 'int8'],
         ]) {
           final first = argv.indexOf(pair.first);
           expect(first, isNonNegative);
@@ -318,10 +316,14 @@ void main() {
         expect(args, isNot(contains('--kv-format')));
         expect(args, isNot(contains('--ple-memory')));
       } else {
-        expect(
-          args,
-          containsAllInOrder(['--kv-format', values['--kv-format']]),
-        );
+        if (values['--kv-format'] == 'q4h') {
+          expect(args, isNot(contains('--kv-format')));
+        } else {
+          expect(
+            args,
+            containsAllInOrder(['--kv-format', values['--kv-format']]),
+          );
+        }
         expect(
           args,
           containsAllInOrder(['--ple-memory', values['--ple-memory']]),
@@ -346,10 +348,8 @@ void main() {
             modelPath: '/model',
             recognition: recognition,
           );
-      expect(
-        command(current).arguments,
-        containsAll(['--activations=bf16', '--kv-format', 'q4h']),
-      );
+      expect(command(current).arguments, contains('--activations=bf16'));
+      expect(command(current).arguments, isNot(contains('--kv-format')));
       expect(command(current).overriddenForm, contains('--activations'));
       expect(command(old).arguments, isNot(contains('--activations=bf16')));
       expect(
@@ -394,19 +394,16 @@ void main() {
       256,
     );
     final other = model('/other.gguf', 'qwen35', 128);
-    expect(usesSplashQ4hLauncherDefault(flash), isTrue);
-    expect(usesSplashQ4hLauncherDefault(axion), isTrue);
-    expect(usesSplashQ4hLauncherDefault(other), isFalse);
-    expect(fields(flash)['--kv-format']!.choices, ['int8', 'bf16', 'q4h']);
+    expect(fields(flash)['--kv-format']!.choices, ['int8', 'bf16']);
     expect(fields(flash), contains('--ple-memory'));
     expect(fields(axion), isNot(contains('--ple-memory')));
-    expect(fields(axion)['--kv-format']!.choices, ['int8', 'bf16', 'q4h']);
-    expect(fields(other)['--kv-format']!.choices, ['int8', 'bf16', 'q4h']);
-    expect(fields(null)['--kv-format']!.choices, ['int8', 'bf16', 'q4h']);
+    expect(fields(axion)['--kv-format']!.choices, ['int8', 'bf16']);
+    expect(fields(other)['--kv-format']!.choices, ['int8', 'bf16']);
+    expect(fields(null)['--kv-format']!.choices, ['int8', 'bf16']);
     expect(fields(null)['--activations']!.choices, ['auto', 'bf16']);
   });
 
-  test('start omits removed Splash 1.8.2 KV, state and activation values while keeping KV q4h and saved arguments', () async {
+  test('start omits removed KV, state and activation values and keeps saved arguments', () async {
     final legacyHelp =
         '${_int8Help.replaceAll('{fp32,bf16}', '{fp32,bf16,q4h}')}'
         '\n  --activations {auto,bf16,int8,q4h}  Activation precision\n';
@@ -462,8 +459,8 @@ void main() {
         _int8Help,
         {'--kv-format': 'q4h', '--activations': 'int8'},
         '',
+        '--activations int8',
         null,
-        'int8',
       ),
       (
         _help,
@@ -497,13 +494,7 @@ void main() {
       expect(argv, isNot(contains('--acti=q4h')));
       expect(argv, isNot(contains('--state-format=q4h')));
       expect(argv, isNot(contains('--activations=int8')));
-      if (formValues['--kv-format'] == 'q4h' &&
-          !text.contains('q4_0_unrotated')) {
-        expect(argv, containsAllInOrder(['--kv-format', 'q4h']));
-        expect(argv.where((arg) => arg == 'q4h'), hasLength(1));
-      } else {
-        expect(argv.where((arg) => arg == 'q4h'), isEmpty);
-      }
+      expect(argv.where((arg) => arg.contains('q4h')), isEmpty);
       if (expectedActivation != null) {
         expect(argv, containsAllInOrder(['--activations', expectedActivation]));
       } else {
@@ -543,6 +534,14 @@ void main() {
         '--prompt-lookup',
         '--prompt-lookup-min-match',
         '--fast-topk',
+        '--ane-ffn-share',
+        '--ane-ffn-minimum-rows',
+        '--ane-power-reference',
+        '--ane-power-recovery',
+        '--ane-recovery-idle-watts',
+        '--ane-recovery-max-power-percent',
+        '--encoder-option-queries',
+        '--encoder-submit-batch-size',
       ];
       for (final rules in [
         EngineParameterRecognition.builtIn(family: EngineFamily.splash),
@@ -575,12 +574,15 @@ void main() {
             '--prompt-lookup': 'on',
             '--prompt-lookup-min-match': '4',
             '--fast-topk': 'on',
+            '--ane-ffn-share': '0.375',
+            '--encoder-option-queries': 'off',
             '--kv-format': 'q4h',
           },
           argumentText:
               '--max-cache-disk 0 --prompt-lookup on --prompt-lookup-m=3 '
               '--compact-draft-head off --compact-draft-c 512 '
               '--compact-draft-r=/ranking/text.bin --compact-draft-h=on '
+              '--ane-power-reference 17.5 --encoder-submit-batch-size=2 '
               '--fast-topk off --fast-t=on --no-webui --request-timeout 60',
         );
         final restored = EngineLaunchConfiguration.fromJson(config.toJson());
@@ -607,10 +609,19 @@ void main() {
           '512',
           '/ranking/form.bin',
           '/ranking/text.bin',
+          '0.375',
+          '17.5',
         ]) {
           expect(command.arguments, isNot(contains(leaked)));
         }
-        expect(command.arguments, containsAllInOrder(['--kv-format', 'q4h']));
+        expect(command.arguments, isNot(contains('--kv-format')));
+        expect(command.arguments, isNot(contains('q4h')));
+        for (final flag in retired) {
+          expect(
+            command.arguments.any((arg) => arg.split('=').first == flag),
+            isFalse,
+          );
+        }
         expect(
           command.arguments,
           containsAllInOrder(['--max-cache-disk', '0']),

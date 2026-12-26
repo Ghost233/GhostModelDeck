@@ -13,7 +13,6 @@ import 'model_launch_test.dart';
 import '../storage/model_library.dart';
 import 'omlx_engine.dart';
 import 'splash_engine.dart';
-import 'splash_preparation.dart';
 
 /// Holds launch-dialog draft state, engine switching, previewing, and submission.
 class ModelLaunchDraftController extends ChangeNotifier {
@@ -163,13 +162,6 @@ class ModelLaunchDraftController extends ChangeNotifier {
             ? catalog.launchConfigurationFor(engineId!, asset.id)
             : _defaults!);
     _formValues.addAll(config.formValues);
-    if (config.family == EngineFamily.splash &&
-        saved == null &&
-        onSaveInstance != null &&
-        initialInstanceId == null &&
-        usesSplashQ4hLauncherDefault(asset)) {
-      _formValues.putIfAbsent('--kv-format', () => 'q4h');
-    }
     _generationValues = Map<String, Object?>.from(config.generation.values);
     _baseline = config;
     _argumentText = config.argumentText;

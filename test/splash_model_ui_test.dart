@@ -114,9 +114,9 @@ void main() {
                 expect(model.id, fixture.asset.id);
                 expect(configuration.family, EngineFamily.splash);
                 expect(configuration.drafter!.enabled, isTrue);
-                expect(configuration.formValues['--kv-format'], 'q4h');
+                expect(configuration.formValues['--kv-format'], 'bf16');
                 expect(configuration.formValues['--state-format'], 'bf16');
-                expect(configuration.formValues['--activations'], 'int8');
+                expect(configuration.formValues['--activations'], 'bf16');
                 expect(configuration.formValues['--idle-release'], '90s');
                 expect(
                   configuration.drafter!.path,
@@ -156,8 +156,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('包含 model.json'), findsNothing);
-      await tester.tap(find.text('缓存与磁盘').first);
-      await tester.pumpAndSettle();
+      await selectParameterGroup(tester, '缓存与磁盘');
       await tester.tap(
         find.byKey(const Key('parameter-choice:--max-cache-disk')),
       );
@@ -178,64 +177,15 @@ void main() {
       await tester.tap(find.text('自动').last);
       await tester.pumpAndSettle();
       expect(find.textContaining('持久缓存需要启用磁盘缓存'), findsNothing);
-      await tester.tap(find.text('计算与 ANE').first);
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const Key('parameter-number:--ane-ffn-minimum-rows')),
-        '512',
-      );
-      await tester.pumpAndSettle();
-      expect(find.textContaining('ANE 最小提交行数需要固定 FFN 分担比例'), findsOneWidget);
-      await tester.tap(
-        find.byKey(const Key('parameter-choice:--ane-ffn-share')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('0.25').last);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('ANE 最小提交行数需要固定 FFN 分担比例'), findsNothing);
-      await tester.ensureVisible(find.text('更多参数').first);
-      await tester.tap(find.text('更多参数').first);
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(
-        find.byKey(const Key('parameter-choice:--ane-power-recovery')),
-      );
-      await tester.tap(
-        find.byKey(const Key('parameter-choice:--ane-power-recovery')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('开启').last);
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(
-        find.byKey(
-          const Key('parameter-number:--ane-recovery-max-power-percent'),
-        ),
-      );
-      await tester.enterText(
-        find.byKey(
-          const Key('parameter-number:--ane-recovery-max-power-percent'),
-        ),
-        '10',
-      );
-      await tester.pumpAndSettle();
-      expect(find.textContaining('功耗百分比需要有效功耗参考'), findsOneWidget);
-      await tester.ensureVisible(
-        find.byKey(const Key('parameter-choice:--ane-power-reference')),
-      );
-      await tester.tap(
-        find.byKey(const Key('parameter-choice:--ane-power-reference')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('自动').last);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('功耗百分比需要有效功耗参考'), findsNothing);
-      await tester.enterText(
-        find.byKey(const Key('parameter-search')),
-        'encoder-option-queries',
-      );
-      await tester.pumpAndSettle();
-      expect(find.textContaining('仅适用于 ModernBERT 决策编码器'), findsOneWidget);
-      await tester.tap(find.text('草稿模型').first);
-      await tester.pumpAndSettle();
+      await selectParameterGroup(tester, '计算与 ANE');
+      for (final name in [
+        '--ane-ffn-share',
+        '--ane-power-recovery',
+        '--encoder-option-queries',
+      ]) {
+        expect(find.byKey(Key('parameter-field:$name')), findsNothing);
+      }
+      await selectParameterGroup(tester, '草稿模型');
       expect(find.byKey(const Key('splash-drafter-enabled')), findsOneWidget);
       expect(
         find.byKey(const Key('parameter-path:drafter-path')),
@@ -263,14 +213,14 @@ void main() {
         find.byKey(const Key('parameter-field:--compact-draft-capacity')),
         findsNothing,
       );
-      await tester.tap(find.text('上下文与内存').first);
-      await tester.pumpAndSettle();
+      await selectParameterGroup(tester, '上下文与内存');
       final kvFormat = find.byKey(const Key('parameter-choice:--kv-format'));
       await Scrollable.ensureVisible(tester.element(kvFormat), alignment: .5);
       await tester.pumpAndSettle();
       await tester.tap(kvFormat);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('q4h').last);
+      expect(find.text('q4h'), findsNothing);
+      await tester.tap(find.text('bf16').last);
       await tester.pumpAndSettle();
       final stateFormat = find.byKey(
         const Key('parameter-choice:--state-format'),
@@ -325,11 +275,11 @@ void main() {
             .widget<DropdownButton<String>>(activation)
             .items!
             .map((item) => item.value),
-        isNot(contains('q4h')),
+        isNot(contains('int8')),
       );
       await tester.tap(activation);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('int8').last);
+      await tester.tap(find.text('bf16').last);
       await tester.pumpAndSettle();
       await tester.runAsync(
         () => tester.tap(find.widgetWithText(FilledButton, '保存')),
@@ -396,14 +346,11 @@ void main() {
       final activationDropdown = tester.widget<DropdownButton<String>>(
         activation,
       );
-      expect(activationDropdown.value, 'int8');
+      expect(activationDropdown.value, 'bf16');
       expect(
-        activationDropdown.items!
-            .singleWhere((item) => item.value == 'int8')
-            .enabled,
-        isFalse,
+        activationDropdown.items!.map((item) => item.value),
+        isNot(contains('int8')),
       );
-      expect(find.textContaining('当前引擎帮助未确认支持，本次启动省略该值'), findsOneWidget);
       await selectParameterGroup(tester, '参数文本与命令');
       await tester.enterText(
         find.byKey(const Key('engine-argument-text')),

@@ -214,9 +214,11 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
               DropdownMenuItem(
                 value: row.$1,
                 enabled:
-                    !(d.name == '--activations' && row.$1 == 'int8' ||
-                        d.name == '--kv-format' && row.$1 == 'nvfp4') ||
-                    d.choices.contains(row.$1),
+                    row.$1.isEmpty ||
+                    d.choices.contains(row.$1) ||
+                    !(d.name == '--activations' ||
+                        d.name == '--kv-format' ||
+                        d.name == '--state-format'),
                 child: Text(
                   row.$2,
                   softWrap: true,

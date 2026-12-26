@@ -59,13 +59,11 @@ class EngineParameterRecognition {
   bool get supportsSplashActivations =>
       family == EngineFamily.splash && _observedNames.contains('--activations');
 
-  bool supportsSplashActivationChoice(String choice) =>
-      supportsSplashActivations &&
-      parameters['--activations']!.explicitChoices.contains(choice);
+  bool get supportsSplashNvfp4Kv => supportsSplashKvFormatChoice('nvfp4');
 
-  bool get supportsSplashNvfp4Kv =>
+  bool supportsSplashKvFormatChoice(String choice) =>
       supportsSplashOption('--kv-format') &&
-      parameters['--kv-format']!.explicitChoices.contains('nvfp4');
+      parameters['--kv-format']!.explicitChoices.contains(choice);
 
   /// A positive CLI anchor distinguishes the held-model interface from partial
   /// older help; built-in tokenizer rules remain for managed-input stripping.

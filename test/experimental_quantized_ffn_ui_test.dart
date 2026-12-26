@@ -59,7 +59,8 @@ void main() {
         findsNothing,
       );
       expect(find.textContaining('实验性量化 FFN'), findsNothing);
-      expect(find.byKey(const Key('loading:--ane-ffn-share')), findsOneWidget);
+      expect(find.byKey(const Key('loading:--ane-ffn-share')), findsNothing);
+      expect(find.byKey(const Key('loading:--disable-ane')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }
