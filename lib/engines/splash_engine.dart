@@ -26,7 +26,6 @@ import 'decision_runtime.dart';
 import '../gateway/jev_debug.dart';
 import 'runtime_monitor.dart';
 import 'splash_operation_client.dart';
-import 'splash_memory_estimate.dart';
 
 part 'splash_engine_models.dart';
 part 'splash_engine_binding.dart';
@@ -64,10 +63,6 @@ class SplashEngine
   final engineLogs = EngineLogBuffer();
   final ModelUseRegistry useRegistry;
   final Directory runtimeDirectory;
-  late final memoryProfiles = SplashMemoryProfiles(
-    runtimeDirectory,
-    binary: _installation.nativeBinary,
-  );
   final Directory modelDirectory;
   final EngineLaunchConfiguration Function(String artifactId) configurationFor;
   final Future<void> Function(SplashModelBinding binding) saveBinding;
@@ -542,7 +537,7 @@ class SplashEngine
                 throw SplashEngineException('Splash启动终止：${run.stderr}');
               }
               try {
-                await _identity(run, initial: true, launch: configuration);
+                await _identity(run, initial: true);
                 break;
               } on SocketException {
                 if (DateTime.now().isAfter(deadline)) rethrow;
@@ -1216,7 +1211,6 @@ class SplashEngine
   Future<void> _identity(
     _SplashRun run, {
     bool initial = false,
-    EngineLaunchConfiguration? launch,
     _SplashBudget? budget,
   }) async {
     if (initial) {
@@ -1284,18 +1278,6 @@ class SplashEngine
     run.serverId ??= instance['id'] as String;
     run.transportEpoch ??= transport['restarts'] as int;
     run.responseModel ??= responseModel as String;
-    if (launch != null) {
-      final profile = SplashMemoryProfile.capture(status);
-      if (profile != null) {
-        final key = SplashMemoryProfiles.key(
-          run.binding.artifactId,
-          _installation.fingerprints,
-          launch,
-          run.recognition,
-        );
-        unawaited(memoryProfiles.save(key, profile));
-      }
-    }
     final context = status['maximum_context_tokens'];
     final http = status['http'];
     final requests = http is Map ? http['requests'] : null;

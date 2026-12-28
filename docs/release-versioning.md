@@ -45,7 +45,7 @@
 
 - `.github/workflows/release.yml` 由 **push v* tag** 触发；普通 push 到 main 不发布。
 - tag 去掉 v 后必须与根 `pubspec.yaml` 版本严格相等，不接受 `+build`；checkout 的提交必须等于发布 tag 的提交。
-- 使用固定 macos-15 / Flutter 3.47.6 调用 `scripts/build-release.sh`；该脚本验证应用 bundle id、可执行文件及 `.app` 版本。
+- 使用固定 macos-26 / Flutter 3.47.6 调用 `scripts/build-release.sh`；该脚本验证应用 bundle id、可执行文件及 `.app` 版本。
 - tag 已由本地发布入口创建，CI 使用 `gh release create --verify-tag`，不自动生成 tag、不覆盖同版本资产。同一 tag 的流水线串行执行。
 - 资产为 `GhostModelDeck-<x.y.z>.dmg`、`manifest.json`、`SHA256SUMS`。构建号由 `github.run_number` 注入。
 - `scripts/build-release.sh --app-path <已构建的.app>` 在本机预检打包环节；应用版本必须与 pubspec 一致。

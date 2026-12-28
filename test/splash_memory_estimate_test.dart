@@ -7,26 +7,22 @@ import 'package:ghost_model_deck/engines/engine_runtime.dart';
 import 'package:ghost_model_deck/engines/splash_memory_estimate.dart';
 import 'package:ghost_model_deck/ui/parameter_editor.dart';
 import 'package:ghost_model_deck/ui/splash_memory_panel.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-// GhostSplash 10.0.3 /status, numeric planning fields only.
-final status = <String, dynamic>{
-  "schema_version": 9,
-  "memory_plan": {
+// Expected static costs from 10.0.3, no server response or persisted state.
+final sample = <String, dynamic>{
+  "tables": 589824,
+  "scratch": 15,
+  "lookup": 89,
+  "windowFloor": 0,
+  "windowUnit": 0,
+  "requested": 262144,
+  "plan": {
     "valid": true,
-    "model": {
-      "memory": {"window_table_bytes": 0},
-      "maximum_context_tokens": 1048576,
-      "kv_format": "nvfp4",
-      "kv_heads": 2,
-      "attention_layers": 10,
-      "head_dimension": 256,
-    },
+    "model": {"kv_format": "nvfp4"},
     "budget": {
       "hard_budget_bytes": 23622320128,
-      "physical_memory_bytes": 68719476736,
-      "recommended_working_set_bytes": 55662788608,
-      "working_set_margin_bytes": 1113255772,
       "target_weights_bytes": 16481190912,
       "draft_weights_bytes": 406208512,
       "vision_weights_bytes": 901939200,
@@ -51,30 +47,32 @@ final status = <String, dynamic>{
       "concurrent_requests": 2,
       "kv_spill": {"index_runway_bytes": 19660800},
     },
-  },
-  "maximum_context_tokens": 262144,
-  "memory_governor": {
-    "accounts": [
-      {"name": "fixed", "current_bytes": 19658837320},
-      {"name": "state_staging", "current_bytes": 20709376},
-    ],
+    "maximum_context_tokens": 262144,
   },
 };
 final rules = EngineParameterRecognition.builtIn(family: EngineFamily.splash);
-EngineLaunchConfiguration draft({String text = '', String format = 'nvfp4'}) =>
+EngineLaunchConfiguration draft({String text = ''}) =>
     EngineLaunchConfiguration(
       family: EngineFamily.splash,
-      formValues: {
-        '--max-context': '262144',
-        '--max-concurrent-requests': '2',
-        '--max-memory': '22G',
-        '--kv-format': format,
-      },
+      formValues: {'--max-context': '262144', '--max-memory': '22G'},
       argumentText: text,
     );
-final profile = SplashMemoryProfile.capture(status)!;
-SplashMemoryEstimate estimate([String text = ""]) =>
-    SplashMemoryEstimate.fromDraft(profile, draft(text: text), rules)!;
+SplashMemoryEstimate estimate({
+  int tokens = 262144,
+  int extent = 384,
+  int budget = 22,
+}) => SplashMemoryEstimate.decode({
+  ...sample,
+  'requested': tokens,
+  'plan': {
+    ...sample['plan'] as Map,
+    'budget': {
+      ...sample['plan']['budget'] as Map,
+      'hard_budget_bytes': budget << 30,
+      'kv_extent_pages': extent,
+    },
+  },
+});
 Widget editor(SplashMemoryEstimate e) => MaterialApp(
   home: Scaffold(
     body: Padding(
@@ -94,7 +92,7 @@ Widget editor(SplashMemoryEstimate e) => MaterialApp(
   ),
 );
 void main() {
-  test('10.0.3 real plan, scratch, shared rounding and budget', () {
+  test('static full-context bytes and shared extent boundary', () {
     final e = estimate();
     expect(e.pages, 16386);
     expect(e.groups, 43);
@@ -104,71 +102,38 @@ void main() {
     expect(e.lookup, 47026176);
     expect(e.planned, 23467236680);
     expect(e.remaining, 155083448);
-    expect(e.projection, isFalse);
-    expect(estimate('--max-context 258033').groups, 42);
-    expect(estimate('--max-context=258034').groups, 43);
-    expect(estimate('--max-context 128K').groups, 22);
-    expect(estimate('--max-concurrent-requests 1').lanes, 1);
-    expect(estimate('--max-memory 21.5G').remaining, isNegative);
-    expect(estimate('--max-memory 21G').extent, 640);
-    expect(estimate('--max-memory 23G').extent, 704);
-    expect(estimate('--max-memory 25G').planned, 23507105096);
-    expect(estimate('--max-memory 64G').limit, 54549532836);
-    expect(SplashMemoryEstimate.parseLimit('2.1G'), 2254857830);
-    expect(SplashMemoryEstimate.parseLimit('1.2'), isNull);
+    expect(estimate(tokens: 258033).groups, 42);
+    expect(estimate(tokens: 258034).groups, 43);
+    expect(estimate(tokens: 0).context, 262144);
   });
-  test('missing fields and unknown layouts fail closed', () {
+  test('invalid plan never displays a prior number', () {
     expect(
-      SplashMemoryProfile.capture({
-        ...status,
-        'memory_governor': {'accounts': []},
-      }),
-      isNull,
+      () => SplashMemoryEstimate.decode({'plan': {}}),
+      throwsFormatException,
     );
     expect(
-      SplashMemoryProfile.capture({...status, 'schema_version': 10}),
-      isNull,
-    );
-    expect(
-      SplashMemoryProfile.decode({
-        ...profile.values,
-        'fixed_runtime_bytes': 1,
-        'format': 'nvfp4',
-      }),
-      isNull,
-    );
-    expect(
-      SplashMemoryEstimate.fromDraft(
-        profile,
-        draft(text: '--max-context 0'),
-        rules,
-      ),
-      isNull,
+      () => SplashMemoryEstimate.decode({...sample, 'scratch': -1}),
+      throwsFormatException,
     );
   });
-  test('cache survives restart and isolates asset, engine and KV', () async {
-    String key(
-      EngineLaunchConfiguration d, {
-      String id = 'x',
-      String version = 'a',
-    }) => SplashMemoryProfiles.key(id, {'binary': version}, d, rules);
-    final k = key(draft());
-    expect(key(draft(text: '--max-context 128K --max-memory=23G')), k);
-    expect(key(draft(format: 'int8')), isNot(k));
-    expect(key(draft(), id: 'y'), isNot(k));
-    expect(key(draft(), version: 'b'), isNot(k));
-    final dir = await Directory.systemTemp.createTemp('splash-memory-');
-    addTearDown(() => dir.delete(recursive: true));
-    final binary = await File('${dir.path}/engine').writeAsString('original');
-    final profiles = SplashMemoryProfiles(dir, binary: binary);
-    expect(await profiles.load(k), isNull);
-    await profiles.save(k, profile);
-    expect(
-      (await SplashMemoryProfiles(dir, binary: binary).load(k))?.values,
-      profile.values,
+  test('use effective memory options only, including text overrides', () {
+    final a = LibraryArtifact(
+      id: 'fresh',
+      files: [],
+      format: 'GGUF',
+      kind: AssetKind.chat,
+      integrity: AssetIntegrity.complete,
+      engineCapability: EngineCapability.awaitingVerification,
     );
-    await binary.writeAsString('replacement engine');
-    expect(await SplashMemoryProfiles(dir, binary: binary).load(k), isNull);
+    final r = SplashPlanRequest(
+      File('python'),
+      Directory('.'),
+      File('lib'),
+      a,
+      draft(text: '--max-context=128K --max-memory 21G --api-key private'),
+      rules,
+    );
+    expect(r.arguments(), ['--max-context', '128K', '--max-memory', '21G']);
   });
   testWidgets('right column follows edits, narrow window keeps details', (
     tester,
@@ -180,7 +145,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('21.855567 GiB'), findsOneWidget);
     expect(tester.getTopLeft(find.text('满载内存估算')).dx, greaterThan(800));
-    await tester.pumpWidget(editor(estimate('--max-memory 21G')));
+    await tester.pumpWidget(editor(estimate(extent: 640, budget: 21)));
     await tester.pumpAndSettle();
     expect(find.textContaining('超出 '), findsOneWidget);
     tester.view.physicalSize = const Size(850, 650);

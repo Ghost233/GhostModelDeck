@@ -411,9 +411,9 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                               decisionModel: decisionModel,
                               capacityChanges: impact,
                               memoryPreview: splash is SplashEngine
-                                  ? SplashMemoryPanel.forDraft(
+                                  ? SplashMemoryPreview.forDraft(
                                       splash,
-                                      asset.id,
+                                      asset,
                                       draft,
                                     )
                                   : null,
