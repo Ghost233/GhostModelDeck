@@ -511,7 +511,7 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                 ),
                 const SizedBox(width: 8),
                 SizedBox(
-                  width: 84,
+                  width: tokens ? 104 : 84,
                   child: _choice(
                     [
                       for (final u in units)
