@@ -169,6 +169,55 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           // EngineLogFeed coalesces live output over a 50 ms window.
           await tester.pump(const Duration(milliseconds: 50));
           expect(find.textContaining('live log update'), findsOneWidget);
+          final logs = find.byKey(const Key('engine-log-list'));
+          final before = tester.getTopLeft(find.text('引擎日志')).dy;
+          await tester.tap(find.text('引擎日志'));
+          await tester.pump();
+          expect(logs, findsNothing);
+          expect(tester.getTopLeft(find.text('引擎日志')).dy, greaterThan(before));
+          resources.cpp.engineLogs.capture(
+            Stream.value(utf8.encode('hidden update\n')),
+            engine: 'llama.cpp',
+            instance: 'embedding',
+            channel: 'stdout',
+            redact: (line) => line.replaceAll('hidden', 'redacted'),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 50));
+          final messenger = tester.binding.defaultBinaryMessenger;
+          String? copied;
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (
+            call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              copied = (call.arguments as Map)['text'] as String;
+            }
+            return null;
+          });
+          addTearDown(
+            () => messenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            ),
+          );
+          await tester.tap(find.text('复制全部日志'));
+          await tester.pump();
+          expect(
+            copied,
+            contains('[llama.cpp] [embedding] stderr\nnative engine ready'),
+          );
+          expect(
+            copied,
+            endsWith('[llama.cpp] [embedding] stdout\nredacted update'),
+          );
+          expect(copied, isNot(contains('hidden update')));
+          expect(find.text('已复制 3 条引擎日志'), findsOneWidget);
+          await tester.tap(find.text('引擎日志'));
+          await tester.pump();
+          expect(logs, findsOneWidget);
+          expect(find.textContaining('redacted update'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pumpAndSettle();
           expect(find.text('运行实例 25'), findsOneWidget);
           expect(find.text('instance-24'), findsNothing);
           expect(find.byType(ExpansionTile), findsNothing);

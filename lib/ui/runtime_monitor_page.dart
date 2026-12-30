@@ -32,6 +32,7 @@ class RuntimeMonitorPage extends StatefulWidget {
 class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
   late RuntimeMonitorController _controller;
   late bool _ownsController;
+  bool _logsExpanded = true;
   StreamSubscription<void>? _subscription;
 
   void _subscribeInstances() {
@@ -144,8 +145,10 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
         ),
         const SizedBox(height: 8),
         Expanded(
-          flex: 2,
+          flex: _logsExpanded ? 2 : 0,
           child: EngineLogsPanel(
+            expanded: _logsExpanded,
+            onToggle: () => setState(() => _logsExpanded = !_logsExpanded),
             sources: widget.instances.catalog.runtimes
                 .whereType<EngineLogSource>(),
             active: widget.active,
