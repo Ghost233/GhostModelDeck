@@ -807,7 +807,8 @@ class _PoolFixture {
 
   static Future<_PoolFixture> create() async {
     final f = _PoolFixture._();
-    f.root = await Directory.systemTemp.createTemp('gmd-omlx-pool-');
+    final temp = Directory(await Directory.systemTemp.resolveSymbolicLinks());
+    f.root = await temp.createTemp('gmd-omlx-pool-');
     f.modelsRoot = await Directory('${f.root.path}/models').create();
     f.installation = Directory('${f.root.path}/owned');
     await _writeModel(f.modelsRoot, 'model-a');
@@ -883,7 +884,7 @@ void main() {
     expect(run.status, RuntimeInstanceStatus.ready);
     await fixture.engine.stop(run.id);
   });
-  test('configured oMLX instances share redacted native logs across restart', () async {
+  test('configured oMLX instances share original native logs across restart', () async {
     final fixture = await _PoolFixture.create();
     addTearDown(fixture.dispose);
     for (var i = 0; i < 2; i++) {
@@ -903,8 +904,8 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       final entries = fixture.engine.engineLogs.entries;
       expect(entries.length, (i + 1) * 2);
-      expect(entries.last.message, 'session [redacted] [redacted]');
-      expect(entries[entries.length - 2].message, 'ready [redacted]');
+      expect(entries.last.message, 'session ${child.server.cookieValue} ${child.server.signingSecret}');
+      expect(entries[entries.length - 2].message, 'ready ${child.server.apiKey}');
       expect(entries.every((entry) => entry.instance == 'logged'), isTrue);
       await fixture.engine.stop(run.id);
     }

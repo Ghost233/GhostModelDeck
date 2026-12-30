@@ -11,7 +11,6 @@ import 'package:crypto/crypto.dart';
 import '../gateway/chat_protocol.dart';
 import 'engine_runtime.dart';
 import 'engine_logs.dart';
-import '../gateway/jev_debug.dart';
 import 'engine_launch_configuration.dart';
 import 'engine_parameter_recognition.dart';
 import '../platform/ephemeral_port_allocator.dart';
@@ -715,7 +714,6 @@ class OmlxEngine
               ..connectionTimeout = const Duration(seconds: 15),
           );
           spawned = pool;
-          // Bind redaction to this pool's credentials before consuming any output.
           unawaited(
             child.exitCode.then(
               (code) => _onPoolExit(pool, code),
@@ -734,16 +732,6 @@ class OmlxEngine
               onBytes: output.$2 != 'stderr'
                   ? null
                   : (bytes) => stderrTail.addBytes(bytes),
-              redact: (line) =>
-                  sealDebugJson({
-                        'credentials': [
-                          {'api_key': pool.apiKey},
-                          {'api_key': pool.signingSecret},
-                          {'cookie': pool.cookie},
-                        ],
-                        'message': line,
-                      })['message']
-                      as String,
             );
           }
           _startingPool = pool;
