@@ -75,8 +75,11 @@ class SplashPlanRequest {
           '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/SplashPlanner',
         );
     final draftDir = draft.drafter?.path;
-    if (draft.drafter?.enabled != true || draftDir == null || draftDir.isEmpty)
+    if (draft.drafter?.enabled != true ||
+        draftDir == null ||
+        draftDir.isEmpty) {
       throw const FormatException('请选择 DFlash2 草稿目录以计算权重和每路状态。');
+    }
     final gguf = asset.format == 'GGUF';
     final files =
         asset.files
@@ -92,8 +95,9 @@ class SplashPlanRequest {
     final projectors = gguf
         ? await splashProjectorCandidates(asset, draft.splashVision)
         : <String>[];
-    if (gguf && draft.splashVision.enabled && projectors.length != 1)
+    if (gguf && draft.splashVision.enabled && projectors.length != 1) {
       throw const FormatException('请指定视觉投影文件。');
+    }
     final request = jsonEncode({
       'files': files,
       'format': asset.format,
@@ -118,16 +122,52 @@ class SplashPlanRequest {
       await process.stdin.close();
       final exit = await process.exitCode.timeout(const Duration(seconds: 18));
       final text = await output, detail = (await error).trim();
-      if (exit != 0)
+      if (exit != 0) {
         throw FormatException(
           detail.isEmpty ? '无法读取模型结构，请检查引擎及模型文件。' : detail.split('\n').last,
         );
+      }
       return SplashMemoryEstimate.decode(jsonDecode(text));
     } on TimeoutException {
       process.kill();
       rethrow;
     }
   }
+}
+
+/// Independent full-length requests after spill, excluding allocator slack.
+class SplashSpillEstimate {
+  const SplashSpillEstimate._(this.plan);
+  final SplashMemoryEstimate plan;
+  Map<String, int> get _p => plan.profile;
+  int get fullPages =>
+      plan.lanes *
+      math.min(
+        plan.blocks,
+        _p["dense_pages"]! + _p["window_pages"]! + 2 * _p["group_pages"]!,
+      );
+  int get full => fullPages * _p["kv_page_bytes"]!;
+  int get indices =>
+      (plan.lanes * plan.blocks - fullPages) * _p["kv_index_page_bytes"]!;
+  int get lookup =>
+      plan.lanes * (plan.context + _p["scratch"]!) * _p["lookup"]!;
+  // hot_limit_bytes accounts for the floor of all decoding lanes,
+  // including explicit hot cache targets. Staging shares the same memory.
+  int get readers => math.max(_p["hot_limit_bytes"]!, _p["staging_bytes"]!);
+  int get total =>
+      plan.fixed +
+      plan.states +
+      _p["runway"]! +
+      full +
+      indices +
+      lookup +
+      readers;
+  int get disk =>
+      plan.lanes *
+      (_ceil(plan.context, plan.pageTokens) * _p["slot_bytes"]! +
+          _p["stateSlotBytes"]!);
+  int get quota => _p["diskBytes"]!;
+  bool get automatic => _p["autoDisk"] == 1;
 }
 
 class SplashMemoryEstimate {
@@ -155,8 +195,9 @@ class SplashMemoryEstimate {
     if (plan['valid'] != true ||
         b is! Map ||
         m is! Map ||
-        m['kv_format'] is! String)
+        m['kv_format'] is! String) {
       throw bad;
+    }
     final spill = b['kv_spill'];
     if (spill != null && spill is! Map) throw bad;
     int number(Object? n) {
@@ -164,7 +205,10 @@ class SplashMemoryEstimate {
       return n;
     }
 
-    final requested = number(raw['requested']);
+    final requested = number(raw["requested"]);
+    final maximum = number(plan["maximum_context_tokens"]);
+    final context = requested == 0 ? maximum : requested;
+    if (context > 1 << 32 || maximum == 0) throw bad;
     final values = <String, int>{
       for (final k in [
         ...fixedFields,
@@ -185,9 +229,28 @@ class SplashMemoryEstimate {
         'windowUnit',
       ])
         k: number(raw[k]),
-      'context': requested == 0
-          ? number(plan['maximum_context_tokens'])
-          : requested,
+      "context": context,
+      "maximum": maximum,
+      if (spill is Map) ...{
+        for (final key in [
+          "dense_pages",
+          "window_pages",
+          "group_pages",
+          "slot_bytes",
+          "hot_target_bytes",
+          "hot_limit_bytes",
+          "staging_bytes",
+        ])
+          key: number(spill[key]),
+        "kv_index_page_bytes": number(b["kv_index_page_bytes"]),
+        "diskBytes": number(raw["diskBytes"]),
+        "stateSlotBytes": number(raw["stateSlotBytes"]),
+        "autoDisk": switch (raw["automaticDisk"]) {
+          true => 1,
+          false => 0,
+          _ => throw bad,
+        },
+      },
       'runway': spill is Map ? number(spill['index_runway_bytes']) : 0,
     };
     if ([
@@ -199,14 +262,29 @@ class SplashMemoryEstimate {
           'context',
         ].any((k) => values[k] == 0) ||
         fixedFields.fold<int>(0, (s, k) => s + values[k]!) !=
-            values['fixed_runtime_bytes'])
+            values['fixed_runtime_bytes']) {
       throw bad;
+    }
+    if (spill is Map &&
+        (values["windowUnit"] != 0 ||
+            [
+              "slot_bytes",
+              "kv_index_page_bytes",
+              "diskBytes",
+              "hot_limit_bytes",
+            ].any((k) => values[k] == 0) ||
+            values["kv_index_page_bytes"]! > values["kv_page_bytes"]! ||
+            values["hot_target_bytes"]! > values["hot_limit_bytes"]!)) {
+      throw bad;
+    }
     return SplashMemoryEstimate._(
       Map.unmodifiable(values),
       m['kv_format'] as String,
     );
   }
 
+  SplashSpillEstimate? get spill =>
+      profile.containsKey("diskBytes") ? SplashSpillEstimate._(this) : null;
   int get lanes => profile['maximum_batch_width']!;
   int get limit => profile['hard_budget_bytes']!;
   int get context => profile['context']!;

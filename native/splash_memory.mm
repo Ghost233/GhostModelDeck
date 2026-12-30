@@ -62,7 +62,9 @@ static void estimate(int argc, const char **argv) {
   w.object([&] {
     w.field("tables", stores.spill.tableBytes).field("scratch", model::ExecutionLimits::speculativeScratchTokens)
      .field("lookup", model::kLookupIndexTokenBytes).field("windowUnit", layout.windowUnitPages())
-     .field("windowFloor", floorBlocks).field("requested", context).key("plan");
+     .field("windowFloor", floorBlocks).field("requested", context)
+     .field("diskBytes", disk).field("stateSlotBytes", in.stateSlotBytes)
+     .field("automaticDisk", config.cacheDisk.automatic).key("plan");
     writeJson(w, *plan.plan);
   });
   std::cout << w.str() << std::endl;

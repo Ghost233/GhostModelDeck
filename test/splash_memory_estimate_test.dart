@@ -45,7 +45,7 @@ final sample = <String, dynamic>{
       "kv_extent_bytes": 78643200,
       "kv_index_page_bytes": 20480,
       "concurrent_requests": 2,
-      "kv_spill": {"index_runway_bytes": 19660800},
+      "kv_spill": null,
     },
     "maximum_context_tokens": 262144,
   },
@@ -91,7 +91,80 @@ Widget editor(SplashMemoryEstimate e) => MaterialApp(
     ),
   ),
 );
+Map<String, dynamic> spillSample({int lanes = 4, int disk = 32}) => {
+  ...sample,
+  "requested": 524288,
+  "diskBytes": disk << 30,
+  "stateSlotBytes": 20709376,
+  "automaticDisk": false,
+  "plan": {
+    ...sample["plan"] as Map,
+    "maximum_context_tokens": 524288,
+    "budget": {
+      ...sample["plan"]["budget"] as Map,
+      "maximum_batch_width": lanes,
+      "kv_spill": {
+        "index_runway_bytes": 19660800,
+        "dense_pages": 64,
+        "window_pages": 64,
+        "group_pages": 256,
+        "slot_bytes": 360448,
+        "hot_target_bytes": 637009920,
+        "hot_limit_bytes": lanes == 4 ? 943718400 : 3220439040,
+        "staging_bytes": 637009920,
+      },
+    },
+  },
+};
 void main() {
+  test(
+    "SSD shares readers and counts complete pages, index and state slots",
+    () {
+      final e = SplashMemoryEstimate.decode(spillSample());
+      final s = e.spill!;
+      expect(s.fullPages, 2560);
+      expect(s.indices, 4 * (16385 - 640) * 20480);
+      expect(s.full, 2560 * 204800);
+      expect(s.readers, 900 << 20);
+      expect(s.disk, 4 * (16384 * 360448 + 20709376));
+      expect(
+        s.total,
+        e.fixed +
+            e.states +
+            19660800 +
+            s.indices +
+            s.full +
+            4 * 524303 * 89 +
+            (900 << 20),
+      );
+      expect(s.total, lessThan(e.planned));
+      expect(estimate().spill, isNull);
+      expect(
+        () => SplashMemoryEstimate.decode(spillSample()..remove("diskBytes")),
+        throwsFormatException,
+      );
+    },
+  );
+  testWidgets("SSD scenario distinguishes limited disk from resident memory", (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1220, 750);
+    addTearDown(tester.view.reset);
+    final sixteen = SplashMemoryEstimate.decode(spillSample(lanes: 16));
+    await tester.pumpWidget(editor(sixteen));
+    await tester.pumpAndSettle();
+    expect(find.textContaining("SSD 卸载 · 满载受限"), findsOneWidget);
+    expect(find.textContaining("磁盘配额不足"), findsOneWidget);
+    expect(find.textContaining("全驻留需"), findsOneWidget);
+    final data = spillSample();
+    data["plan"]["budget"]["hard_budget_bytes"] = 25 << 30;
+    await tester.pumpWidget(editor(SplashMemoryEstimate.decode(data)));
+    await tester.pumpAndSettle();
+    expect(find.textContaining("预计需卸载"), findsOneWidget);
+    expect(find.textContaining("磁盘配额不足"), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
   test('static full-context bytes and shared extent boundary', () {
     final e = estimate();
     expect(e.pages, 16386);
@@ -100,8 +173,8 @@ void main() {
     expect(e.states, 339345408);
     expect(e.kv, 3381657600);
     expect(e.lookup, 47026176);
-    expect(e.planned, 23467236680);
-    expect(e.remaining, 155083448);
+    expect(e.planned, 23447575880);
+    expect(e.remaining, 174744248);
     expect(estimate(tokens: 258033).groups, 42);
     expect(estimate(tokens: 258034).groups, 43);
     expect(estimate(tokens: 0).context, 262144);
@@ -143,7 +216,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(editor(estimate()));
     await tester.pumpAndSettle();
-    expect(find.text('21.855567 GiB'), findsOneWidget);
+    expect(find.text('21.837257 GiB'), findsOneWidget);
     expect(tester.getTopLeft(find.text('满载内存估算')).dx, greaterThan(800));
     await tester.pumpWidget(editor(estimate(extent: 640, budget: 21)));
     await tester.pumpAndSettle();
@@ -157,7 +230,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('精确字节与公式'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('23493815624 B'), findsOneWidget);
+    expect(find.textContaining('23474154824 B'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
