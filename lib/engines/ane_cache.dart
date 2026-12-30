@@ -161,6 +161,7 @@ class AneCacheEngineOption {
 
 bool isGhostAneCacheEligible(LibraryArtifact asset) =>
     asset.format == 'GGUF' &&
+    asset.architecture == 'gemma-embedding2' &&
     asset.files.isNotEmpty &&
     LlamaEngine.supportsGhostAneModel(asset);
 
@@ -846,7 +847,7 @@ class AneCacheController extends ChangeNotifier {
           progressLines: List.unmodifiable(progress),
           error: snapshot.supported
               ? null
-              : '当前 GhostAneEmbed 版本不支持 Core AI 缓存管理，请升级引擎；已有启动与日志诊断不受影响。',
+              : '当前环境不支持持久缓存。请检查 macOS 27、引擎版本及 EmbeddingGemma 2 F16 GGUF 模型。',
           ctxSize: targetCtx,
         ),
       );

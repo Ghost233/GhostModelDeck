@@ -178,8 +178,8 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
 
   int? _parseCtxSize() {
     final value = int.tryParse(_ctxController.text.trim());
-    if (value == null || value <= 0) {
-      setState(() => _ctxError = '请输入大于 0 的整数');
+    if (value == null || value <= 0 || value > defaultAneCacheCtxSize) {
+      setState(() => _ctxError = '请输入 1 到 8192');
       return null;
     }
     if (_ctxError != null) setState(() => _ctxError = null);
@@ -247,7 +247,12 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
     return text.length >= 19 ? text.substring(0, 19) : text;
   }
 
-  String _formatCompileMs(int? ms) => ms == null ? '—' : '$ms ms';
+  String _formatCompileMs(int? ms) {
+    if (ms == null) return '—';
+    if (ms < 1000) return '$ms ms';
+    if (ms < 60000) return '${(ms / 1000).toStringAsFixed(1)} 秒';
+    return '${ms ~/ 60000} 分 ${ms ~/ 1000 % 60} 秒';
+  }
 
   JevStatusTone _bucketTone(AneCacheBucketState state) => switch (state) {
     AneCacheBucketState.cached => JevStatusTone.success,
@@ -281,36 +286,43 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
                     children: [
                       const Text('引擎：'),
                       const SizedBox(width: 8),
-                      DropdownButton<String>(
-                        key: const Key('ane-cache-engine-select'),
-                        value: _controller.engine.id,
-                        onChanged: busy
-                            ? null
-                            : (id) {
-                                final next = widget.engineOptions
-                                    .where((e) => e.id == id)
-                                    .firstOrNull;
-                                if (next != null) {
-                                  _controller.selectEngine(next);
-                                  unawaited(
-                                    _controller.runAction(
-                                      AneCacheAction.status,
-                                      ctxSize:
-                                          int.tryParse(
-                                            _ctxController.text.trim(),
-                                          ) ??
-                                          _controller.state.ctxSize,
-                                    ),
-                                  );
-                                }
-                              },
-                        items: [
-                          for (final option in widget.engineOptions)
-                            DropdownMenuItem(
-                              value: option.id,
-                              child: Text(option.name),
-                            ),
-                        ],
+                      Expanded(
+                        child: DropdownButton<String>(
+                          isExpanded: true,
+                          key: const Key('ane-cache-engine-select'),
+                          value: _controller.engine.id,
+                          onChanged: busy
+                              ? null
+                              : (id) {
+                                  final next = widget.engineOptions
+                                      .where((e) => e.id == id)
+                                      .firstOrNull;
+                                  if (next != null) {
+                                    _controller.selectEngine(next);
+                                    unawaited(
+                                      _controller.runAction(
+                                        AneCacheAction.status,
+                                        ctxSize:
+                                            int.tryParse(
+                                              _ctxController.text.trim(),
+                                            ) ??
+                                            _controller.state.ctxSize,
+                                      ),
+                                    );
+                                  }
+                                },
+                          items: [
+                            for (final option in widget.engineOptions)
+                              DropdownMenuItem(
+                                value: option.id,
+                                child: Text(
+                                  option.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -445,7 +457,7 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '仅统计应用可核实的管理产物字节数，不包含系统私有缓存占用；启动时仍按全档就绪。',
+                    '占用包括本地模型包、词表和转换产物。系统管理的 ANE 缓存大小未知。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -540,7 +552,14 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
                                 padding: const EdgeInsets.symmetric(
                                   vertical: 6,
                                 ),
-                                child: Text(_formatCompileMs(bucket.compileMs)),
+                                child: Tooltip(
+                                  message: bucket.compileMs == null
+                                      ? '未记录'
+                                      : '${bucket.compileMs} ms',
+                                  child: Text(
+                                    _formatCompileMs(bucket.compileMs),
+                                  ),
+                                ),
                               ),
                             ],
                           ),
@@ -549,7 +568,7 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
                 ],
                 if (state.progressLines.isNotEmpty) ...[
                   const SizedBox(height: 12),
-                  Text('脱敏进度', style: theme.textTheme.titleSmall),
+                  Text('引擎日志（已脱敏）', style: theme.textTheme.titleSmall),
                   const SizedBox(height: 4),
                   Container(
                     key: const Key('ane-cache-progress'),

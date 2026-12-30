@@ -631,7 +631,8 @@ void main() {
                 .join(' | '),
           );
           expect(find.textContaining('4.0 KiB（已核实；另 1 档未知）'), findsOneWidget);
-          expect(find.text('1200 ms'), findsOneWidget);
+          expect(find.text('1.2 秒'), findsOneWidget);
+          expect(find.byTooltip('1200 ms'), findsOneWidget);
           expect(find.textContaining('Bearer [redacted]'), findsOneWidget);
           expect(find.textContaining('step done'), findsOneWidget);
           expect(find.textContaining('top-secret-xyz'), findsNothing);
