@@ -214,9 +214,13 @@ void main() {
           expect(find.text('排队 1'), findsOneWidget);
           expect(find.text('排队 2'), findsOneWidget);
 
-          expect(find.text('系统内存压力 warning · 内存池暂停扩张'), findsOneWidget);
-          expect(find.textContaining('2 个请求等内存（尚缺 3.2 GiB）'), findsOneWidget);
-          expect(find.textContaining('先释放内存'), findsOneWidget);
+          expect(find.text('系统内存警告'), findsOneWidget);
+          expect(
+            find.byTooltip(
+              RegExp('系统内存压力 warning · 内存池暂停扩张.*2 个请求等内存（尚缺 3.2 GiB）.*先释放内存'),
+            ),
+            findsOneWidget,
+          );
           expect(tester.takeException(), isNull);
           await _capture(
             tester,
@@ -267,7 +271,12 @@ void main() {
           // Later cards are built lazily. Scroll after checking both ticks so
           // the first card retains the same live progress sampler.
           final list = find.byType(Scrollable).first;
-          for (final label in ['读取失败', '评分批量 2', '输入 8192 token', '并发 10000']) {
+          for (final label in [
+            '引擎无响应',
+            '评分批量 2',
+            '输入 8192 token',
+            '并发 10000',
+          ]) {
             await tester.scrollUntilVisible(
               find.text(label),
               220,

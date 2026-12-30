@@ -59,7 +59,7 @@ void main() {
     expect(find.textContaining('活跃会话 sessions：2'), findsOneWidget);
     expect(find.textContaining('卡顿会话 stalled：0'), findsOneWidget);
     expect(find.text('卡顿（HTTP 503）'), findsNothing);
-    expect(find.text('监控数据已过期'), findsNothing);
+    expect(find.text('引擎无响应'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -320,7 +320,7 @@ void main() {
     expect(find.text('Omni 实例'), findsOneWidget);
     expect(find.text('运行中'), findsOneWidget);
     expect(find.text('llama-omni-server'), findsOneWidget);
-    expect(find.text('监控数据已过期'), findsOneWidget);
+    expect(find.text('引擎无响应'), findsOneWidget);
   });
 
   test('RuntimeMonitorController detects Omni live, frames, session and relayUri changes', () async {

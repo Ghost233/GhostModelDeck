@@ -76,6 +76,93 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 30));
       expect(find.byType(LaneRow), findsNWidgets(2));
+      final panel = find.byKey(const Key('monitor-instance:overflow'));
+      final cards = find.byKey(const Key('monitor-summary:overflow'));
+      final slots = find.byKey(const Key('monitor-slots:overflow'));
+      List<Rect> geometry() => [
+        for (final f in [
+          panel,
+          cards,
+          slots,
+          find.byType(LaneRow).first,
+          for (final label in ['处理中', '等待处理', '预填充 · tok/s', '生成 · tok/s'])
+            find.text(label),
+        ])
+          tester.getRect(f),
+      ];
+      final original = geometry();
+      Future<void> refresh() async {
+        await external.refresh();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+
+      source.response = RuntimeTelemetry(
+        capacity: 4,
+        running: 1,
+        queued: 0,
+        systemPressure: 'warning',
+        growthAllowed: false,
+      );
+      await refresh();
+      expect(
+        find.descendant(of: cards, matching: find.text('系统内存警告')),
+        findsOneWidget,
+      );
+      expect(geometry(), original);
+      source.response = RuntimeTelemetry(
+        capacity: 4,
+        running: 1,
+        queued: 999999999,
+        promptTokens: 999999999999999999,
+        generatedTokens: 999999999999999999,
+        systemPressure: 'critical',
+        waitingMemory: 99999,
+        growthAllowed: false,
+        kvFormat: 'long format ' * 20,
+        requests: const [
+          RequestProgress(
+            id: 'long',
+            phase: RequestPhase.decode,
+            promptTokens: 999999999999999,
+            generatedTokens: 999999999999999,
+            elapsedMs: 987654321,
+          ),
+        ],
+      );
+      await refresh();
+      expect(geometry(), original);
+      expect(
+        find.descendant(of: cards, matching: find.text('系统内存压力严重')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('速度趋势'));
+      await tester.pumpAndSettle();
+      final chart = find.byKey(const Key('sample-0'));
+      final barRect = tester.getRect(chart);
+      source.fail = true;
+      await refresh();
+      expect(find.text('引擎无响应'), findsOneWidget);
+      expect(find.text('系统内存压力严重'), findsNothing);
+      expect(tester.getRect(chart), barRect);
+      expect(tester.getRect(panel), original.first);
+      source.fail = false;
+      source.response = RuntimeTelemetry(capacity: 4);
+      await refresh();
+      expect(find.text('引擎无响应'), findsOneWidget);
+      expect(find.text('监控数据已过期'), findsNothing);
+      expect(external.readings.single.displayTelemetry?.queued, 999999999);
+      expect(tester.getRect(chart), barRect);
+      source.response = RuntimeTelemetry(capacity: 4, running: 0, queued: 0);
+      await refresh();
+      expect(find.text('引擎无响应'), findsNothing);
+      expect(tester.getRect(panel), original.first);
+      final shifted = tester.getRect(chart);
+      expect(shifted.top, barRect.top);
+      expect(shifted.left, closeTo(barRect.left - barRect.width, 0.01));
+      await tester.tap(find.text('实时进度'));
+      await tester.pumpAndSettle();
+      expect(geometry(), original);
       expect(tester.takeException(), isNull);
     },
   );
@@ -168,15 +255,16 @@ void main() {
       source.failure = TimeoutException('sample timed out');
       await controller.refresh();
       await tester.pump();
-      expect(find.text('监控数据已过期'), findsOneWidget);
+      expect(find.text('引擎无响应'), findsOneWidget);
       expect(find.text('嵌入计算'), findsOneWidget);
       expect(busyBar, findsNothing);
 
       source.failure = StateError('sample failed');
       await controller.refresh();
       await tester.pump();
-      expect(find.text('读取失败'), findsOneWidget);
-      expect(find.text('嵌入处理中 — · 排队 —'), findsOneWidget);
+      expect(find.text('引擎无响应'), findsOneWidget);
+      expect(find.text('嵌入计算'), findsOneWidget);
+      expect(busyBar, findsNothing);
       expect(find.text('decode —'), findsNothing);
 
       for (final active in [2, 3]) {
@@ -197,7 +285,7 @@ void main() {
       await controller.refresh();
       await tester.pump();
       expect(busyBar, findsOneWidget);
-      expect(find.text('监控数据已过期'), findsNothing);
+      expect(find.text('引擎无响应'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },

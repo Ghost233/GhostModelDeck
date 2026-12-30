@@ -201,7 +201,13 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             findsOneWidget,
           );
           expect(find.byKey(const Key('monitor-summary:0')), findsOneWidget);
-          expect(find.text('生成 · tok/s'), findsNothing);
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('monitor-summary:0')),
+              matching: find.text('生成 · tok/s'),
+            ),
+            findsOneWidget,
+          );
           now = now.add(const Duration(seconds: 1));
           source.response = RuntimeTelemetry(
             capacity: 4,
@@ -311,7 +317,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           expect(
             find.descendant(
               of: find.byKey(const Key('monitor-summary:0')),
-              matching: find.text('输入 Token'),
+              matching: find.text('输入 0'),
             ),
             findsOneWidget,
           );
@@ -546,7 +552,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           expect(
             find.descendant(
               of: find.byKey(const Key('monitor-summary:0')),
-              matching: find.text('285'),
+              matching: find.text('输入 285'),
             ),
             findsOneWidget,
           );
@@ -721,9 +727,10 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           await controller.refresh();
           await tester.pump();
           expect(controller.readings.first.telemetry, isNull);
+          expect(reading('引擎无响应'), findsOneWidget);
           expect(
             find.descendant(of: slots, matching: find.text('空闲')),
-            findsNothing,
+            findsWidgets,
           );
           expect(
             controller.readings.first.target.run!.status,
@@ -737,7 +744,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           final outer = find.byType(ListView).first;
           for (
             var attempt = 0;
-            attempt < 10 && find.text('instance-24').evaluate().isEmpty;
+            attempt < 16 && find.text('instance-24').evaluate().isEmpty;
             attempt++
           ) {
             final start = tester.getTopLeft(outer) + const Offset(4, 40);
