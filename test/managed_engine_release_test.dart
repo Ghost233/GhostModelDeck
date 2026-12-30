@@ -163,6 +163,31 @@ void main() {
     },
   );
 
+  test(
+    'prefer a verified Core AI bundle and reject a foreign bundle',
+    () async {
+      const channel = RuntimeReleaseChannel.ghostAneEmbed;
+      const tag = 'v0.1.3';
+      final name = channel.assetName(tag);
+      final key = '/repos/${channel.repository}/releases/latest';
+      responses[key] = release(tag, [
+        asset(channel.repository, tag, name),
+        asset(channel.repository, tag, '$name-coreai.tar.gz'),
+      ]);
+      final result = await client.latestRuntime(channel);
+      expect(result.url.pathSegments.last, '$name-coreai.tar.gz');
+      expect(
+        channel.accepts(ManagedEngineRelease.fromJson(result.toJson())),
+        isTrue,
+      );
+      responses[key] = release(tag, [
+        asset(channel.repository, tag, name),
+        asset('other/repo', tag, '$name-coreai.tar.gz'),
+      ]);
+      await expectLater(client.latestRuntime(channel), throwsFormatException);
+    },
+  );
+
   test('missing runtime release shows a channel-specific message', () async {
     await expectLater(
       client.latestRuntime(RuntimeReleaseChannel.ghostAneEmbed),

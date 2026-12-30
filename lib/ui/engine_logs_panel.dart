@@ -117,7 +117,9 @@ class _EngineLogsPanelState extends State<EngineLogsPanel> {
                       ),
                     ),
                     if (narrow) const Spacer() else Expanded(child: stats),
-                    if (entries.any((e) => e.engine == 'GhostAneEmbed' && e.pid != null))
+                    if (entries.any(
+                      (e) => e.engine == 'GhostAneEmbed' && e.pid != null,
+                    ))
                       IconButton(
                         tooltip: 'GhostAneEmbed 启动诊断',
                         onPressed: () => showAneStartup(context, _feed.entries),
