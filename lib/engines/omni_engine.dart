@@ -598,7 +598,7 @@ class OmniEngine
       void onLogLine(String line) {
         final updated = OmniSessionObservation.applyLogLine(
           process!.session,
-          line,
+          _redactOmniLog(line),
         );
         if (updated != null && updated != process.session) {
           process.session = updated;
@@ -611,7 +611,6 @@ class OmniEngine
         engine: installationId,
         instance: id,
         channel: 'stdout',
-        redact: _redactOmniLog,
         onLine: onLogLine,
       );
       _logs.capture(
@@ -619,7 +618,6 @@ class OmniEngine
         engine: installationId,
         instance: id,
         channel: 'stderr',
-        redact: _redactOmniLog,
         onLine: onLogLine,
       );
 

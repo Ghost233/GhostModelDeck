@@ -480,7 +480,6 @@ class SplashEngine
                 engine: 'Splash · ${run.version}',
                 instance: '${run.id} · ${run.asset.name}',
                 channel: output.$2,
-                redact: run.safe,
                 onBytes: output.$2 != 'stderr' ? null : run.appendStderr,
               );
             }

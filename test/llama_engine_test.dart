@@ -37,7 +37,7 @@ void main() {
     final run = await fixture.engine.start(fixture.asset.id);
     expect(run.launchCommand!.arguments, contains('--metrics'));
   });
-  test('native logs retain both channels with owner key redaction', () async {
+  test('native logs retain both channels verbatim', () async {
     final fixture = await _Fixture.create(ordinaryChat: true);
     addTearDown(fixture.close);
     fixture.io.nativeLog = 'native started owner-private-key\n';
@@ -52,7 +52,7 @@ void main() {
     final entries = fixture.engine.engineLogs.entries;
     expect(entries.map((entry) => entry.channel), ['stdout', 'stderr']);
     expect(
-      entries.every((entry) => entry.message == 'native started [redacted]'),
+      entries.every((entry) => entry.message == 'native started owner-private-key'),
       isTrue,
     );
     expect(entries.every((entry) => entry.instance.contains(run.id)), isTrue);

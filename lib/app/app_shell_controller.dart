@@ -10,6 +10,7 @@ import '../gateway/council_mcp.dart';
 import '../storage/download_preferences.dart';
 import '../storage/download_task_controller.dart';
 import '../engines/engine_catalog.dart';
+import '../engines/engine_logs.dart';
 import '../engines/engine_source_build.dart';
 import '../storage/hf_model_browser.dart';
 import '../engines/launch_instances.dart';
@@ -86,7 +87,11 @@ class AppShellController extends ChangeNotifier {
         '${_settings.file.parent.path}/engines/omlx',
       ),
     );
+    _logFiles = EngineLogFiles(
+      Directory('${_settings.file.parent.path}/logs/engines'),
+    );
     _engines = EngineCatalog(
+      logFiles: _logFiles,
       runtimeEnabled: false,
       onRuntimeOpened: () => _autostart.startSelected(),
       library: _library,
@@ -204,6 +209,7 @@ class AppShellController extends ChangeNotifier {
   late final LlamaEngine _officialEngine;
   late final OmlxEngine _omlxEngine;
   late final EngineCatalog _engines;
+  late final EngineLogFiles _logFiles;
   late final LaunchInstances _instances;
   late final ModelRouters _modelRouters;
   final _publicNames = PublicModelNames();
@@ -269,6 +275,7 @@ class AppShellController extends ChangeNotifier {
     final failures = <String>[];
     try {
       await _lifecycle.shutdown();
+      await _logFiles.flush();
     } catch (error) {
       failures.add('服务收尾：$error');
     }
@@ -450,6 +457,7 @@ class AppShellController extends ChangeNotifier {
     unawaited(_council.close().catchError((Object _) {}));
     _engines.close();
     _officialEngine.close();
+    unawaited(_logFiles.close());
     _library.close();
     _preferences.dispose();
     super.dispose();

@@ -7,6 +7,7 @@ import '../storage/atomic_json_file.dart';
 import 'llama_engine.dart';
 import 'engine_source_build.dart';
 import 'engine_runtime.dart';
+import 'engine_logs.dart';
 import 'engine_launch_configuration.dart';
 import 'engine_parameter_recognition.dart';
 import '../storage/model_library.dart';
@@ -204,6 +205,7 @@ class EngineCatalog {
   EngineCatalog({
     required this.library,
     required this.officialEngine,
+    this.logFiles,
     this.standardEngine,
     this.embeddingEngine,
     this.omlxEngine,
@@ -217,6 +219,9 @@ class EngineCatalog {
     this.onRuntimeOpened,
   }) : io = io ?? NativeEngineProcessIO(),
        _runtimeEnabled = runtimeEnabled {
+    for (final source in runtimes.whereType<EngineLogSource>()) {
+      source.engineLogs.files = logFiles;
+    }
     if (!runtimeEnabled) {
       for (final runtime in runtimes) {
         _holdRuntime(runtime);
@@ -273,6 +278,7 @@ class EngineCatalog {
   ];
   final ModelLibrary library;
   final LlamaEngine officialEngine;
+  final EngineLogFiles? logFiles;
   final LlamaEngine? standardEngine;
   final LlamaEngine? embeddingEngine;
   final OmlxEngine? omlxEngine;
@@ -1135,6 +1141,7 @@ class EngineCatalog {
     provider.readLaunchConfigurationFrom(
       (artifactId) => launchConfigurationFor(id, artifactId),
     );
+    provider.engineLogs.files = logFiles;
     if (!runtimeEnabled) _holdRuntime(provider);
     if (_shuttingDown) provider.beginShutdown();
     if (_recycling) {
@@ -1159,6 +1166,7 @@ class EngineCatalog {
       sourceBuild: sourceBuild,
       runtimeRoot: Directory('${registryFile.parent.path}/omni-runtime/$id'),
     );
+    provider.engineLogs.files = logFiles;
     if (!runtimeEnabled) _holdRuntime(provider);
     if (_shuttingDown) provider.beginShutdown();
     if (_recycling) {
@@ -1188,6 +1196,7 @@ class EngineCatalog {
       saveBinding: (binding) => _save(splashBinding: (id, binding)),
     );
     _splash[id] = provider;
+    provider.engineLogs.files = logFiles;
     if (!runtimeEnabled) _holdRuntime(provider);
     if (_shuttingDown) provider.beginShutdown();
     if (_recycling) _splashAdmissions[provider] = provider.holdStartAdmission();
