@@ -38,7 +38,8 @@ class AneStartup {
   }
 
   void _observe(String line) {
-    final main = line.startsWith('coreml cache decision=');
+    final coreAI = line.startsWith('coreai cache decision=');
+    final main = coreAI || line.startsWith('coreml cache decision=');
     final conversion = line.startsWith('gemma gguf conversion decision=');
     final bucketConversion = line.startsWith(
       'gemma gguf media text bucket conversion ready:',
@@ -66,6 +67,27 @@ class AneStartup {
         _ => '未知',
       };
       stage.insert(0, '转换缓存 $result${time('conversion_ms')}');
+    } else if (coreAI || (loaded && fields['backend'] == 'coreai')) {
+      final hit = fields['decision'] == 'hit' && fields['action'] == 'load';
+      if (hit) {
+        stage.add('Core AI 持久缓存命中');
+      } else if (fields['action'] == 'specialize') {
+        if (!main && fields.containsKey('conversion_ms')) {
+          stage.add('转换${time('conversion_ms')}');
+        }
+        stage.add('Core AI 设备编译${time('compile_ms')}');
+      } else {
+        stage.add('Core AI 缓存状态未知');
+      }
+      if (fields.containsKey('validate_ms')) {
+        stage.add('校验${time('validate_ms')}');
+      }
+      if (fields.containsKey('function_load_ms')) {
+        stage.add('加载${time('function_load_ms')}');
+      }
+      if (fields.containsKey('load_ms')) {
+        stage.add('${main ? '加载' : '整档准备'}${time('load_ms')}');
+      }
     } else if (main || loaded) {
       final calls = int.tryParse(fields['compile_calls'] ?? '');
       final state = calls == 0 && (!main || fields['decision'] == 'hit')

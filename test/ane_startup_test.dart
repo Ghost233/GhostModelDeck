@@ -13,6 +13,30 @@ EngineLogEntry line(int pid, String message) => EngineLogEntry(
 );
 
 void main() {
+  test('Core AI hits never display a past specialization as current', () {
+    final run = AneStartup.fromLogs([
+      line(
+        1,
+        'coreai cache decision=hit action=load bucket_tokens=64 compile_ms=26896 load_ms=48',
+      ),
+      line(
+        1,
+        'gemma text bucket preloaded: state=loaded backend=coreai decision=hit action=load bucket_tokens=512 compile_ms=53169 load_ms=72',
+      ),
+      line(
+        1,
+        'gemma text bucket preloaded: state=loaded backend=coreai decision=miss action=specialize bucket_tokens=8192 conversion_ms=52 compile_ms=3210 function_load_ms=16 load_ms=3300',
+      ),
+    ]).single;
+    expect(run.stages[64], ['Core AI 持久缓存命中', '加载 48 ms']);
+    expect(run.stages[512], ['Core AI 持久缓存命中', '整档准备 72 ms']);
+    expect(run.stages[8192], [
+      '转换 52 ms',
+      'Core AI 设备编译 3210 ms',
+      '加载 16 ms',
+      '整档准备 3300 ms',
+    ]);
+  });
   test(
     'separates conversion and compilation across launches of the same instance',
     () {
