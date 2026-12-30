@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import 'byte_size_formatter.dart';
 import 'app_theme.dart';
 import 'omni_monitor_panel.dart';
 import 'monitor_trends.dart';
+import 'monitor_instruments.dart';
 import '../engines/launch_instances.dart';
 import '../engines/engine_runtime.dart';
 import '../engines/engine_logs.dart';
@@ -201,7 +203,7 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
   @override
   Widget build(BuildContext context) {
     final reading = widget.reading;
-    final data = reading.telemetry;
+    final data = reading.displayTelemetry;
     final target = reading.target;
     final theme = Theme.of(context);
     Widget card(Widget child) => Container(
@@ -326,7 +328,6 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
           idle: request == null && idleKnown,
           embedding: embedding,
           slotNumber: embedding ? index + 1 : null,
-          unknownLabel: reading.error != null ? '读取失败' : '状态 —',
         ),
       );
     }
@@ -335,49 +336,46 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (reading.stale)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Tooltip(
-                message: reading.error ?? '等待新的监控采样',
-                child: Text(
-                  '监控数据已过期',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.error,
-                  ),
-                ),
-              ),
-            ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
             children: [
-              Tooltip(
-                message: '${target.name} · ${target.publicName}',
-                child: Text(
-                  target.publicName,
-                  style: theme.textTheme.titleSmall,
-                ),
-              ),
-              JevStatusChip(label: target.status),
-              Text(target.engineName, style: theme.textTheme.bodySmall),
-              if (!reading.stale &&
-                  (reading.error != null || data?.notice != null))
-                Tooltip(
-                  message: reading.error ?? data!.notice!,
-                  child: Icon(
-                    Icons.info_outline,
-                    size: 16,
-                    color: reading.error == null
-                        ? theme.colorScheme.onSurfaceVariant
-                        : theme.colorScheme.error,
+              Flexible(
+                child: Tooltip(
+                  message: '${target.name} · ${target.publicName}',
+                  child: Text(
+                    target.publicName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall,
                   ),
                 ),
+              ),
+              const SizedBox(width: 8),
+              JevStatusChip(label: target.status),
+              const SizedBox(width: 8),
+              Flexible(
+                child: monitorLine(
+                  target.engineName,
+                  theme.textTheme.bodySmall,
+                ),
+              ),
+              const SizedBox(width: 6),
+              SizedBox(
+                width: 16,
+                child: !reading.stale && data?.notice != null
+                    ? Tooltip(
+                        message: data!.notice!,
+                        child: Icon(
+                          Icons.info_outline,
+                          size: 16,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      )
+                    : null,
+              ),
             ],
           ),
           const SizedBox(height: 8),
-          if (data != null) _AdmissionPressureBanner(data: data),
+
           MonitorTrends(
             key: Key('monitor-summary:${target.id}'),
             reading: reading,
@@ -395,6 +393,8 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                               ? '单个评分批次最多处理 $capacity 个任务；较长输入可能单独处理。'
                               : '原生推理并发',
                           child: Text(
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             encoder
                                 ? capacity == null
                                       ? '活动任务 ${data?.running ?? '—'}'
@@ -408,6 +408,8 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                       Expanded(
                         flex: 3,
                         child: Text(
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           embedding
                               ? '$embeddingActivity · 排队 ${data?.queued ?? '—'}'
                               : encoder
@@ -425,7 +427,7 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                     alignment: Alignment.centerLeft,
                     child: Text(
                       reading.error != null
-                          ? '读取失败'
+                          ? '等待进度'
                           : data != null && !showSlots
                           ? '引擎未提供单请求进度'
                           : encoder && data?.notice != null
@@ -436,13 +438,11 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                       style: theme.textTheme.bodySmall,
                     ),
                   )
-                else if (laneCount <= 4)
-                  ...List.generate(laneCount, laneAt)
                 else
-                  SizedBox(
-                    height: 128 * scale,
+                  Expanded(
                     child: ListView.builder(
                       primary: false,
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(0),
                       itemCount: laneCount,
                       itemBuilder: (context, index) => laneAt(index),
                     ),
@@ -450,9 +450,11 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
               ],
             ),
           ),
-          if (data != null)
-            _MemoryDetails(memory: data.memory, identity: target.identity),
-          if (data != null) _SplashStatusDetails(data: data),
+          _MemoryDetails(memory: data?.memory, identity: target.identity),
+          SizedBox(
+            height: 24 * scale,
+            child: data == null ? null : _SplashStatusDetails(data: data),
+          ),
         ],
       ),
     );
@@ -461,83 +463,6 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
 
 String _bytes(int bytes) =>
     formatByteSize(bytes, gibDecimals: 1, includeTib: true, tibDecimals: 1);
-
-/// Explains why requests are queued: host memory pressure / paused KV growth
-/// versus waiting for a free inference slot. Hidden when everything is normal.
-class _AdmissionPressureBanner extends StatelessWidget {
-  const _AdmissionPressureBanner({required this.data});
-  final RuntimeTelemetry data;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final system = data.systemPressure;
-    final engine = data.enginePressure;
-    final pressure = system == 'critical' || engine == 'critical'
-        ? 'critical'
-        : system == 'warning' || engine == 'warning'
-        ? 'warning'
-        : null;
-    final paused = data.growthAllowed == false;
-    final waitingMemory = data.waitingMemory ?? 0;
-    final waitingSlots = data.waitingConcurrency ?? 0;
-    if (pressure == null &&
-        !paused &&
-        waitingMemory == 0 &&
-        waitingSlots == 0) {
-      return const SizedBox.shrink();
-    }
-
-    final critical = pressure == 'critical';
-    final accent = critical ? theme.colorScheme.error : const Color(0xFFB26A00);
-    final background = critical
-        ? theme.colorScheme.errorContainer.withValues(alpha: 0.35)
-        : const Color(0xFFFFF4E0);
-    final darkBackground = critical
-        ? theme.colorScheme.errorContainer.withValues(alpha: 0.35)
-        : const Color(0xFF3A2E14);
-    final isDark = theme.brightness == Brightness.dark;
-
-    final pressureLabel = pressure == null
-        ? (paused ? '内存池暂停扩张' : null)
-        : '系统内存压力 $pressure${paused ? ' · 内存池暂停扩张' : ''}';
-    final deficit = data.memoryClaimBytes;
-    final waitLabel = waitingMemory > 0
-        ? '$waitingMemory 个请求等内存${deficit != null && deficit > 0 ? '（尚缺 ${_bytes(deficit)}）' : ''} · 建议先释放内存，而非直接调高 --max-memory'
-        : waitingSlots > 0
-        ? '$waitingSlots 个请求等并发槽位'
-        : null;
-
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(top: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      decoration: BoxDecoration(
-        color: isDark ? darkBackground : background,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: accent.withValues(alpha: 0.45)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (pressureLabel != null)
-            Text(
-              pressureLabel,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: accent,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          if (waitLabel != null)
-            Padding(
-              padding: EdgeInsets.only(top: pressureLabel == null ? 0 : 2),
-              child: Text(waitLabel, style: theme.textTheme.bodySmall),
-            ),
-        ],
-      ),
-    );
-  }
-}
 
 class _MemoryDetails extends StatelessWidget {
   const _MemoryDetails({required this.memory, required this.identity});
@@ -550,49 +475,46 @@ class _MemoryDetails extends StatelessWidget {
     final theme = Theme.of(context);
     final groups = memory?.groups ?? const <RuntimeMemoryGroup>[];
     final summary = memory?.summary;
-    if (groups.isEmpty && summary == null) return const SizedBox.shrink();
-    final title = Text('内存明细', style: theme.textTheme.bodyMedium);
-    final subtitle = summary == null
-        ? null
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${summary.label} ${_memoryAmount(summary)}',
-                style: theme.textTheme.bodySmall,
-              ),
-              if (summary.limitBytes case final limit? when limit > 0)
-                Padding(
-                  padding: const EdgeInsets.only(top: 5),
-                  child: LinearProgressIndicator(
-                    value: (summary.bytes / limit).clamp(0, 1),
-                    color: summary.bytes >= limit
-                        ? theme.colorScheme.error
-                        : theme.colorScheme.primary,
-                    backgroundColor: theme.colorScheme.onSurface.withValues(
-                      alpha: 0.08,
-                    ),
-                    minHeight: 5,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-            ],
-          );
-    if (groups.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [title, ?subtitle],
+    final height =
+        44.0 * math.max(1.0, MediaQuery.textScalerOf(context).scale(12) / 12);
+    final title = Row(
+      children: [
+        Text('内存明细', style: theme.textTheme.bodyMedium),
+        const SizedBox(width: 10),
+        Expanded(
+          child: monitorLine(
+            summary == null
+                ? '—'
+                : '${summary.label} ${_memoryAmount(summary)}',
+            theme.textTheme.bodySmall,
+          ),
         ),
+        if (summary?.limitBytes case final limit? when limit > 0)
+          Flexible(
+            child: LinearProgressIndicator(
+              value: (summary!.bytes / limit).clamp(0, 1),
+              color: summary.bytes >= limit
+                  ? theme.colorScheme.error
+                  : theme.colorScheme.primary,
+              minHeight: 5,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+      ],
+    );
+    if (groups.isEmpty) {
+      return SizedBox(
+        height: height,
+        child: Padding(padding: const EdgeInsets.only(right: 40), child: title),
       );
     }
     final tile = ExpansionTile(
       key: PageStorageKey('monitor-memory:$identity'),
       tilePadding: EdgeInsets.zero,
-      minTileHeight: 32,
+      minTileHeight: height,
       title: title,
-      subtitle: subtitle,
+      shape: const Border(),
+      collapsedShape: const Border(),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
       children: [
         for (final group in groups) ...[
@@ -714,19 +636,22 @@ class _SplashStatusDetails extends StatelessWidget {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.only(top: 6),
-      child: Wrap(
-        key: const Key('monitor-splash-status-details'),
-        spacing: 12,
-        runSpacing: 4,
-        children: [
-          for (final detail in details)
-            Text(
-              detail,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        primary: false,
+        child: Row(
+          key: const Key('monitor-splash-status-details'),
+          spacing: 12,
+          children: [
+            for (final detail in details)
+              Text(
+                detail,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

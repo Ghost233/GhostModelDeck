@@ -41,28 +41,40 @@ class OmniMonitorPanel extends StatelessWidget {
               Text(target.publicName, style: theme.textTheme.bodyMedium),
               JevStatusChip(label: target.status),
               Text(target.engineName, style: theme.textTheme.bodySmall),
-              if (omni.live?.isOk == true && !reading.stale)
-                const JevStatusChip(label: '正常', tone: JevStatusTone.success),
+              SizedBox(
+                width: MediaQuery.textScalerOf(context).scale(88),
+                height: MediaQuery.textScalerOf(context).scale(28),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: reading.stale
+                      ? Tooltip(
+                          message: reading.error ?? '等待新的监控采样',
+                          child: Text(
+                            '引擎无响应',
+                            maxLines: 1,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        )
+                      : omni.live?.isOk == true
+                      ? const JevStatusChip(
+                          label: '正常',
+                          tone: JevStatusTone.success,
+                        )
+                      : null,
+                ),
+              ),
               if (omni.relayUri case final uri?)
                 IconButton(
                   tooltip: '复制全双工地址',
                   icon: const Icon(Icons.copy, size: 16),
                   onPressed: () => _copy(context, uri),
                 ),
-              if (reading.stale)
-                Tooltip(
-                  message: reading.error ?? '等待新的监控采样',
-                  child: Text(
-                    '监控数据已过期',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-                ),
             ],
           ),
           const SizedBox(height: 7),
-          OmniActivity(data: omni, stale: reading.stale),
+          OmniActivity(data: omni),
           const SizedBox(height: 4),
           ExpansionTile(
             key: ValueKey(target.identity),

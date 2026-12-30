@@ -25,9 +25,9 @@ Color _color(BuildContext context, OmniFrameKind kind) {
 }
 
 class OmniActivity extends StatelessWidget {
-  const OmniActivity({super.key, required this.data, required this.stale});
+  const OmniActivity({super.key, required this.data});
   final OmniTelemetry data;
-  final bool stale;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -69,11 +69,7 @@ class OmniActivity extends StatelessWidget {
         context,
         '听说状态',
         stalled ? Icons.warning_amber_rounded : icon,
-        stale
-            ? '数据过期'
-            : stalled
-            ? '已卡顿'
-            : state,
+        stalled ? '已卡顿' : state,
         tone,
         stalled
             ? '等待 ${_ms(live?.oldestStallMs)}'

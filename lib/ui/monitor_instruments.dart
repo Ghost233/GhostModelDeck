@@ -1,5 +1,29 @@
 import 'package:flutter/material.dart';
 
+import '../engines/runtime_monitor_controller.dart' show MonitorReading;
+
+/// Keep a readout to one line even when digits or fallback fonts change.
+Widget monitorLine(
+  String text,
+  TextStyle? style, {
+  TextAlign? align,
+  String? tooltip,
+}) => Tooltip(
+  message: tooltip ?? text,
+  child: Text(
+    text,
+    style: style,
+    textAlign: align,
+    maxLines: 1,
+    softWrap: false,
+    overflow: TextOverflow.ellipsis,
+    strutStyle: StrutStyle.fromTextStyle(
+      style ?? const TextStyle(),
+      forceStrutHeight: true,
+    ),
+  ),
+);
+
 Widget monitorTile(
   BuildContext context,
   String title,
@@ -10,10 +34,12 @@ Widget monitorTile(
   double? level,
   double? marker,
   List<num?>? trend,
+  String? captionTooltip,
+  Color? captionColor,
 }) {
   final theme = Theme.of(context);
   final colors = theme.colorScheme;
-  Widget small(String text) => Text(text, style: theme.textTheme.bodySmall);
+  Widget small(String text) => monitorLine(text, theme.textTheme.bodySmall);
   return Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     decoration: BoxDecoration(
@@ -32,9 +58,9 @@ Widget monitorTile(
           ],
         ),
         const SizedBox(height: 3),
-        Text(
+        monitorLine(
           value,
-          style: theme.textTheme.titleMedium?.copyWith(
+          theme.textTheme.titleMedium?.copyWith(
             fontSize: 17,
             color: accent,
             fontWeight: FontWeight.w600,
@@ -42,12 +68,16 @@ Widget monitorTile(
           ),
         ),
         const SizedBox(height: 3),
-        small(caption),
+        monitorLine(
+          caption,
+          theme.textTheme.bodySmall?.copyWith(color: captionColor),
+          tooltip: captionTooltip,
+        ),
         if (level == null)
           SizedBox(
             height: 14,
             width: double.infinity,
-            child: trend == null || trend.length < 2
+            child: trend == null || trend.isEmpty
                 ? null
                 : CustomPaint(painter: _SparkBars(trend, accent)),
           )
@@ -131,13 +161,13 @@ class _SparkBars extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final peak = values.whereType<num>().fold<num>(0, (a, b) => a > b ? a : b);
     if (peak <= 0) return;
-    final step = size.width / values.length;
+    final step = size.width / MonitorReading.historyLimit;
     final paint = Paint();
     for (int i = 0; i < values.length; i++) {
       final v = values[i];
       if (v == null || v <= 0) continue;
       final h = 11 * v / peak;
-      final x = step * (i + 0.5);
+      final x = size.width - step * (values.length - i - 0.5);
       final w = (step - 1).clamp(1.0, 10.0);
       paint.color = color.withValues(alpha: i == values.length - 1 ? 1 : 0.55);
       canvas.drawRRect(
