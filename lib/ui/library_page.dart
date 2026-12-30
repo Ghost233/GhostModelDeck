@@ -7,8 +7,11 @@ import 'app_theme.dart';
 import 'byte_size_formatter.dart';
 import '../storage/model_library.dart';
 import '../storage/local_model_package.dart';
+import '../engines/ane_cache.dart';
 import '../engines/engine_catalog.dart';
 import '../engines/engine_runtime.dart';
+import '../engines/launch_instances.dart';
+import 'ane_cache_dialog.dart';
 import 'engine_launch_editor.dart';
 import '../engines/llama_engine.dart';
 import 'model_run_dialog.dart';
@@ -26,6 +29,7 @@ class LibraryPage extends StatefulWidget {
     this.libraryPaths,
     this.onCreateInstance,
     this.engines,
+    this.instances,
     this.publicRoutes,
     this.publicGateway,
   });
@@ -36,6 +40,7 @@ class LibraryPage extends StatefulWidget {
   final void Function(String artifactId)? onCreateInstance;
   List<String> get roots => libraryPaths ?? [libraryPath];
   final EngineCatalog? engines;
+  final LaunchInstances? instances;
   final PublicModelRoutes? publicRoutes;
   final PublicGatewayServer? publicGateway;
 
@@ -176,48 +181,127 @@ class _LibraryPageState extends State<LibraryPage> {
     try {
       final plan = await widget.library.prepareDeletion(artifactIds);
       if (!mounted) return;
+      final catalog = widget.engines;
+      final aneEligible = catalog == null
+          ? const <LibraryArtifact>[]
+          : _libraryState.artifacts
+                .where(
+                  (a) =>
+                      artifactIds.contains(a.id) && isGhostAneCacheEligible(a),
+                )
+                .toList();
+      final showClearCache =
+          aneEligible.isNotEmpty &&
+          catalog != null &&
+          ghostAneEnginesFor(catalog).isNotEmpty;
+      final referencedCount = showClearCache && widget.instances != null
+          ? aneEligible
+                .where(
+                  (a) => referencingInstancesForAneModel(
+                    widget.instances,
+                    catalog,
+                    [a.id],
+                  ).isNotEmpty,
+                )
+                .length
+          : 0;
+      final liveCount = showClearCache
+          ? aneEligible
+                .where((a) => liveRunsForAneModel(catalog, [a.id]).isNotEmpty)
+                .length
+          : 0;
+      final canOfferClearCache =
+          showClearCache &&
+          widget.instances != null &&
+          liveCount == 0 &&
+          referencedCount < aneEligible.length;
+      var clearCoreAiCache = false;
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('删除所选模型'),
-          content: SizedBox(
-            width: 540,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('${plan.files.length} 个文件 · ${_size(plan.sizeBytes)}'),
-                const SizedBox(height: 12),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      plan.files
-                          .map(
-                            (file) =>
-                                '${file.path}  (${_size(file.sizeBytes)})',
-                          )
-                          .join('\n'),
+        builder: (context) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('删除所选模型'),
+            content: SizedBox(
+              width: 540,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${plan.files.length} 个文件 · ${_size(plan.sizeBytes)}'),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        plan.files
+                            .map(
+                              (file) =>
+                                  '${file.path}  (${_size(file.sizeBytes)})',
+                            )
+                            .join('\n'),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                  if (showClearCache) ...[
+                    const SizedBox(height: 12),
+                    CheckboxListTile(
+                      key: const Key('delete-clear-ane-cache'),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: clearCoreAiCache,
+                      onChanged: canOfferClearCache
+                          ? (value) => setDialogState(
+                              () => clearCoreAiCache = value ?? false,
+                            )
+                          : null,
+                      title: const Text('同时清理 GhostAneEmbed 自有 Core AI 缓存'),
+                      subtitle: Text(
+                        widget.instances == null
+                            ? '未提供实例引用清单，暂不自动清理缓存。'
+                            : liveCount > 0
+                            ? '存在运行中实例，已禁止清理缓存。'
+                            : referencedCount == aneEligible.length
+                            ? '仍有其他已保存实例引用，已跳过清理缓存。'
+                            : referencedCount > 0
+                            ? '将仅清理无其他实例引用的模型（跳过 $referencedCount 个被引用模型）。'
+                            : '仅清理本模型可核实的管理产物，不直接写入私有缓存。',
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('删除'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('删除'),
-            ),
-          ],
         ),
       );
-      await widget.library.delete(plan, confirmed: confirmed == true);
-      if (mounted) _selected.clear();
+      final outcome = await deleteModelsWithOptionalAneCache(
+        library: widget.library,
+        plan: plan,
+        confirmed: confirmed == true,
+        artifactIds: artifactIds,
+        catalog: catalog,
+        instances: widget.instances,
+        clearCoreAiCache: clearCoreAiCache,
+      );
+      if (mounted) {
+        if (confirmed == true) _selected.clear();
+        if (outcome.cache.warnings.isNotEmpty) {
+          _operationError = outcome.cache.warnings.join('；');
+        }
+      }
     } on LibraryException catch (error) {
+      if (mounted) _operationError = error.message;
+    } on AneCacheException catch (error) {
       if (mounted) _operationError = error.message;
     } finally {
       if (mounted) setState(() => _deleting = false);
@@ -352,6 +436,19 @@ class _LibraryPageState extends State<LibraryPage> {
     }
   }
 
+  LibraryArtifact? _aneCacheAsset(LocalModelVariant variant) {
+    final catalog = widget.engines;
+    if (catalog == null || ghostAneEnginesFor(catalog).isEmpty) return null;
+    return variant.artifacts.where(isGhostAneCacheEligible).firstOrNull;
+  }
+
+  Future<void> _showAneCache(LibraryArtifact asset) => showAneCacheDialog(
+    context,
+    catalog: widget.engines!,
+    asset: asset,
+    instances: widget.instances,
+  );
+
   Future<void> _showModelDetails(_ModelRow row) => showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
@@ -403,6 +500,12 @@ class _LibraryPageState extends State<LibraryPage> {
         ),
       ),
       actions: [
+        if (_aneCacheAsset(row.variant) case final aneAsset?)
+          TextButton(
+            key: ValueKey('model-details-ane-cache:${row.variant.id}'),
+            onPressed: () => _showAneCache(aneAsset),
+            child: const Text('Core AI 缓存'),
+          ),
         TextButton(
           onPressed: () => _revealModelDirectory(row.package.directoryPath),
           child: const Text('在 Finder 中显示'),
@@ -451,16 +554,24 @@ class _LibraryPageState extends State<LibraryPage> {
         onSelected: (action) async {
           if (action == 'details') {
             await _showModelDetails(row);
+          } else if (action == 'coreai-cache') {
+            final aneAsset = _aneCacheAsset(row.variant);
+            if (aneAsset != null) await _showAneCache(aneAsset);
           } else if (action == 'folder') {
             await _revealModelDirectory(row.package.directoryPath);
           } else {
             await _delete(_deletableIds(all, [row]));
           }
         },
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: 'details', child: Text('文件详情')),
-          PopupMenuItem(value: 'folder', child: Text('在 Finder 中显示')),
-          PopupMenuItem(value: 'delete', child: Text('删除模型')),
+        itemBuilder: (_) => [
+          const PopupMenuItem(value: 'details', child: Text('文件详情')),
+          if (_aneCacheAsset(row.variant) != null)
+            const PopupMenuItem(
+              value: 'coreai-cache',
+              child: Text('Core AI 缓存'),
+            ),
+          const PopupMenuItem(value: 'folder', child: Text('在 Finder 中显示')),
+          const PopupMenuItem(value: 'delete', child: Text('删除模型')),
         ],
       ),
     ],

@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
+import '../engines/ane_cache.dart';
 import '../engines/engine_labels.dart';
 import '../engines/launch_instances.dart';
+import 'ane_cache_dialog.dart';
 import '../engines/splash_preparation.dart';
 import '../gateway/jev_models.dart';
 import '../storage/local_model_package.dart';
@@ -13,6 +15,7 @@ import '../platform/native_bridge.dart';
 import '../platform/sdk_service.dart';
 import 'management_table.dart';
 import '../engines/engine_runtime.dart';
+import '../engines/llama_engine.dart' show LlamaInstallationStatus;
 
 class InstancesPage extends StatefulWidget {
   const InstancesPage({
@@ -614,25 +617,64 @@ class _InstancesPageState extends State<InstancesPage> {
               await _editJevBudget(definition);
             } else if (action == 'command') {
               await _showActualCommand(definition);
+            } else if (action == 'coreai-cache') {
+              final asset = widget.instances.catalog.library.state.artifacts
+                  .where((a) => a.id == definition.artifactId)
+                  .firstOrNull;
+              if (asset != null) {
+                final rules = widget.instances.catalog.parameterRecognitionFor(
+                  definition.engineId,
+                );
+                await showAneCacheDialog(
+                  context,
+                  catalog: widget.instances.catalog,
+                  asset: asset,
+                  instances: widget.instances,
+                  preferredEngineId: definition.engineId,
+                  initialCtxSize:
+                      definition.configuration.contextLengthFor(
+                        recognition: rules,
+                      ) ??
+                      defaultAneCacheCtxSize,
+                );
+              }
             } else {
               await _delete(definition);
             }
           },
-          itemBuilder: (_) => [
-            const PopupMenuItem(value: 'rename', child: Text('修改调用名')),
-            const PopupMenuItem(value: 'copy', child: Text('复制')),
-            PopupMenuItem(
-              value: 'budget',
-              child: Text('JEV 预算 ${definition.jevRequestTimeoutSeconds} 秒'),
-            ),
-            if (widget.instances.actualCommand(definition.id) != null)
-              const PopupMenuItem(value: 'command', child: Text('实际启动命令')),
-            PopupMenuItem(
-              value: 'delete',
-              enabled: !live && !starting,
-              child: const Text('删除配置'),
-            ),
-          ],
+          itemBuilder: (_) {
+            final engine = widget.instances.catalog.state.entries
+                .where((e) => e.id == definition.engineId)
+                .firstOrNull;
+            final asset = widget.instances.catalog.library.state.artifacts
+                .where((a) => a.id == definition.artifactId)
+                .firstOrNull;
+            final showCoreAiCache =
+                engine?.family == EngineFamily.ghostAneEmbed &&
+                engine?.status == LlamaInstallationStatus.installed &&
+                asset != null &&
+                isGhostAneCacheEligible(asset);
+            return [
+              const PopupMenuItem(value: 'rename', child: Text('修改调用名')),
+              const PopupMenuItem(value: 'copy', child: Text('复制')),
+              PopupMenuItem(
+                value: 'budget',
+                child: Text('JEV 预算 ${definition.jevRequestTimeoutSeconds} 秒'),
+              ),
+              if (showCoreAiCache)
+                const PopupMenuItem(
+                  value: 'coreai-cache',
+                  child: Text('Core AI 缓存'),
+                ),
+              if (widget.instances.actualCommand(definition.id) != null)
+                const PopupMenuItem(value: 'command', child: Text('实际启动命令')),
+              PopupMenuItem(
+                value: 'delete',
+                enabled: !live && !starting,
+                child: const Text('删除配置'),
+              ),
+            ];
+          },
         ),
       ],
     );
