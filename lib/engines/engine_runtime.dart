@@ -3,7 +3,7 @@ import 'dart:async';
 import '../gateway/chat_protocol.dart';
 import '../gateway/embedding_protocol.dart';
 
-enum EngineFamily { llamaCpp, omlx, splash, ghostAneEmbed }
+enum EngineFamily { llamaCpp, omlx, splash, ghostAneEmbed, llamaCppOmni }
 
 enum RuntimeInstanceStatus {
   starting,

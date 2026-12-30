@@ -124,7 +124,9 @@ class ManagedEngineRelease {
     final repository = switch (family) {
       EngineFamily.llamaCpp => 'ggml-org/llama.cpp',
       EngineFamily.omlx => 'jundot/omlx',
-      _ => null,
+      EngineFamily.splash => null,
+      EngineFamily.ghostAneEmbed => null,
+      EngineFamily.llamaCppOmni => null,
     };
     if (url == null ||
         url.scheme != 'https' ||
@@ -200,6 +202,9 @@ class ManagedEngineReleaseClient {
   Future<ManagedEngineRelease> latest(EngineFamily family) async {
     if (family == EngineFamily.splash || family == EngineFamily.ghostAneEmbed) {
       throw const FormatException('请选择指定的引擎发行渠道');
+    }
+    if (family == EngineFamily.llamaCppOmni) {
+      throw const FormatException('llama.cpp-omni 仅支持源码构建');
     }
     final repository = family == EngineFamily.llamaCpp
         ? 'ggml-org/llama.cpp'

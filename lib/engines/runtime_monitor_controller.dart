@@ -31,6 +31,16 @@ class MonitorTarget {
   String get identity => '$id/${run?.id}/${run?.generation}';
 }
 
+/// Recent changes, ordered by observation (not evenly spaced time buckets).
+typedef MonitorSample = ({
+  DateTime time,
+  int? running,
+  int? queued,
+  double? prefill,
+  double? decode,
+  int? memory,
+});
+
 class MonitorReading {
   MonitorReading(
     this.target, {
@@ -40,6 +50,7 @@ class MonitorReading {
     this.updatedAt,
     this.minutePrefillPerSecond,
     this.minuteDecodePerSecond,
+    this.history = const [],
   });
   final MonitorTarget target;
   final RuntimeTelemetry? telemetry;
@@ -48,6 +59,7 @@ class MonitorReading {
   final DateTime? updatedAt;
   final double? minutePrefillPerSecond;
   final double? minuteDecodePerSecond;
+  final List<MonitorSample> history;
 }
 
 class RuntimeMonitorController extends ChangeNotifier {
@@ -227,6 +239,7 @@ class RuntimeMonitorController extends ChangeNotifier {
             error: previous.error,
             stale: previous.stale,
             updatedAt: previous.updatedAt,
+            history: previous.history,
             minutePrefillPerSecond: previous.minutePrefillPerSecond,
             minuteDecodePerSecond: previous.minuteDecodePerSecond,
           );
@@ -294,6 +307,7 @@ class RuntimeMonitorController extends ChangeNotifier {
                 error: error,
                 stale: true,
                 updatedAt: previous.updatedAt,
+                history: previous.history,
                 minutePrefillPerSecond: previous.minutePrefillPerSecond,
                 minuteDecodePerSecond: previous.minuteDecodePerSecond,
               );
@@ -320,6 +334,16 @@ class RuntimeMonitorController extends ChangeNotifier {
                 updatedAt: time,
                 minutePrefillPerSecond: prefill,
                 minuteDecodePerSecond: decode,
+                history: telemetry == null || telemetry.omni != null
+                    ? const []
+                    : _sampleHistory(previous, (
+                        time: time,
+                        running: telemetry.running,
+                        queued: telemetry.queued,
+                        prefill: prefill,
+                        decode: decode,
+                        memory: telemetry.memory?.summary?.bytes,
+                      )),
               );
             }
             if (_readingChanged(previous, nextReading)) {
@@ -355,6 +379,29 @@ class RuntimeMonitorController extends ChangeNotifier {
     _windows.clear();
     super.dispose();
   }
+}
+
+List<MonitorSample> _sampleHistory(
+  MonitorReading? previous,
+  MonitorSample sample,
+) {
+  final history = previous?.history ?? const <MonitorSample>[];
+  final last = history.lastOrNull;
+  if (last != null &&
+      last.running == sample.running &&
+      last.queued == sample.queued &&
+      last.prefill == sample.prefill &&
+      last.decode == sample.decode &&
+      last.memory == sample.memory) {
+    return history;
+  }
+  return List.unmodifiable([
+    if (history.length >= 32)
+      ...history.skip(history.length - 31)
+    else
+      ...history,
+    sample,
+  ]);
 }
 
 bool _targetsChanged(List<MonitorTarget> a, List<MonitorTarget> b) {
@@ -423,6 +470,8 @@ bool _telemetryEqual(RuntimeTelemetry? a, RuntimeTelemetry? b) {
       a.memoryClaimOldestMs == b.memoryClaimOldestMs &&
       a.stalledWaitMs == b.stalledWaitMs &&
       a.notice == b.notice &&
+      ((a.omni == null && b.omni == null) ||
+          (a.omni?.sameAs(b.omni) == true)) &&
       _memoryEqual(a.memory, b.memory) &&
       _requestsEqual(a.requests, b.requests);
 }

@@ -53,14 +53,18 @@ class LinkedLlamaInstallation {
     required this.version,
     required Map<String, String> fingerprints,
     this.helpOutput,
+    this.familyOverride,
   }) : fingerprints = Map.unmodifiable(fingerprints);
   final String path;
   final String version;
   final Map<String, String> fingerprints;
   final String? helpOutput;
-  EngineFamily get family => version.startsWith('ghost-ane-embed ')
-      ? EngineFamily.ghostAneEmbed
-      : EngineFamily.llamaCpp;
+  final EngineFamily? familyOverride;
+  EngineFamily get family =>
+      familyOverride ??
+      (version.startsWith('ghost-ane-embed ')
+          ? EngineFamily.ghostAneEmbed
+          : EngineFamily.llamaCpp);
   String? get sha256 => fingerprints[path];
 }
 
@@ -238,6 +242,14 @@ abstract interface class EngineProcessIO {
   Future<EngineChild> start(String executable, List<String> arguments);
 }
 
+abstract interface class EnvironmentEngineProcessIO implements EngineProcessIO {
+  Future<EngineChild> startWithEnvironment(
+    String executable,
+    List<String> arguments, {
+    Map<String, String>? environment,
+  });
+}
+
 abstract interface class EngineChild {
   int get pid;
   Future<int> get exitCode;
@@ -246,13 +258,24 @@ abstract interface class EngineChild {
   bool kill(ProcessSignal signal);
 }
 
-class NativeEngineProcessIO implements EngineProcessIO {
+class NativeEngineProcessIO implements EnvironmentEngineProcessIO {
   @override
-  Future<EngineChild> start(String executable, List<String> arguments) async {
+  Future<EngineChild> start(String executable, List<String> arguments) =>
+      startWithEnvironment(executable, arguments);
+
+  @override
+  Future<EngineChild> startWithEnvironment(
+    String executable,
+    List<String> arguments, {
+    Map<String, String>? environment,
+  }) async {
+    final merged = environment == null
+        ? restrictedEngineEnvironment()
+        : {...restrictedEngineEnvironment(), ...environment};
     final handle = await startManagedProcess(
       executable,
       arguments,
-      environment: restrictedEngineEnvironment(),
+      environment: merged,
       includeParentEnvironment: false,
       runInShell: false,
     );

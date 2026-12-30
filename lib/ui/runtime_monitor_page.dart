@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 
 import 'byte_size_formatter.dart';
 import 'app_theme.dart';
+import 'omni_monitor_panel.dart';
+import 'monitor_trends.dart';
 import '../engines/launch_instances.dart';
 import '../engines/engine_runtime.dart';
 import '../engines/engine_logs.dart';
@@ -97,12 +99,15 @@ class _RuntimeMonitorPageState extends State<RuntimeMonitorPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('运行监控', style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 12),
-        Text('运行实例 ${all.length}'),
-        const SizedBox(height: 6),
-        const Text('嵌入模型显示并发、排队与请求进度。生成速度为最近一分钟平均 token/s。'),
-        const SizedBox(height: 16),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          children: [
+            Text('运行监控', style: Theme.of(context).textTheme.headlineSmall),
+            JevStatusChip(label: '运行实例 ${all.length}'),
+          ],
+        ),
+        const SizedBox(height: 10),
         Expanded(
           flex: 3,
           child: all.isEmpty
@@ -208,8 +213,11 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
         border: Border.all(color: theme.colorScheme.outlineVariant),
         borderRadius: BorderRadius.circular(8),
       ),
-      child: child,
+      child: Material(type: MaterialType.transparency, child: child),
     );
+    if (data?.omni case final omni?) {
+      return card(OmniMonitorPanel(reading: reading, omni: omni));
+    }
     if (target.run?.status == RuntimeInstanceStatus.initializing) {
       return card(
         Column(
@@ -340,162 +348,106 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
                 ),
               ),
             ),
-          Column(
-            key: Key('monitor-slots:${target.id}'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Tooltip(
-                        message: encoder && capacity != null
-                            ? '单个评分批次最多处理 $capacity 个任务；较长输入可能单独处理。'
-                            : '原生推理并发',
+              Tooltip(
+                message: '${target.name} · ${target.publicName}',
+                child: Text(
+                  target.publicName,
+                  style: theme.textTheme.titleSmall,
+                ),
+              ),
+              JevStatusChip(label: target.status),
+              Text(target.engineName, style: theme.textTheme.bodySmall),
+              if (!reading.stale &&
+                  (reading.error != null || data?.notice != null))
+                Tooltip(
+                  message: reading.error ?? data!.notice!,
+                  child: Icon(
+                    Icons.info_outline,
+                    size: 16,
+                    color: reading.error == null
+                        ? theme.colorScheme.onSurfaceVariant
+                        : theme.colorScheme.error,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (data != null) _AdmissionPressureBanner(data: data),
+          MonitorTrends(
+            key: Key('monitor-summary:${target.id}'),
+            reading: reading,
+            slots: Column(
+              key: Key('monitor-slots:${target.id}'),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Tooltip(
+                          message: encoder && capacity != null
+                              ? '单个评分批次最多处理 $capacity 个任务；较长输入可能单独处理。'
+                              : '原生推理并发',
+                          child: Text(
+                            encoder
+                                ? capacity == null
+                                      ? '活动任务 ${data?.running ?? '—'}'
+                                      : '评分批量 $capacity'
+                                : '并发 ${capacity ?? '—'}',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        flex: 3,
                         child: Text(
-                          encoder
-                              ? capacity == null
-                                    ? '活动任务 ${data?.running ?? '—'}'
-                                    : '评分批量 $capacity'
-                              : '并发 ${capacity ?? '—'}',
+                          embedding
+                              ? '$embeddingActivity · 排队 ${data?.queued ?? '—'}'
+                              : encoder
+                              ? '排队 ${data?.queued ?? '—'} · 评分任务 ${data?.completedScoringTasks ?? '—'}'
+                              : '排队 ${data?.queued ?? '—'}',
+                          textAlign: TextAlign.end,
                           style: theme.textTheme.bodySmall,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 3,
-                      child: Text(
-                        embedding
-                            ? '$embeddingActivity · 排队 ${data?.queued ?? '—'}'
-                            : encoder
-                            ? '排队 ${data?.queued ?? '—'} · 评分任务 ${data?.completedScoringTasks ?? '—'}'
-                            : '排队 ${data?.queued ?? '—'}',
-                        textAlign: TextAlign.end,
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (!showSlots || data == null || laneCount == 0)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    reading.error != null
-                        ? '读取失败'
-                        : data != null && !showSlots
-                        ? '引擎未提供单请求进度'
-                        : encoder && data?.notice != null
-                        ? '评分进度未提供'
-                        : encoder
-                        ? '空闲'
-                        : '槽位 —',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                )
-              else if (laneCount <= 4)
-                ...List.generate(laneCount, laneAt)
-              else
-                SizedBox(
-                  height: 128 * scale,
-                  child: ListView.builder(
-                    primary: false,
-                    itemCount: laneCount,
-                    itemBuilder: (context, index) => laneAt(index),
+                    ],
                   ),
                 ),
-              if (data != null) _AdmissionPressureBanner(data: data),
-            ],
-          ),
-          const SizedBox(height: 6),
-          LayoutBuilder(
-            builder: (context, constraints) => SingleChildScrollView(
-              key: Key('monitor-summary:${target.id}'),
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
+                if (!showSlots || data == null || laneCount == 0)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      reading.error != null
+                          ? '读取失败'
+                          : data != null && !showSlots
+                          ? '引擎未提供单请求进度'
+                          : encoder && data?.notice != null
+                          ? '评分进度未提供'
+                          : encoder
+                          ? '空闲'
+                          : '槽位 —',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  )
+                else if (laneCount <= 4)
+                  ...List.generate(laneCount, laneAt)
+                else
                   SizedBox(
-                    width: constraints.maxWidth * .22,
-                    child: Tooltip(
-                      message: '${target.name} · ${target.publicName}',
-                      child: Text(
-                        target.publicName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium,
-                      ),
+                    height: 128 * scale,
+                    child: ListView.builder(
+                      primary: false,
+                      itemCount: laneCount,
+                      itemBuilder: (context, index) => laneAt(index),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    width: constraints.maxWidth * .18,
-                    child: Tooltip(
-                      message: target.engineName,
-                      child: Text(
-                        target.engineName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  if (encoder) ...[
-                    Text(
-                      'GPU 前向 ${data?.prefillGpuSeconds?.toStringAsFixed(3) ?? '—'} s',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(width: 12),
-                  ],
-                  Text(
-                    '输入 ${data?.promptTokens ?? '—'}',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(width: 12),
-                  if (embedding && data?.totalRequests != null)
-                    Text(
-                      '成功嵌入请求 ${data?.totalRequests ?? '—'}',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  if (!embedding) ...[
-                    Text(
-                      encoder
-                          ? '输出 0（无文本生成）'
-                          : '输出 ${data?.generatedTokens ?? '—'}',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      'prefill ${_rate(reading.minutePrefillPerSecond)}',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      encoder
-                          ? 'decode 不适用'
-                          : 'decode ${_rate(reading.minuteDecodePerSecond)}',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ],
-                  if (!reading.stale &&
-                      (reading.error != null || data?.notice != null))
-                    Padding(
-                      padding: const EdgeInsets.only(left: 8),
-                      child: Tooltip(
-                        message: reading.error ?? data!.notice!,
-                        child: Icon(
-                          Icons.info_outline,
-                          size: 16,
-                          color: reading.error == null
-                              ? theme.colorScheme.onSurfaceVariant
-                              : theme.colorScheme.error,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+              ],
             ),
           ),
           if (data != null)
@@ -598,18 +550,33 @@ class _MemoryDetails extends StatelessWidget {
     final theme = Theme.of(context);
     final groups = memory?.groups ?? const <RuntimeMemoryGroup>[];
     final summary = memory?.summary;
-    if (groups.isEmpty && summary == null) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: Text('内存明细未上报', style: theme.textTheme.bodySmall),
-      );
-    }
+    if (groups.isEmpty && summary == null) return const SizedBox.shrink();
     final title = Text('内存明细', style: theme.textTheme.bodyMedium);
     final subtitle = summary == null
         ? null
-        : Text(
-            '${summary.label} ${_memoryAmount(summary)}',
-            style: theme.textTheme.bodySmall,
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${summary.label} ${_memoryAmount(summary)}',
+                style: theme.textTheme.bodySmall,
+              ),
+              if (summary.limitBytes case final limit? when limit > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: LinearProgressIndicator(
+                    value: (summary.bytes / limit).clamp(0, 1),
+                    color: summary.bytes >= limit
+                        ? theme.colorScheme.error
+                        : theme.colorScheme.primary,
+                    backgroundColor: theme.colorScheme.onSurface.withValues(
+                      alpha: 0.08,
+                    ),
+                    minHeight: 5,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+            ],
           );
     if (groups.isEmpty) {
       return Padding(
@@ -764,7 +731,3 @@ class _SplashStatusDetails extends StatelessWidget {
     );
   }
 }
-
-String _rate(double? value) => value == null || !value.isFinite || value < 0
-    ? '—'
-    : value.toStringAsFixed(1);

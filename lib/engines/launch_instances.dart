@@ -11,6 +11,7 @@ import 'llama_engine.dart';
 import '../storage/model_library.dart';
 import 'splash_engine.dart';
 import 'omlx_engine.dart';
+import 'omni_engine.dart';
 import '../gateway/public_model_names.dart';
 
 class LaunchInstance {
@@ -222,6 +223,7 @@ class LaunchInstances {
       }
       if (runtime is SplashEngine) return runtime.actualVersionFor(run.id);
       if (runtime is OmlxEngine) return runtime.actualVersionFor(run.id);
+      if (runtime is OmniEngine) return runtime.actualVersionFor(run.id);
       return _runOrigins[id]?.version;
     }
     return null;
@@ -240,6 +242,7 @@ class LaunchInstances {
       }
       if (runtime is SplashEngine) return runtime.actualCommandFor(run.id);
       if (runtime is OmlxEngine) return runtime.actualCommandFor(run.id);
+      if (runtime is OmniEngine) return runtime.actualCommandFor(run.id);
     }
     return null;
   }
@@ -592,11 +595,12 @@ class LaunchInstances {
       await _load();
       final definition = find(id);
       if (definition == null) throw StateError('实例已删除');
+      final isOmni = definition.configuration.family == EngineFamily.llamaCppOmni;
       final ready = runsFor(id)
           .where(
             (run) =>
                 run.hasLiveProcess &&
-                run.acceptingRequests &&
+                (isOmni || run.acceptingRequests) &&
                 run.status == RuntimeInstanceStatus.ready,
           )
           .toList();
@@ -668,6 +672,14 @@ class LaunchInstances {
         sourceReceipt: entry.omlxReceipt,
         cancellation: cancellation,
       );
+    } else if (runtime is OmniEngine) {
+      run = await runtime.startWithConfiguration(
+        definition.artifactId,
+        definition.configuration,
+        launchInstanceId: id,
+        launchRevision: definition.revision,
+        cancellation: cancellation,
+      );
     } else {
       throw StateError('此引擎尚未接通模型运行');
     }
@@ -684,9 +696,10 @@ class LaunchInstances {
     }
 
     await ensureActiveOrStop();
+    final isOmni = definition.configuration.family == EngineFamily.llamaCppOmni;
     if (!cancellation.isCancelled &&
         run.hasLiveProcess &&
-        run.acceptingRequests &&
+        (isOmni || run.acceptingRequests) &&
         run.status == RuntimeInstanceStatus.ready) {
       try {
         await _serial(() async {

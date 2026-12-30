@@ -213,10 +213,7 @@ void main() {
           expect(find.text('512 / 512 token'), findsOneWidget);
           expect(find.text('排队 1'), findsOneWidget);
           expect(find.text('排队 2'), findsOneWidget);
-          expect(find.text('评分批量 2'), findsOneWidget);
-          expect(find.text('输入 8192 token'), findsOneWidget);
-          expect(find.text('并发 10000'), findsOneWidget);
-          expect(find.text('读取失败'), findsOneWidget);
+
           expect(find.text('系统内存压力 warning · 内存池暂停扩张'), findsOneWidget);
           expect(find.textContaining('2 个请求等内存（尚缺 3.2 GiB）'), findsOneWidget);
           expect(find.textContaining('先释放内存'), findsOneWidget);
@@ -260,13 +257,26 @@ void main() {
           expect(find.text('768 / 1024 token'), findsOneWidget);
           expect(find.text('已用 2s'), findsOneWidget);
           expect(find.text('已用 13s'), findsOneWidget);
-          expect(find.text('读取失败'), findsOneWidget);
+
           expect(tester.takeException(), isNull);
           await _capture(
             tester,
             'mock-monitor-tick2-${brightness.name}-$scale',
             captureKey,
           );
+          // Later cards are built lazily. Scroll after checking both ticks so
+          // the first card retains the same live progress sampler.
+          final list = find.byType(Scrollable).first;
+          for (final label in ['读取失败', '评分批量 2', '输入 8192 token', '并发 10000']) {
+            await tester.scrollUntilVisible(
+              find.text(label),
+              220,
+              scrollable: list,
+              maxScrolls: 20,
+            );
+            expect(find.text(label), findsOneWidget);
+          }
+          expect(tester.takeException(), isNull);
           controller.setActive(false);
           await tester.pumpWidget(const SizedBox.shrink());
           controller.dispose();

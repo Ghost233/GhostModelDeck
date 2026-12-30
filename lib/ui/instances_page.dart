@@ -13,6 +13,8 @@ import '../platform/native_bridge.dart';
 import '../platform/sdk_service.dart';
 import 'management_table.dart';
 import '../engines/engine_runtime.dart';
+import '../engines/omni_engine.dart';
+import '../engines/omni_engine_models.dart';
 
 class InstancesPage extends StatefulWidget {
   const InstancesPage({
@@ -24,6 +26,7 @@ class InstancesPage extends StatefulWidget {
     this.startupSet,
     this.models,
     this.referenceLabels,
+    this.runtimes,
   });
   final LaunchInstances instances;
   final String? initialArtifactId;
@@ -32,6 +35,9 @@ class InstancesPage extends StatefulWidget {
   final StartupModelSet? startupSet;
   final JevModels? models;
   final List<String> Function(LaunchInstance)? referenceLabels;
+
+  /// Optional runtime override for focused endpoint display tests.
+  final Iterable<EngineRuntime>? runtimes;
   @override
   State<InstancesPage> createState() => _InstancesPageState();
 }
@@ -481,20 +487,29 @@ class _InstancesPageState extends State<InstancesPage> {
   }
 
   int? _parallelism(LaunchInstance definition) =>
-      widget.instances
-          .runsFor(definition.id)
+      _runsFor(definition)
           .where((run) => run.hasLiveProcess)
           .map((run) => run.inferenceConcurrency)
           .nonNulls
           .firstOrNull ??
       definition.configuration.inferenceConcurrency;
 
+  List<RuntimeInstance> _runsFor(LaunchInstance definition) {
+    final runtimes = widget.runtimes;
+    if (runtimes == null) return widget.instances.runsFor(definition.id);
+    return [
+      for (final runtime in runtimes)
+        for (final run in runtime.runtimeInstances)
+          if (run.launchInstanceId == definition.id) run,
+    ];
+  }
+
   String _stateLabel(LaunchInstance definition) {
     if (_preparing) return '准备中';
     final missing = widget.instances.missingReason(definition);
     String liveState(String state) =>
         missing == null ? state : '$state · $missing';
-    final runs = widget.instances.runsFor(definition.id);
+    final runs = _runsFor(definition);
     if (runs.any((run) => run.status == RuntimeInstanceStatus.stopping)) {
       return liveState('停止中');
     }
@@ -552,9 +567,7 @@ class _InstancesPageState extends State<InstancesPage> {
   Widget _tableActions(LaunchInstance definition) {
     final busy = _preparing || _working.contains(definition.id);
     final starting = widget.instances.isStarting(definition.id);
-    final live = widget.instances
-        .runsFor(definition.id)
-        .any((run) => run.hasLiveProcess);
+    final live = _runsFor(definition).any((run) => run.hasLiveProcess);
     final missing = _preparing
         ? null
         : widget.instances.missingReason(definition);
@@ -638,6 +651,76 @@ class _InstancesPageState extends State<InstancesPage> {
     );
   }
 
+  Widget _omniEndpointBlock(
+    LaunchInstances store,
+    LaunchInstance instance,
+    ThemeData theme,
+  ) {
+    OmniEngine? liveRuntime;
+    for (final runtime in widget.runtimes ?? store.catalog.runtimes) {
+      if (runtime is! OmniEngine) continue;
+      final run = runtime.runtimeInstances
+          .where(
+            (value) =>
+                value.launchInstanceId == instance.id && value.hasLiveProcess,
+          )
+          .firstOrNull;
+      if (run != null) {
+        liveRuntime = runtime;
+        break;
+      }
+    }
+    final endpoints = liveRuntime != null
+        ? liveRuntime.endpointUrlsFor(instance.id)
+        : OmniDefaults.nativeEndpoints;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${instance.name}${liveRuntime == null ? '（未运行，显示默认端点）' : '（运行中）'}',
+          style: theme.textTheme.bodyMedium,
+        ),
+        for (var index = 0; index < endpoints.length; index++)
+          SelectableText(
+            endpoints[index],
+            key: ValueKey('omni-endpoint:${instance.id}:$index'),
+          ),
+        Text(
+          '不支持普通 OpenAI 端点（${OmniDefaults.unsupportedEndpoints.join('、')}）',
+          key: ValueKey('omni-unsupported:${instance.id}'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.error,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _omniEndpoints(LaunchInstances store, List<LaunchInstance> instances) {
+    final theme = Theme.of(context);
+    return Container(
+      key: const Key('omni-endpoints-panel'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLowest,
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Omni 原生端点', style: theme.textTheme.titleSmall),
+          const SizedBox(height: 6),
+          for (final instance in instances) ...[
+            _omniEndpointBlock(store, instance, theme),
+            const SizedBox(height: 8),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => StreamBuilder<void>(
     stream: widget.instances.changes,
@@ -651,6 +734,11 @@ class _InstancesPageState extends State<InstancesPage> {
       final engines = {
         for (final entry in store.catalog.state.entries) entry.id: entry,
       };
+      final omniInstances = definitions
+          .where(
+            (value) => value.configuration.family == EngineFamily.llamaCppOmni,
+          )
+          .toList();
       String model(LaunchInstance value) =>
           _preparing ? '读取模型与引擎资源…' : assets[value.artifactId]?.name ?? '—';
       String engine(LaunchInstance value) => engines[value.engineId] == null
@@ -723,6 +811,10 @@ class _InstancesPageState extends State<InstancesPage> {
                 }
               },
             ),
+          ],
+          if (omniInstances.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _omniEndpoints(store, omniInstances),
           ],
           const SizedBox(height: 12),
           Expanded(

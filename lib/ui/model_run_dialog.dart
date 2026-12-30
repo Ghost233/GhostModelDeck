@@ -403,10 +403,12 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                               command: _controller.preview,
                               enabled: !busy,
                               showGeneration:
+                                  draft.family != EngineFamily.llamaCppOmni &&
                                   asset.kind != AssetKind.embedding &&
                                   !decisionModel,
                               showDrafter:
                                   draft.family != EngineFamily.omlx &&
+                                  draft.family != EngineFamily.llamaCppOmni &&
                                   asset.kind != AssetKind.embedding,
                               decisionModel: decisionModel,
                               capacityChanges: impact,

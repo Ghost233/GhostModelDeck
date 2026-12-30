@@ -12,6 +12,7 @@ import '../storage/local_model_package.dart';
 import 'model_launch_test.dart';
 import '../storage/model_library.dart';
 import 'omlx_engine.dart';
+import 'omni_engine.dart';
 import 'splash_engine.dart';
 
 /// Holds launch-dialog draft state, engine switching, previewing, and submission.
@@ -235,6 +236,12 @@ class ModelLaunchDraftController extends ChangeNotifier {
         _draft!,
         sourceBundle: Directory(entry.path!),
         recognition: catalog.parameterRecognitionFor(engineId),
+      );
+    }
+    if (entry.family == EngineFamily.llamaCppOmni) {
+      return (catalog.runtimeFor(engineId) as OmniEngine).previewLaunch(
+        assets.single.id,
+        configuration: _draft,
       );
     }
     return catalog

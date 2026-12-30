@@ -178,7 +178,9 @@ const _generationGroups = {
 };
 
 List<EngineParameterDefinition> generationFields(EngineFamily family) =>
-    _generationFields
+    family == EngineFamily.llamaCppOmni
+    ? const []
+    : _generationFields
         .where(
           (f) => family == EngineFamily.omlx
               ? ['temperature', 'top_p', 'max_tokens'].contains(f.name)

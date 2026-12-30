@@ -11,6 +11,8 @@ import 'engine_launch_configuration.dart';
 import 'engine_parameter_recognition.dart';
 import '../storage/model_library.dart';
 import 'omlx_engine.dart';
+import 'omni_engine.dart';
+import 'omni_engine_models.dart';
 import '../storage/model_use_registry.dart';
 import 'splash_engine.dart';
 import 'managed_engine_release.dart';
@@ -112,6 +114,27 @@ class EngineRegistration {
     }
     return RegExp(
       r'^(?:https://github\.com/|git@github\.com:)ggml-org/llama\.cpp(?:\.git)?/?$',
+      caseSensitive: false,
+    ).hasMatch(source);
+  }
+
+  bool get isOfficialOmniMainline {
+    final source = sourceBuild?['source'];
+    final ref = sourceBuild?['requested_ref'];
+    if (source is! String ||
+        ![
+          null,
+          'main',
+          'refs/heads/main',
+          'origin/main',
+          'refs/remotes/origin/main',
+          'HEAD',
+          'origin/HEAD',
+        ].contains(ref)) {
+      return false;
+    }
+    return RegExp(
+      r'^(?:https://github\.com/|git@github\.com:)OpenBMB/llama\.cpp-omni(?:\.git)?/?$',
       caseSensitive: false,
     ).hasMatch(source);
   }
@@ -228,6 +251,15 @@ class EngineCatalog {
     cmakePath: 'cmake',
     supportsSystemone: true,
   );
+  static final omniSourceRequest = EngineSourceBuildRequest(
+    source: 'https://github.com/OpenBMB/llama.cpp-omni',
+    name: 'llama.cpp-omni · 官方主线',
+    ref: 'main',
+    cmakePath: 'cmake',
+    supportsSystemone: false,
+    target: OmniDefaults.binaryName,
+    family: EngineFamily.llamaCppOmni,
+  );
   static const standardId = 'official-llama-v0.5.0';
   static const embeddingId = 'official-llama-b11457';
   Map<String, LlamaEngine> get _managed => {
@@ -261,6 +293,7 @@ class EngineCatalog {
   final EngineSourceBuilder? sourceBuilder;
   Iterable<EngineRuntime> get runtimes => {
     ..._providers,
+    ..._omni.values,
     ..._splash.values,
     ?omlxEngine,
   };
@@ -279,6 +312,8 @@ class EngineCatalog {
   final EngineProcessIO io;
   final _changes = StreamController<EngineCatalogState>.broadcast();
   final _linked = <String, LlamaEngine>{};
+  final _omni = <String, OmniEngine>{};
+  final _omniSubscriptions = <String, StreamSubscription<OmniEngineState>>{};
   final _names = <String, String>{};
   final _sourceBuilds = <String, Map<String, Object?>>{};
   final _preferredModelEngines = <String, String>{};
@@ -300,14 +335,17 @@ class EngineCatalog {
           .where(
             (entry) =>
                 entry.id == id &&
-                (entry.family != EngineFamily.ghostAneEmbed ||
+                ((entry.family != EngineFamily.ghostAneEmbed &&
+                        entry.family != EngineFamily.llamaCppOmni) ||
                     asset == null ||
                     supportsModel(entry.family, asset)),
           )
           .firstOrNull;
     }
     final compatible = installed.where(
-      (entry) => asset == null || supportsModel(entry.family, asset),
+      (entry) =>
+          entry.family != EngineFamily.llamaCppOmni &&
+          (asset == null || supportsModel(entry.family, asset)),
     );
     if (asset?.kind == AssetKind.embedding) {
       final native = compatible
@@ -331,6 +369,7 @@ class EngineCatalog {
   static bool supportsModel(EngineFamily family, LibraryArtifact asset) =>
       switch (family) {
         EngineFamily.llamaCpp => asset.format == 'GGUF',
+        EngineFamily.llamaCppOmni => asset.format == 'GGUF',
         EngineFamily.splash => ['GGUF', 'Safetensors'].contains(asset.format),
         EngineFamily.omlx => asset.format == 'Safetensors',
         EngineFamily.ghostAneEmbed => LlamaEngine.supportsGhostAneModel(asset),
@@ -419,6 +458,7 @@ class EngineCatalog {
         .where(
           (runtime) => switch (runtime) {
             LlamaEngine engine => engine.hasLiveInstances,
+            OmniEngine engine => engine.hasLiveInstances,
             SplashEngine engine => engine.hasLiveInstances,
             OmlxEngine engine => engine.hasLiveInstances,
             _ => runtime.runtimeInstances.any((run) => run.hasLiveProcess),
@@ -448,7 +488,7 @@ class EngineCatalog {
   Future<void>? _shutdown;
   bool _recycling = false;
   Future<void>? _recycle;
-  final _admissionReleases = <LlamaEngine, void Function()>{};
+  final _admissionReleases = <EngineRuntime, void Function()>{};
   bool _busy = false;
   String? _error;
   final _installations = <String, Future<ManagedEngineUpdate?>>{};
@@ -577,6 +617,23 @@ class EngineCatalog {
           sourceBuild: _sourceBuilds[entry.key],
           error: entry.value.state.error,
         ),
+      for (final entry in _omni.entries)
+        EngineRegistration(
+          id: entry.key,
+          name: _names[entry.key]!,
+          family: EngineFamily.llamaCppOmni,
+          source: _registrationSource(entry.key),
+          status: _registrationStatus(
+            entry.key,
+            entry.value.state.installation,
+          ),
+          version: entry.value.observedVersion,
+          path: entry.value.linkedInstallation.path,
+          sha256: entry.value.binarySha256,
+          binarySha256: entry.value.binarySha256,
+          sourceBuild: _sourceBuilds[entry.key],
+          error: entry.value.state.error,
+        ),
       for (final entry in _splash.entries)
         EngineRegistration(
           id: entry.key,
@@ -663,6 +720,11 @@ class EngineCatalog {
         },
     ]);
     for (final provider in _providers) {
+      if (provider.state.installation != LlamaInstallationStatus.installing) {
+        await provider.refreshInstallation();
+      }
+    }
+    for (final provider in _omni.values) {
       if (provider.state.installation != LlamaInstallationStatus.installing) {
         await provider.refreshInstallation();
       }
@@ -762,6 +824,7 @@ class EngineCatalog {
       // Parse completely before mutating ownership; malformed mixed-family rows
       // must leave both the existing schema-1 file and catalog unchanged.
       final cppRows = <String, (String, LinkedLlamaInstallation)>{};
+      final omniRows = <String, (String, LinkedLlamaInstallation)>{};
       final nativeRows = <String, _LinkedOmlx>{};
       final splashRows =
           <String, (SplashInstallation, List<SplashModelBinding>)>{};
@@ -891,6 +954,49 @@ class EngineCatalog {
           );
           continue;
         }
+        if (row['family'] == 'llamaCppOmni') {
+          if (channel != null) {
+            throw const LlamaEngineException('发行渠道与运行时不匹配');
+          }
+          final id = row['id'] as String;
+          if (row['name'] is! String ||
+              row['path'] is! String ||
+              row['version'] is! String ||
+              row['fingerprints'] is! Map ||
+              [officialId, standardId, embeddingId, omlxId].contains(id) ||
+              _linked.containsKey(id) ||
+              _omni.containsKey(id)) {
+            throw const LlamaEngineException('关联引擎登记信息无效');
+          }
+          final data = row['sourceBuild'];
+          if (data != null) {
+            if (data is! Map<String, Object?> ||
+                data['source'] is! String ||
+                data['commit'] is! String ||
+                !RegExp(r'^[a-f0-9]{40}$').hasMatch(data['commit'] as String) ||
+                data['executable'] != row['path'] ||
+                (data.containsKey('supports_systemone') &&
+                    data['supports_systemone'] is! bool) ||
+                (data.containsKey('target') &&
+                    !_validBuildTarget(data['target']))) {
+              throw const LlamaEngineException('源码构建登记来源无效');
+            }
+            sourceRows[id] = Map.unmodifiable(data);
+          }
+          final fingerprints = Map<String, String>.from(
+            row['fingerprints'] as Map,
+          );
+          omniRows[id] = (
+            row['name'] as String,
+            LinkedLlamaInstallation(
+              path: row['path'] as String,
+              version: row['version'] as String,
+              fingerprints: fingerprints,
+              familyOverride: EngineFamily.llamaCppOmni,
+            ),
+          );
+          continue;
+        }
         if (row['family'] != null && row['family'] != 'llamaCpp') {
           throw const LlamaEngineException('引擎家族登记无效');
         }
@@ -922,7 +1028,9 @@ class EngineCatalog {
               !RegExp(r'^[a-f0-9]{40}$').hasMatch(data['commit'] as String) ||
               data['executable'] != row['path'] ||
               (data.containsKey('supports_systemone') &&
-                  data['supports_systemone'] is! bool)) {
+                  data['supports_systemone'] is! bool) ||
+              (data.containsKey('target') &&
+                  !_validBuildTarget(data['target']))) {
             throw const LlamaEngineException('源码构建登记来源无效');
           }
           sourceRows[row['id'] as String] = Map.unmodifiable(data);
@@ -943,6 +1051,7 @@ class EngineCatalog {
         for (final id in _managed.keys) id: EngineFamily.llamaCpp,
         if (omlxEngine != null) omlxId: EngineFamily.omlx,
         for (final row in cppRows.entries) row.key: row.value.$2.family,
+        for (final row in omniRows.entries) row.key: EngineFamily.llamaCppOmni,
         for (final id in nativeRows.keys) id: EngineFamily.omlx,
         for (final id in splashRows.keys) id: EngineFamily.splash,
       };
@@ -971,6 +1080,14 @@ class EngineCatalog {
           sourceBuild: sourceRows[row.key],
         );
       }
+      for (final row in omniRows.entries) {
+        _registerOmni(
+          row.key,
+          row.value.$1,
+          row.value.$2,
+          sourceBuild: sourceRows[row.key],
+        );
+      }
       _linkedOmlx.addAll(nativeRows);
       for (final row in splashRows.entries) {
         _registerSplash(row.key, row.value.$1, row.value.$2);
@@ -991,6 +1108,14 @@ class EngineCatalog {
     }
     _loaded = true;
   }
+
+  static bool _validBuildTarget(Object? target) =>
+      target is String &&
+      target.trim().isNotEmpty &&
+      !target.startsWith('-') &&
+      !target.contains('\u0000') &&
+      !target.contains('/') &&
+      !target.contains('\\');
 
   void _register(
     String id,
@@ -1018,6 +1143,30 @@ class EngineCatalog {
     _linked[id] = provider;
     _names[id] = name;
     _linkedSubscriptions[id] = provider.changes.listen((_) => _publish());
+  }
+
+  void _registerOmni(
+    String id,
+    String name,
+    LinkedLlamaInstallation location, {
+    Map<String, Object?>? sourceBuild,
+  }) {
+    final provider = OmniEngine(
+      library: library,
+      linkedInstallation: location,
+      installationId: id,
+      io: io,
+      sourceBuild: sourceBuild,
+      runtimeRoot: Directory('${registryFile.parent.path}/omni-runtime/$id'),
+    );
+    if (!runtimeEnabled) _holdRuntime(provider);
+    if (_shuttingDown) provider.beginShutdown();
+    if (_recycling) {
+      _admissionReleases[provider] = provider.holdStartAdmission();
+    }
+    _omni[id] = provider;
+    _names[id] = name;
+    _omniSubscriptions[id] = provider.changes.listen((_) => _publish());
   }
 
   void _registerSplash(
@@ -1127,6 +1276,18 @@ class EngineCatalog {
               if (_sourceBuilds.containsKey(entry.key))
                 'sourceBuild': _sourceBuilds[entry.key],
             },
+        for (final entry in _omni.entries)
+          if (entry.key != excluding)
+            {
+              'id': entry.key,
+              'name': _names[entry.key],
+              'family': 'llamaCppOmni',
+              'path': entry.value.linkedInstallation.path,
+              'version': entry.value.linkedInstallation.version,
+              'fingerprints': entry.value.linkedInstallation.fingerprints,
+              if (_sourceBuilds.containsKey(entry.key))
+                'sourceBuild': _sourceBuilds[entry.key],
+            },
         for (final row in _linkedOmlx.entries)
           if (row.key != excluding)
             {
@@ -1176,6 +1337,8 @@ class EngineCatalog {
     if (entry.family == EngineFamily.llamaCpp ||
         entry.family == EngineFamily.ghostAneEmbed) {
       await providerFor(id).readParameters();
+    } else if (entry.family == EngineFamily.llamaCppOmni) {
+      await _omni[id]!.readParameters();
     } else if (entry.family == EngineFamily.splash) {
       await _splash[id]!.readParameters();
     } else if (entry.family == EngineFamily.omlx) {
@@ -1204,6 +1367,10 @@ class EngineCatalog {
     if (entry.family == EngineFamily.llamaCpp ||
         entry.family == EngineFamily.ghostAneEmbed) {
       return providerFor(id).parameterRecognition;
+    }
+    if (entry.family == EngineFamily.llamaCppOmni) {
+      return _omni[id]?.parameterRecognition ??
+          EngineParameterRecognition.builtIn(family: entry.family);
     }
     if (entry.family == EngineFamily.splash) {
       return _splash[id]!.state.recognition;
@@ -1348,7 +1515,7 @@ class EngineCatalog {
       (asset) => asset.id == artifactId && supportsModel(family, asset),
     )) {
       throw LlamaEngineException(
-        family == EngineFamily.llamaCpp
+        family == EngineFamily.llamaCpp || family == EngineFamily.llamaCppOmni
             ? '请选择当前模型库中的 GGUF 变体'
             : family == EngineFamily.splash
             ? '请选择当前模型库中的 GGUF 或 Safetensors 变体'
@@ -1391,7 +1558,9 @@ class EngineCatalog {
           current.ref == request.ref &&
           current.name == request.name &&
           current.cmakePath == request.cmakePath &&
-          current.supportsSystemone == request.supportsSystemone) {
+          current.supportsSystemone == request.supportsSystemone &&
+          current.target == request.target &&
+          current.family == request.family) {
         return existing;
       }
       return Future.error(
@@ -1425,24 +1594,47 @@ class EngineCatalog {
           return _serial(() async {
             final id =
                 'source-${List.generate(20, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
-            _register(
-              id,
-              request.name,
-              result.installation,
-              sourceBuild: result.provenance,
-            );
+            final isOmni = request.family == EngineFamily.llamaCppOmni;
+            if (isOmni) {
+              _registerOmni(
+                id,
+                request.name,
+                result.installation,
+                sourceBuild: result.provenance,
+              );
+            } else {
+              _register(
+                id,
+                request.name,
+                result.installation,
+                sourceBuild: result.provenance,
+              );
+            }
             _sourceBuilds[id] = result.provenance;
             var saved = false;
             try {
-              await _linked[id]!.refreshInstallation();
-              if (_shuttingDown || token.isCancelled) {
-                throw const EngineSourceBuildCancelled();
-              }
-              if (_linked[id]!.state.installation !=
-                  LlamaInstallationStatus.installed) {
-                throw LlamaEngineException(
-                  _linked[id]!.state.error ?? '源码构建产物核验失败',
-                );
+              if (isOmni) {
+                await _omni[id]!.refreshInstallation();
+                if (_shuttingDown || token.isCancelled) {
+                  throw const EngineSourceBuildCancelled();
+                }
+                if (_omni[id]!.state.installation !=
+                    LlamaInstallationStatus.installed) {
+                  throw LlamaEngineException(
+                    _omni[id]!.state.error ?? '源码构建产物核验失败',
+                  );
+                }
+              } else {
+                await _linked[id]!.refreshInstallation();
+                if (_shuttingDown || token.isCancelled) {
+                  throw const EngineSourceBuildCancelled();
+                }
+                if (_linked[id]!.state.installation !=
+                    LlamaInstallationStatus.installed) {
+                  throw LlamaEngineException(
+                    _linked[id]!.state.error ?? '源码构建产物核验失败',
+                  );
+                }
               }
               await _save();
               saved = true;
@@ -1460,6 +1652,8 @@ class EngineCatalog {
               }
               await _linkedSubscriptions.remove(id)?.cancel();
               _linked.remove(id)?.close();
+              await _omniSubscriptions.remove(id)?.cancel();
+              _omni.remove(id)?.close();
               _names.remove(id);
               _sourceBuilds.remove(id);
               if (rollbackError == null) {
@@ -2036,12 +2230,40 @@ class EngineCatalog {
       }
       return state.entries.singleWhere((entry) => entry.id == id);
     }
-    final binary = type == FileSystemEntityType.directory
-        ? (await File('$path/ghost-ane-embed').exists()
-              ? File('$path/ghost-ane-embed')
-              : File('$path/llama-server'))
-        : File(path);
-    final location = await inspectLinkedLlama(binary, io);
+    final File binary;
+    final bool isOmniBinary;
+    if (type == FileSystemEntityType.directory) {
+      final ghost = File('$path/ghost-ane-embed');
+      final omni = File('$path/${OmniDefaults.binaryName}');
+      if (await ghost.exists()) {
+        binary = ghost;
+        isOmniBinary = false;
+      } else if (await omni.exists()) {
+        binary = omni;
+        isOmniBinary = true;
+      } else {
+        binary = File('$path/llama-server');
+        isOmniBinary = false;
+      }
+    } else {
+      final selected = File(path);
+      final name = selected.uri.pathSegments
+          .where((value) => value.isNotEmpty)
+          .lastOrNull;
+      final sibling = File(
+        '${selected.parent.path}/${OmniDefaults.binaryName}',
+      );
+      if (name == OmniDefaults.binaryName || await sibling.exists()) {
+        binary = name == OmniDefaults.binaryName ? selected : sibling;
+        isOmniBinary = true;
+      } else {
+        binary = selected;
+        isOmniBinary = false;
+      }
+    }
+    final location = isOmniBinary
+        ? await inspectLinkedOmni(binary, io)
+        : await inspectLinkedLlama(binary, io);
     for (final provider in _managed.values) {
       final managed = File(
         '${provider.installationDirectory.path}/${provider.release.tag}/llama-server',
@@ -2054,6 +2276,9 @@ class EngineCatalog {
     if (_linked.values.any(
           (provider) => provider.linkedInstallation!.path == location.path,
         ) ||
+        _omni.values.any(
+          (provider) => provider.linkedInstallation.path == location.path,
+        ) ||
         _managed.values.any(
           (provider) => provider.executablePath == location.path,
         )) {
@@ -2063,23 +2288,41 @@ class EngineCatalog {
       20,
       (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
-    _register(
-      id,
-      location.family == EngineFamily.ghostAneEmbed
-          ? 'GhostAneEmbed'
-          : 'llama.cpp · ${File(location.path).parent.uri.pathSegments.where((value) => value.isNotEmpty).last}',
-      location,
-    );
+    if (location.family == EngineFamily.llamaCppOmni) {
+      _registerOmni(
+        id,
+        'llama.cpp-omni · ${File(location.path).parent.uri.pathSegments.where((value) => value.isNotEmpty).last}',
+        location,
+      );
+    } else {
+      _register(
+        id,
+        location.family == EngineFamily.ghostAneEmbed
+            ? 'GhostAneEmbed'
+            : 'llama.cpp · ${File(location.path).parent.uri.pathSegments.where((value) => value.isNotEmpty).last}',
+        location,
+      );
+    }
     try {
-      await _linked[id]!.refreshInstallation();
-      final refreshed = _linked[id]!;
-      if (refreshed.state.installation != LlamaInstallationStatus.installed) {
-        throw LlamaEngineException(refreshed.state.error ?? '关联引擎刷新验证失败');
+      if (location.family == EngineFamily.llamaCppOmni) {
+        await _omni[id]!.refreshInstallation();
+        final refreshed = _omni[id]!;
+        if (refreshed.state.installation != LlamaInstallationStatus.installed) {
+          throw LlamaEngineException(refreshed.state.error ?? '关联引擎刷新验证失败');
+        }
+      } else {
+        await _linked[id]!.refreshInstallation();
+        final refreshed = _linked[id]!;
+        if (refreshed.state.installation != LlamaInstallationStatus.installed) {
+          throw LlamaEngineException(refreshed.state.error ?? '关联引擎刷新验证失败');
+        }
       }
       await _save();
     } catch (_) {
       await _linkedSubscriptions.remove(id)?.cancel();
       _linked.remove(id)?.close();
+      await _omniSubscriptions.remove(id)?.cancel();
+      _omni.remove(id)?.close();
       _names.remove(id);
       rethrow;
     }
@@ -2128,6 +2371,19 @@ class EngineCatalog {
         paths: const [],
         sizeBytes: 0,
         linkedDigest: digest,
+      );
+    }
+    if (entry.family == EngineFamily.llamaCppOmni) {
+      final provider = _omni[id];
+      if (provider == null) throw const LlamaEngineException('引擎登记已变化');
+      if (provider.hasLiveInstances) {
+        throw const LlamaEngineException('请先停止该引擎的模型实例');
+      }
+      return EngineRemovalPlan._(
+        this,
+        entry: entry,
+        paths: const [],
+        sizeBytes: 0,
       );
     }
     if (providerFor(id).hasLiveInstances) {
@@ -2214,6 +2470,32 @@ class EngineCatalog {
           } finally {
             release();
           }
+        }
+        if (plan.entry.family == EngineFamily.llamaCppOmni) {
+          final provider = _omni[plan.entry.id];
+          if (provider == null) {
+            throw const LlamaEngineException('引擎登记已变化');
+          }
+          final releaseAdmission = provider.holdStartAdmission();
+          try {
+            await provider.detachLinked(
+              persistRemoval: () => _save(excluding: plan.entry.id),
+            );
+            _forgetLaunchConfiguration(plan.entry.id);
+            await _omniSubscriptions.remove(plan.entry.id)?.cancel();
+            _omni.remove(plan.entry.id);
+            final removedSource = _sourceBuilds.remove(plan.entry.id);
+            _names.remove(plan.entry.id);
+            provider.close();
+            if (removedSource != null) {
+              try {
+                await sourceBuilder?.removeManagedBuildDirectory(removedSource);
+              } catch (_) {}
+            }
+          } finally {
+            releaseAdmission();
+          }
+          return;
         }
         final provider = providerFor(plan.entry.id);
         if (plan.entry.source == EngineSource.managed) {
@@ -2348,6 +2630,7 @@ class EngineCatalog {
 
   EngineRuntime runtimeFor(String id) {
     if (_splash.containsKey(id)) return _splash[id]!;
+    if (_omni.containsKey(id)) return _omni[id]!;
     if (id == omlxId || _linkedOmlx.containsKey(id)) {
       final pool = omlxEngine;
       if (pool == null) {
@@ -2420,6 +2703,15 @@ class EngineCatalog {
         }),
       );
     }
+    final initialOmni = _omni.values.toSet();
+    for (final provider in initialOmni) {
+      _admissionReleases[provider] = provider.holdStartAdmission();
+      stops.add(
+        provider.stopManaged().catchError((Object error) {
+          errors.add(error);
+        }),
+      );
+    }
     if (omlxEngine != null) {
       stops.add(
         omlxEngine!.stopManaged().catchError((Object error) {
@@ -2433,6 +2725,15 @@ class EngineCatalog {
       stops.addAll(_providers.where((p) => !initial.contains(p)).map(stop));
       for (final provider in _splash.values.where(
         (p) => !initialSplash.contains(p),
+      )) {
+        stops.add(
+          provider.stopManaged().catchError((Object error) {
+            errors.add(error);
+          }),
+        );
+      }
+      for (final provider in _omni.values.where(
+        (p) => !initialOmni.contains(p),
       )) {
         stops.add(
           provider.stopManaged().catchError((Object error) {
@@ -2474,6 +2775,9 @@ class EngineCatalog {
       provider.beginShutdown();
     }
     for (final provider in _providers) {
+      provider.beginShutdown();
+    }
+    for (final provider in _omni.values) {
       provider.beginShutdown();
     }
   }
@@ -2526,6 +2830,13 @@ class EngineCatalog {
         errors.add(error);
       }
     }
+    for (final provider in _omni.values) {
+      try {
+        await provider.shutdown();
+      } catch (error) {
+        errors.add(error);
+      }
+    }
     try {
       await omlxEngine?.shutdown();
     } catch (error) {
@@ -2564,6 +2875,13 @@ class EngineCatalog {
     }
     _linkedSubscriptions.clear();
     for (final provider in _linked.values) {
+      provider.close();
+    }
+    for (final subscription in _omniSubscriptions.values) {
+      unawaited(subscription.cancel());
+    }
+    _omniSubscriptions.clear();
+    for (final provider in _omni.values) {
       provider.close();
     }
     _changes.close();
