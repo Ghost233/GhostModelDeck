@@ -312,6 +312,13 @@ void main() {
       );
       expect(isUnsupportedAneCacheFailure('{"supported":false}', ''), isTrue);
       expect(
+        isUnsupportedAneCacheFailure(
+          '',
+          'coreai-cache: invalid argument: ctx-size',
+        ),
+        isFalse,
+      );
+      expect(
         isUnsupportedAneCacheFailure('', 'model not supported by backend'),
         isFalse,
       );

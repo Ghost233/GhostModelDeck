@@ -270,7 +270,16 @@ Future<String> resolveAneCacheModelPath(LibraryArtifact asset) async {
   if (!isGhostAneCacheEligible(asset)) {
     throw const AneCacheException('仅支持 GhostAneEmbed 的 GGUF 嵌入模型');
   }
-  final files = asset.files.toList()..sort((a, b) => a.path.compareTo(b.path));
+  final files =
+      asset.files
+          .where(
+            (f) =>
+                f.path.toLowerCase().endsWith('.gguf') &&
+                !f.path.split('/').last.toLowerCase().startsWith('mmproj'),
+          )
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+  if (files.isEmpty) throw const AneCacheException('找不到 GGUF 嵌入模型');
   final rawPath = files.first.path;
   if (!rawPath.startsWith('/')) {
     throw AneCacheException('模型路径必须为绝对路径：$rawPath');
@@ -310,7 +319,7 @@ final RegExp _rfc3339Zone = RegExp(
   caseSensitive: false,
 );
 final RegExp _unsupportedOptionPattern = RegExp(
-  r'(unknown|unrecognized|invalid|unsupported|no such)\s+(option|flag|argument)|not\s+supported',
+  r'(unknown|unrecognized|unsupported|no such)\s+(option|flag|argument)|not\s+supported',
 );
 final RegExp _bearerPattern = RegExp(r'\bBearer\s+\S+', caseSensitive: false);
 final RegExp _secretFieldPattern = RegExp(
@@ -956,7 +965,7 @@ Future<AneCacheUninstallResult> clearUnreferencedAneCacheForDeletion({
   final cleared = <String>[];
   final skipped = <String>[];
   final warnings = <String>[];
-  final seenPaths = <String>{};
+  final targets = <String, LibraryArtifact>{};
   for (final asset in eligible) {
     final String modelPath;
     try {
@@ -965,13 +974,20 @@ Future<AneCacheUninstallResult> clearUnreferencedAneCacheForDeletion({
       warnings.add('${asset.name}：${error.message}');
       continue;
     }
-    if (!seenPaths.add(modelPath)) continue;
+    targets.putIfAbsent(modelPath, () => asset);
+  }
+  void checkLive(LibraryArtifact asset, String modelPath) {
     final live = liveRunsForAneModel(catalog, [asset.id], modelPath: modelPath);
     if (live.isNotEmpty) {
       throw AneCacheException(
         '${asset.name} 仍有运行中实例，已禁止清理 Core AI 缓存；请先停止相关实例。',
       );
     }
+  }
+
+  targets.forEach((path, asset) => checkLive(asset, path));
+  for (final MapEntry(key: modelPath, value: asset) in targets.entries) {
+    checkLive(asset, modelPath);
     if (instances == null) {
       skipped.add(modelPath);
       warnings.add('${asset.name}：未提供实例引用清单，已跳过清理 Core AI 缓存。');

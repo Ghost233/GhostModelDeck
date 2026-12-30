@@ -158,7 +158,7 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
     });
     if (widget.autoQuery) {
       // Opening the dialog only checks status; never compiles or clears.
-      unawaited(_controller.runAction(AneCacheAction.status));
+      unawaited(_run(AneCacheAction.status));
     }
   }
 
@@ -299,16 +299,7 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
                                       .firstOrNull;
                                   if (next != null) {
                                     _controller.selectEngine(next);
-                                    unawaited(
-                                      _controller.runAction(
-                                        AneCacheAction.status,
-                                        ctxSize:
-                                            int.tryParse(
-                                              _ctxController.text.trim(),
-                                            ) ??
-                                            _controller.state.ctxSize,
-                                      ),
-                                    );
+                                    unawaited(_run(AneCacheAction.status));
                                   }
                                 },
                           items: [
@@ -369,12 +360,7 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
                             : () {
                                 _ctxController.text = '$defaultAneCacheCtxSize';
                                 _ctxError = null;
-                                unawaited(
-                                  _controller.runAction(
-                                    AneCacheAction.status,
-                                    ctxSize: defaultAneCacheCtxSize,
-                                  ),
-                                );
+                                unawaited(_run(AneCacheAction.status));
                               },
                         child: const Text('使用 8192（全档）'),
                       ),
