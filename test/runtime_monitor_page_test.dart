@@ -73,7 +73,6 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             engine: 'llama.cpp',
             instance: 'embedding',
             channel: 'stderr',
-            redact: (line) => line,
           );
           final source = TestMonitorSource();
           var now = DateTime.utc(2026, 10, 17);
@@ -163,7 +162,6 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             engine: 'llama.cpp',
             instance: 'embedding',
             channel: 'stdout',
-            redact: (line) => line,
           );
           await tester.pump();
           // EngineLogFeed coalesces live output over a 50 ms window.
@@ -180,7 +178,6 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             engine: 'llama.cpp',
             instance: 'embedding',
             channel: 'stdout',
-            redact: (line) => line.replaceAll('hidden', 'redacted'),
           );
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 50));
@@ -208,14 +205,20 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           );
           expect(
             copied,
-            endsWith('[llama.cpp] [embedding] stdout\nredacted update'),
+            endsWith('[llama.cpp] [embedding] stdout\nhidden update'),
           );
-          expect(copied, isNot(contains('hidden update')));
+          expect(copied, isNot(contains('redacted update')));
           expect(find.text('已复制 3 条引擎日志'), findsOneWidget);
+          expect(
+            find.text(
+              '3 / 50000 行   ·   ${utf8.encode(copied!).length} B / 50.0 MiB',
+            ),
+            findsOneWidget,
+          );
           await tester.tap(find.text('引擎日志'));
           await tester.pump();
           expect(logs, findsOneWidget);
-          expect(find.textContaining('redacted update'), findsOneWidget);
+          expect(find.textContaining('hidden update'), findsOneWidget);
           await tester.pump(const Duration(seconds: 5));
           await tester.pumpAndSettle();
           expect(find.text('运行实例 25'), findsOneWidget);

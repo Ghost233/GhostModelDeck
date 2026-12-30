@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
-import '../gateway/jev_debug.dart';
+part 'engine_log_files.dart';
 
 abstract interface class EngineLogSource {
   EngineLogBuffer get engineLogs;
@@ -26,15 +28,51 @@ class EngineLogEntry {
   final String instance;
   final String channel;
   final String message;
+  late final int byteSize =
+      utf8.encode(header).length + utf8.encode(message).length;
+  String get header {
+    String pad(int value, [int width = 2]) =>
+        value.toString().padLeft(width, '0');
+    final stamp =
+        '${pad(time.hour)}:${pad(time.minute)}:${pad(time.second)}.${pad(time.millisecond, 3)}';
+    return '$stamp [$engine] [$instance] $channel\n';
+  }
+}
+
+// Size matches the copyable UTF-8 text, including separators between entries.
+mixin _LogWindow {
+  static const lines = 50000;
+  static const bytes = 50 * 1024 * 1024;
+  int get limit;
+  int get byteLimit;
+  final _entries = ListQueue<EngineLogEntry>();
+  int _byteSize = 0;
+  int get byteSize => _byteSize;
+  bool _retain(EngineLogEntry entry) {
+    if (entry.byteSize > byteLimit) return false;
+    _byteSize += entry.byteSize + (_entries.isEmpty ? 0 : 1);
+    _entries.addLast(entry);
+    while (_entries.length > limit || _byteSize > byteLimit) {
+      _byteSize -= _entries.removeFirst().byteSize + 1;
+    }
+    return true;
+  }
 }
 
 /// Each engine retains recent native output even while its page is hidden.
-/// Only complete, redacted lines enter the buffer; nothing is written to disk.
-class EngineLogBuffer {
-  EngineLogBuffer({this.limit = 1000}) : assert(limit > 0);
-
+/// Native output remains verbatim. Diagnostic callbacks own their own filtering.
+class EngineLogBuffer with _LogWindow {
+  EngineLogFiles? files;
+  EngineLogBuffer({
+    this.files,
+    this.limit = _LogWindow.lines,
+    this.byteLimit = _LogWindow.bytes,
+  }) : assert(limit > 0),
+       assert(byteLimit > 0);
+  @override
   final int limit;
-  final _entries = ListQueue<EngineLogEntry>();
+  @override
+  final int byteLimit;
   final _changes = StreamController<EngineLogEntry>.broadcast();
   List<EngineLogEntry> get entries => List.unmodifiable(_entries);
   Stream<EngineLogEntry> get changes => _changes.stream;
@@ -45,21 +83,15 @@ class EngineLogBuffer {
     required String instance,
     required String channel,
     int? pid,
-    required String Function(String) redact,
     void Function(List<int>)? onBytes,
     void Function(String)? onLine,
   }) {
     void emit(String line) {
       if (_changes.isClosed || line.isEmpty) return;
-      final safe =
-          sealDebugJson({'message': redact(line)})['message'] as String;
-      onLine?.call(safe);
-      final entry = EngineLogEntry(engine, instance, channel, safe, pid: pid);
-      _entries.add(entry);
-      while (_entries.length > limit) {
-        _entries.removeFirst();
-      }
-      _changes.add(entry);
+      final entry = EngineLogEntry(engine, instance, channel, line, pid: pid);
+      files?.add(entry);
+      if (_retain(entry)) _changes.add(entry);
+      onLine?.call(line);
     }
 
     final decoder = const Utf8Decoder(allowMalformed: true)
@@ -80,7 +112,7 @@ class EngineLogBuffer {
 }
 
 /// Bound partial lines as well as retained entries. Discard an oversized line
-/// whole: emitting fragments could expose credentials spanning two fragments.
+/// whole instead of reporting fragments as separate records.
 class _LogLines extends StringConversionSinkBase {
   _LogLines(this.emit);
   final void Function(String) emit;
@@ -129,11 +161,18 @@ class _LogLines extends StringConversionSinkBase {
 }
 
 /// A bounded merged view, retaining observed output from removed providers too.
-class EngineLogFeed {
-  EngineLogFeed({this.notifyInterval = const Duration(milliseconds: 50)});
-
+class EngineLogFeed with _LogWindow {
+  EngineLogFeed({
+    this.notifyInterval = const Duration(milliseconds: 50),
+    this.limit = _LogWindow.lines,
+    this.byteLimit = _LogWindow.bytes,
+  }) : assert(limit > 0),
+       assert(byteLimit > 0);
   final Duration notifyInterval;
-  final _entries = ListQueue<EngineLogEntry>();
+  @override
+  final int limit;
+  @override
+  final int byteLimit;
   final _subscriptions =
       <EngineLogBuffer, StreamSubscription<EngineLogEntry>>{};
   final _changes = StreamController<void>.broadcast();
@@ -161,8 +200,7 @@ class EngineLogFeed {
   void _append(EngineLogEntry entry) {
     if (_changes.isClosed) return;
     if (_entries.isEmpty || entry.sequence > _entries.last.sequence) {
-      _entries.addLast(entry);
-      if (_entries.length > 1000) _entries.removeFirst();
+      if (!_retain(entry)) return;
       _snapshot = null;
       _scheduleNotify();
       return;
@@ -179,10 +217,9 @@ class EngineLogFeed {
     }
     final sorted = bySequence.values.toList()
       ..sort((a, b) => a.sequence.compareTo(b.sequence));
-    final start = sorted.length > 1000 ? sorted.length - 1000 : 0;
-    _entries
-      ..clear()
-      ..addAll(sorted.skip(start));
+    _entries.clear();
+    _byteSize = 0;
+    sorted.forEach(_retain);
     _snapshot = null;
     if (immediate) {
       _emitNow();

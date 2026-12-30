@@ -597,9 +597,9 @@ class LlamaEngine
               instance: '$alias · ${asset.name}',
               channel: output.$2,
               pid: child.pid,
-              redact: owned.safe,
               onLine: output.$2 == 'stderr'
-                  ? (line) {
+                  ? (raw) {
+                      final line = attempt.safe(raw);
                       if (attempt.instance.status ==
                           LlamaInstanceStatus.starting) {
                         attempt.startupMemory.add(line);
