@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../engines/engine_logs.dart';
+import 'ane_startup_dialog.dart';
 
 class EngineLogsPanel extends StatefulWidget {
   const EngineLogsPanel({
@@ -99,6 +100,14 @@ class _EngineLogsPanelState extends State<EngineLogsPanel> {
               child: Icon(Icons.info_outline, size: 16),
             ),
             const Spacer(),
+            if (entries.any(
+              (e) => e.engine == 'GhostAneEmbed' && e.pid != null,
+            ))
+              IconButton(
+                tooltip: 'GhostAneEmbed 启动诊断',
+                onPressed: () => showAneStartup(context, _feed.entries),
+                icon: const Icon(Icons.manage_search, size: 20),
+              ),
             TextButton.icon(
               onPressed: entries.isEmpty ? null : _copyAll,
               icon: const Icon(Icons.copy, size: 16),

@@ -9,11 +9,17 @@ abstract interface class EngineLogSource {
 }
 
 class EngineLogEntry {
-  EngineLogEntry(this.engine, this.instance, this.channel, this.message)
-    : sequence = _nextSequence++,
-      time = DateTime.now();
+  EngineLogEntry(
+    this.engine,
+    this.instance,
+    this.channel,
+    this.message, {
+    this.pid,
+  }) : sequence = _nextSequence++,
+       time = DateTime.now();
 
   static int _nextSequence = 0;
+  final int? pid;
   final int sequence;
   final DateTime time;
   final String engine;
@@ -38,6 +44,7 @@ class EngineLogBuffer {
     required String engine,
     required String instance,
     required String channel,
+    int? pid,
     required String Function(String) redact,
     void Function(List<int>)? onBytes,
     void Function(String)? onLine,
@@ -47,7 +54,7 @@ class EngineLogBuffer {
       final safe =
           sealDebugJson({'message': redact(line)})['message'] as String;
       onLine?.call(safe);
-      final entry = EngineLogEntry(engine, instance, channel, safe);
+      final entry = EngineLogEntry(engine, instance, channel, safe, pid: pid);
       _entries.add(entry);
       while (_entries.length > limit) {
         _entries.removeFirst();
