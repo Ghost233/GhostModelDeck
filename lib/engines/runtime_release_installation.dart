@@ -114,14 +114,26 @@ Future<Directory> stageRuntimeRelease({
       ),
     );
     final destination = Directory('${temporary.path}/runtime');
-    if (channel.family == EngineFamily.splash) {
+    if (release.url.path.endsWith('.tar.gz')) {
       final unpacked = Directory('${temporary.path}/unpack');
       await extractStartluxRuntimeArchive(archive, unpacked, cancellation);
-      final name = channel.assetName(release.tag).replaceFirst('.tar.gz', '');
+      final name = release.url.pathSegments.last.replaceFirst('.tar.gz', '');
       final package = Directory('${unpacked.path}/$name');
       if (await FileSystemEntity.type(package.path, followLinks: false) !=
           FileSystemEntityType.directory) {
-        throw const FormatException('Splash 发行包目录不匹配');
+        throw const FormatException('引擎发行包目录不匹配');
+      }
+      if (channel == RuntimeReleaseChannel.ghostAneEmbed) {
+        for (final required in [
+          'ghost-ane-embed',
+          'ghost-ane-coreai-convert',
+          'coreai-converter/convert.py',
+          'coreai-converter/bin/python3.12',
+        ]) {
+          if (!await File('${package.path}/$required').exists()) {
+            throw FormatException('Core AI 发行包缺少 $required');
+          }
+        }
       }
       await package.rename(destination.path);
       await unpacked.delete(recursive: true);

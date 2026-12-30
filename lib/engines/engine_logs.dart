@@ -11,11 +11,17 @@ abstract interface class EngineLogSource {
 }
 
 class EngineLogEntry {
-  EngineLogEntry(this.engine, this.instance, this.channel, this.message)
-    : sequence = _nextSequence++,
-      time = DateTime.now();
+  EngineLogEntry(
+    this.engine,
+    this.instance,
+    this.channel,
+    this.message, {
+    this.pid,
+  }) : sequence = _nextSequence++,
+       time = DateTime.now();
 
   static int _nextSequence = 0;
+  final int? pid;
   final int sequence;
   final DateTime time;
   final String engine;
@@ -76,12 +82,13 @@ class EngineLogBuffer with _LogWindow {
     required String engine,
     required String instance,
     required String channel,
+    int? pid,
     void Function(List<int>)? onBytes,
     void Function(String)? onLine,
   }) {
     void emit(String line) {
       if (_changes.isClosed || line.isEmpty) return;
-      final entry = EngineLogEntry(engine, instance, channel, line);
+      final entry = EngineLogEntry(engine, instance, channel, line, pid: pid);
       files?.add(entry);
       if (_retain(entry)) _changes.add(entry);
       onLine?.call(line);

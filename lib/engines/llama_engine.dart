@@ -596,6 +596,7 @@ class LlamaEngine
                   : 'llama.cpp · ${release.artifactTag ?? release.tag}',
               instance: '$alias · ${asset.name}',
               channel: output.$2,
+              pid: child.pid,
               onLine: output.$2 == 'stderr'
                   ? (raw) {
                       final line = attempt.safe(raw);

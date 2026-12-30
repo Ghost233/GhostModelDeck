@@ -538,15 +538,26 @@ class _Running {
   static final _textPreparationLine = RegExp(
     r'^ghost-ane-embed: gemma gguf text preparation: bucket_tokens=(\d+) step=(\d+)/(\d+)$',
   );
+  static final _primarySpecialization = RegExp(
+    r'^ghost-ane-embed: coreai prepare: specializing bucket=64 bytes=[1-9]\d*$',
+  );
+  bool _specializingPrimary = false;
   ({int tokens, int step, int total})? _textPreparation;
   String? get textPreparationProgress {
     final progress = _textPreparation;
-    return progress == null
-        ? null
-        : '准备模型 ${progress.step}/${progress.total} · ${progress.tokens} tokens';
+    if (progress == null) {
+      return _specializingPrimary ? 'Core AI 设备编译 · 64 tokens' : null;
+    }
+    return '准备模型 ${progress.step}/${progress.total} · ${progress.tokens} tokens';
   }
 
   bool observeTextPreparation(String line) {
+    if (_textPreparation == null &&
+        !_specializingPrimary &&
+        _primarySpecialization.hasMatch(line)) {
+      _specializingPrimary = true;
+      return true;
+    }
     final match = _textPreparationLine.firstMatch(line);
     if (match == null) return false;
     final tokens = int.tryParse(match[1]!);

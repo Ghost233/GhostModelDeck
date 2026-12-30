@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../engines/engine_logs.dart';
+import 'ane_startup_dialog.dart';
 import 'byte_size_formatter.dart';
 
 class EngineLogsPanel extends StatefulWidget {
@@ -116,6 +117,14 @@ class _EngineLogsPanelState extends State<EngineLogsPanel> {
                       ),
                     ),
                     if (narrow) const Spacer() else Expanded(child: stats),
+                    if (entries.any(
+                      (e) => e.engine == 'GhostAneEmbed' && e.pid != null,
+                    ))
+                      IconButton(
+                        tooltip: 'GhostAneEmbed 启动诊断',
+                        onPressed: () => showAneStartup(context, _feed.entries),
+                        icon: const Icon(Icons.manage_search, size: 20),
+                      ),
                     if (narrow)
                       IconButton(
                         tooltip: '复制全部日志',

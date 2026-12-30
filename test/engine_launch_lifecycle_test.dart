@@ -26,6 +26,7 @@ import 'fixtures/engine_archive.dart';
 void main() {
   for (final preparation in [
     'completed',
+    'coreai',
     'cancelled',
     'stalled',
     'unreported',
@@ -35,12 +36,16 @@ void main() {
       () => HttpOverrides.runWithHttpOverrides(() async {
         final fixture = await _LifecycleFixture.create(embedding: true);
         addTearDown(fixture.close);
+        final coreAI = preparation == 'coreai';
+        final completes = preparation == 'completed' || coreAI;
         fixture.io
           ..version = 'ghost-ane-embed 0.1.0'
-          ..healthDelay = Duration(
-            milliseconds: preparation == 'completed' ? 450 : 2000,
-          )
-          ..startupLog = preparation == 'unreported' ? '' : 'ghost-ane-embed: gemma gguf text preparation: bucket_tokens=8192 step=1/1\n';
+          ..healthDelay = Duration(milliseconds: completes ? 450 : 2000)
+          ..startupLog = switch (preparation) {
+            'unreported' => '',
+            'coreai' => 'ghost-ane-embed: coreai prepare: specializing bucket=64 bytes=274099945\n',
+            _ => 'ghost-ane-embed: gemma gguf text preparation: bucket_tokens=8192 step=1/1\n',
+          };
         final engine = LlamaEngine(
           library: fixture.library,
           installationDirectory: Directory('${fixture.root.path}/ane-managed'),
@@ -59,16 +64,21 @@ void main() {
           engine.close();
         });
         await engine.refreshInstallation();
-        if (preparation == 'completed' || preparation == 'cancelled') {
+        if (completes || preparation == 'cancelled') {
           final progress = engine.engineLogs.changes.firstWhere(
-            (entry) => entry.message.contains('gemma gguf text preparation:'),
+            (entry) => entry.message.contains(
+              coreAI ? 'coreai prepare:' : 'gemma gguf text preparation:',
+            ),
           );
           final started = engine.start(fixture.asset.id);
           await progress;
           final preparing = engine.runtimeInstances.single;
           expect(preparing.status, RuntimeInstanceStatus.initializing);
           expect(preparing.acceptingRequests, isFalse);
-          expect(preparing.startupProgress, contains('1/1 · 8192 tokens'));
+          expect(
+            preparing.startupProgress,
+            contains(coreAI ? '64 tokens' : '1/1 · 8192 tokens'),
+          );
           if (preparation == 'cancelled') {
             final rejected = expectLater(
               started,

@@ -62,7 +62,10 @@ enum RuntimeReleaseChannel {
       !url.hasPort &&
       !url.hasQuery &&
       !url.hasFragment &&
-      url.path == '/$repository/releases/download/$tag/${assetName(tag)}';
+      (url.path == '/$repository/releases/download/$tag/${assetName(tag)}' ||
+          (this == ghostAneEmbed &&
+              url.path ==
+                  '/$repository/releases/download/$tag/${assetName(tag)}-coreai.tar.gz'));
 }
 
 class ManagedEngineRelease {
@@ -188,10 +191,17 @@ class ManagedEngineReleaseClient {
     if (value is! Map<String, Object?>) throw const FormatException('上游发行响应无效');
     _checkRelease(value);
     final tag = value['tag_name'] as String;
+    final name = channel.assetName(tag);
+    final bundle = '$name-coreai.tar.gz';
+    final useBundle =
+        channel == RuntimeReleaseChannel.ghostAneEmbed &&
+        (value['assets'] as List).whereType<Map>().any(
+          (a) => a['name'] == bundle,
+        );
     final candidate = _candidate(
       channel.family,
       tag,
-      _asset(value, channel.assetName(tag)),
+      _asset(value, useBundle ? bundle : name),
     );
     if (!channel.accepts(candidate)) {
       throw const FormatException('引擎发行地址与所选渠道不匹配');
