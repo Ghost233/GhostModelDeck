@@ -295,6 +295,7 @@ class _ManagerShellState extends State<_ManagerShell> {
                                   libraryPath: path,
                                   libraryPaths: _controller.libraryPaths,
                                   engines: _controller.engines,
+                                  instances: _controller.instances,
                                   publicRoutes: _controller.publicRoutes,
                                   publicGateway: _controller.publicGateway,
                                   onCreateInstance:
