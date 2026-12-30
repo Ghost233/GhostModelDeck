@@ -751,8 +751,7 @@ extension _OmlxEngineInstallation on OmlxEngine {
   });
   Future<void> _verifyArtifact(File artifact) async {
     if (await artifact.length() != release.sizeBytes ||
-        (await sha256.bind(artifact.openRead()).first).toString() !=
-            release.sha256) {
+        await engineArchiveDigest(artifact.absolute.path) != release.sha256) {
       throw const OmlxException('oMLX 官方 DMG 摘要或大小不符');
     }
   }

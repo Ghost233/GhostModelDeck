@@ -7,6 +7,8 @@ import '../engines/engine_labels.dart';
 import '../engines/engine_launch_configuration.dart';
 import 'engine_launch_editor.dart';
 import 'parameter_editor.dart';
+import 'splash_memory_panel.dart';
+import '../engines/splash_engine.dart';
 import '../engines/model_launch_test.dart';
 import '../engines/engine_runtime.dart';
 import '../engines/llama_engine.dart' show LlamaInstallationStatus;
@@ -168,12 +170,18 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
         final busy = _controller.working || _controller.loading;
         final decisionModel = asset?.kind == AssetKind.decision;
         final choices = widget.modelChoices;
+        final splash =
+            entry?.family == EngineFamily.splash &&
+                asset != null &&
+                asset.kind != AssetKind.embedding
+            ? widget.catalog.runtimeFor(entry!.id)
+            : null;
         return PopScope(
           canPop: !_controller.working,
           child: Dialog(
             insetPadding: const EdgeInsets.all(24),
             child: SizedBox(
-              width: 1160,
+              width: splash is SplashEngine ? 1250 : 1160,
               height: (MediaQuery.sizeOf(context).height - 72)
                   .clamp(400, 850)
                   .toDouble(),
@@ -395,13 +403,22 @@ class _ModelRunDialogState extends State<ModelRunDialog> {
                               command: _controller.preview,
                               enabled: !busy,
                               showGeneration:
+                                  draft.family != EngineFamily.llamaCppOmni &&
                                   asset.kind != AssetKind.embedding &&
                                   !decisionModel,
                               showDrafter:
                                   draft.family != EngineFamily.omlx &&
+                                  draft.family != EngineFamily.llamaCppOmni &&
                                   asset.kind != AssetKind.embedding,
                               decisionModel: decisionModel,
                               capacityChanges: impact,
+                              memoryPreview: splash is SplashEngine
+                                  ? SplashMemoryPreview.forDraft(
+                                      splash,
+                                      asset,
+                                      draft,
+                                    )
+                                  : null,
                               onFormChanged: _controller.setFormValues,
                               onGenerationChanged:
                                   _controller.setGenerationValues,

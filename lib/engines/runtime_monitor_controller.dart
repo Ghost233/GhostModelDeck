@@ -31,23 +31,41 @@ class MonitorTarget {
   String get identity => '$id/${run?.id}/${run?.generation}';
 }
 
+/// Recent changes, ordered by observation (not evenly spaced time buckets).
+typedef MonitorSample = ({
+  DateTime time,
+  int? running,
+  int? queued,
+  double? prefill,
+  double? decode,
+  int? memory,
+});
+
 class MonitorReading {
+  static const historyLimit = 32;
   MonitorReading(
     this.target, {
     this.telemetry,
+    this.lastTelemetry,
     this.error,
     this.stale = false,
     this.updatedAt,
     this.minutePrefillPerSecond,
     this.minuteDecodePerSecond,
+    this.history = const [],
   });
   final MonitorTarget target;
   final RuntimeTelemetry? telemetry;
+
+  /// Last successful counters for display and the next delta. Failed reads add no samples.
+  final RuntimeTelemetry? lastTelemetry;
+  RuntimeTelemetry? get displayTelemetry => telemetry ?? lastTelemetry;
   final String? error;
   final bool stale;
   final DateTime? updatedAt;
   final double? minutePrefillPerSecond;
   final double? minuteDecodePerSecond;
+  final List<MonitorSample> history;
 }
 
 class RuntimeMonitorController extends ChangeNotifier {
@@ -224,9 +242,11 @@ class RuntimeMonitorController extends ChangeNotifier {
           _readings[target.id] = MonitorReading(
             target,
             telemetry: previous.telemetry,
+            lastTelemetry: previous.lastTelemetry,
             error: previous.error,
             stale: previous.stale,
             updatedAt: previous.updatedAt,
+            history: previous.history,
             minutePrefillPerSecond: previous.minutePrefillPerSecond,
             minuteDecodePerSecond: previous.minuteDecodePerSecond,
           );
@@ -261,6 +281,21 @@ class RuntimeMonitorController extends ChangeNotifier {
                   cancellation: cancellation,
                 ),
               );
+              // Capacity and mode alone describe configuration, not a live sample.
+              if (telemetry != null &&
+                  _telemetryEqual(
+                    telemetry,
+                    RuntimeTelemetry(
+                      capacity: telemetry.capacity,
+                      isEmbedding: telemetry.isEmbedding,
+                      isEncoder: telemetry.isEncoder,
+                      scoringBatchCapacity: telemetry.scoringBatchCapacity,
+                      notice: telemetry.notice,
+                    ),
+                  )) {
+                error = telemetry.notice ?? '本次采集没有返回读数';
+                telemetry = null;
+              }
             } catch (failure) {
               failureObject = failure;
               error = '$failure'.split('\n').first;
@@ -284,18 +319,26 @@ class RuntimeMonitorController extends ChangeNotifier {
             }
             final previous = _readings[target.id];
             final MonitorReading nextReading;
-            if (failureObject is TimeoutException &&
+            if (telemetry == null &&
                 previous != null &&
-                previous.telemetry != null &&
+                previous.displayTelemetry != null &&
                 previous.target.identity == current.identity) {
               nextReading = MonitorReading(
                 current,
-                telemetry: previous.telemetry,
+                telemetry: failureObject is TimeoutException
+                    ? previous.telemetry
+                    : null,
+                lastTelemetry: previous.displayTelemetry,
                 error: error,
                 stale: true,
                 updatedAt: previous.updatedAt,
-                minutePrefillPerSecond: previous.minutePrefillPerSecond,
-                minuteDecodePerSecond: previous.minuteDecodePerSecond,
+                history: previous.history,
+                minutePrefillPerSecond: failureObject is TimeoutException
+                    ? previous.minutePrefillPerSecond
+                    : null,
+                minuteDecodePerSecond: failureObject is TimeoutException
+                    ? previous.minuteDecodePerSecond
+                    : null,
               );
             } else {
               final time = now();
@@ -313,6 +356,54 @@ class RuntimeMonitorController extends ChangeNotifier {
                 telemetry?.generatedTokens,
                 telemetry?.decodeSeconds,
               );
+              final prior = previous?.displayTelemetry;
+              final interval = windows.lastPoll == null
+                  ? null
+                  : time.difference(windows.lastPoll!);
+              windows.lastPoll = time;
+              // Prefer the engine's elapsed stage time. Some engines report only token counts.
+              double? live(
+                int? tokens,
+                int? before,
+                double? seconds,
+                double? oldSeconds,
+              ) {
+                if (tokens == null || tokens < 0) return null;
+                if (before == null ||
+                    tokens <= before ||
+                    interval == null ||
+                    interval > _StageWindow.duration ||
+                    interval.isNegative) {
+                  return 0;
+                }
+                final elapsed = seconds != null && oldSeconds != null
+                    ? seconds - oldSeconds
+                    : interval.inMicroseconds / Duration.microsecondsPerSecond;
+                if (elapsed <= 0 || !elapsed.isFinite) return 0;
+                final rate = (tokens - before) / elapsed;
+                return rate.isFinite ? rate : null;
+              }
+
+              final generation =
+                  telemetry != null &&
+                  !telemetry.isEncoder &&
+                  !telemetry.isEmbedding;
+              final liveInput = generation
+                  ? live(
+                      telemetry.promptTokens,
+                      prior?.promptTokens,
+                      telemetry.prefillSeconds,
+                      prior?.prefillSeconds,
+                    )
+                  : prefill;
+              final liveOutput = generation
+                  ? live(
+                      telemetry.generatedTokens,
+                      prior?.generatedTokens,
+                      telemetry.decodeSeconds,
+                      prior?.decodeSeconds,
+                    )
+                  : decode;
               nextReading = MonitorReading(
                 current,
                 telemetry: telemetry,
@@ -320,6 +411,18 @@ class RuntimeMonitorController extends ChangeNotifier {
                 updatedAt: time,
                 minutePrefillPerSecond: prefill,
                 minuteDecodePerSecond: decode,
+                history: telemetry == null
+                    ? previous?.history ?? const []
+                    : telemetry.omni != null
+                    ? const []
+                    : _sampleHistory(previous, (
+                        time: time,
+                        running: telemetry.running,
+                        queued: telemetry.queued,
+                        prefill: liveInput,
+                        decode: liveOutput,
+                        memory: telemetry.memory?.summary?.bytes,
+                      )),
               );
             }
             if (_readingChanged(previous, nextReading)) {
@@ -357,6 +460,29 @@ class RuntimeMonitorController extends ChangeNotifier {
   }
 }
 
+List<MonitorSample> _sampleHistory(
+  MonitorReading? previous,
+  MonitorSample sample,
+) {
+  final history = previous?.history ?? const <MonitorSample>[];
+  final last = history.lastOrNull;
+  if (last != null &&
+      last.running == sample.running &&
+      last.queued == sample.queued &&
+      last.prefill == sample.prefill &&
+      last.decode == sample.decode &&
+      last.memory == sample.memory) {
+    return history;
+  }
+  return List.unmodifiable([
+    if (history.length >= MonitorReading.historyLimit)
+      ...history.skip(history.length - MonitorReading.historyLimit + 1)
+    else
+      ...history,
+    sample,
+  ]);
+}
+
 bool _targetsChanged(List<MonitorTarget> a, List<MonitorTarget> b) {
   if (a.length != b.length) return true;
   for (var i = 0; i < a.length; i++) {
@@ -380,6 +506,7 @@ bool _readingChanged(MonitorReading? a, MonitorReading b) {
   return _targetChanged(a.target, b.target) ||
       a.error != b.error ||
       a.stale != b.stale ||
+      a.history != b.history ||
       a.minutePrefillPerSecond != b.minutePrefillPerSecond ||
       a.minuteDecodePerSecond != b.minuteDecodePerSecond ||
       !_telemetryEqual(a.telemetry, b.telemetry);
@@ -423,6 +550,8 @@ bool _telemetryEqual(RuntimeTelemetry? a, RuntimeTelemetry? b) {
       a.memoryClaimOldestMs == b.memoryClaimOldestMs &&
       a.stalledWaitMs == b.stalledWaitMs &&
       a.notice == b.notice &&
+      ((a.omni == null && b.omni == null) ||
+          (a.omni?.sameAs(b.omni) == true)) &&
       _memoryEqual(a.memory, b.memory) &&
       _requestsEqual(a.requests, b.requests);
 }
@@ -477,6 +606,7 @@ bool _requestsEqual(List<RequestProgress> a, List<RequestProgress> b) {
 }
 
 class _MinuteWindows {
+  DateTime? lastPoll;
   final prefill = _StageWindow();
   final decode = _StageWindow();
 }

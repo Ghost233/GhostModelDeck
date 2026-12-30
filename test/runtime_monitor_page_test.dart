@@ -250,7 +250,13 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
             findsOneWidget,
           );
           expect(find.byKey(const Key('monitor-summary:0')), findsOneWidget);
-          expect(find.text('decode 50.0'), findsNothing);
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('monitor-summary:0')),
+              matching: find.text('生成 · tok/s'),
+            ),
+            findsOneWidget,
+          );
           now = now.add(const Duration(seconds: 1));
           source.response = RuntimeTelemetry(
             capacity: 4,
@@ -267,11 +273,11 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           await tester.pump();
           final summary = find.byKey(const Key('monitor-summary:0'));
           expect(
-            find.descendant(of: summary, matching: find.text('prefill 200.0')),
+            find.descendant(of: summary, matching: find.text('200.0')),
             findsOneWidget,
           );
           expect(
-            find.descendant(of: summary, matching: find.text('decode 50.0')),
+            find.descendant(of: summary, matching: find.text('50.0')),
             findsOneWidget,
           );
           source.response = RuntimeTelemetry(
@@ -467,7 +473,10 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
               findsNothing,
             );
             expect(
-              find.descendant(of: summary, matching: find.text('instance-0')),
+              find.descendant(
+                of: find.byKey(const Key('monitor-instance:0')),
+                matching: find.text('instance-0'),
+              ),
               findsOneWidget,
             );
             expect(tester.getSize(track(trackTooltip)), generationTrackSize);
@@ -599,16 +608,16 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           expect(
             find.descendant(
               of: find.byKey(const Key('monitor-summary:0')),
-              matching: find.text('输出 0（无文本生成）'),
+              matching: find.text('已完成评分'),
             ),
             findsOneWidget,
           );
           expect(
             find.descendant(
               of: find.byKey(const Key('monitor-summary:0')),
-              matching: find.text('decode 不适用'),
+              matching: find.text('生成 · tok/s'),
             ),
-            findsOneWidget,
+            findsNothing,
           );
           expect(
             find.descendant(
@@ -632,7 +641,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           expect(
             find.descendant(
               of: find.byKey(const Key('monitor-summary:0')),
-              matching: find.text('prefill 475.0'),
+              matching: find.text('475.0'),
             ),
             findsOneWidget,
           );
@@ -767,9 +776,10 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           await controller.refresh();
           await tester.pump();
           expect(controller.readings.first.telemetry, isNull);
+          expect(reading('引擎无响应'), findsOneWidget);
           expect(
             find.descendant(of: slots, matching: find.text('空闲')),
-            findsNothing,
+            findsWidgets,
           );
           expect(
             controller.readings.first.target.run!.status,
@@ -783,7 +793,7 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           final outer = find.byType(ListView).first;
           for (
             var attempt = 0;
-            attempt < 10 && find.text('instance-24').evaluate().isEmpty;
+            attempt < 16 && find.text('instance-24').evaluate().isEmpty;
             attempt++
           ) {
             final start = tester.getTopLeft(outer) + const Offset(4, 40);

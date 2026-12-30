@@ -27,8 +27,19 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
   bool _checking = false;
   bool _cancelRequested = false;
   bool _supportsSystemone = true;
+  String _target = 'llama-server';
+  EngineFamily _family = EngineFamily.llamaCpp;
 
   bool get _busy => _checking;
+  bool get _isOmni => _family == EngineFamily.llamaCppOmni;
+
+  static String _familyLabel(EngineFamily family) => switch (family) {
+    EngineFamily.llamaCpp => 'llama.cpp',
+    EngineFamily.llamaCppOmni => 'llama.cpp-omni',
+    EngineFamily.omlx => 'oMLX',
+    EngineFamily.splash => 'Splash',
+    EngineFamily.ghostAneEmbed => 'GhostAneEmbed',
+  };
 
   @override
   void initState() {
@@ -40,6 +51,8 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
     _ref.text = preset.ref ?? '';
     _cmake.text = preset.cmakePath ?? '';
     _supportsSystemone = preset.supportsSystemone;
+    _target = preset.target;
+    _family = preset.family;
   }
 
   @override
@@ -104,7 +117,9 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
           name: _name.text.trim(),
           ref: _ref.text.trim().isEmpty ? null : _ref.text.trim(),
           cmakePath: _cmakePath,
-          supportsSystemone: _supportsSystemone,
+          supportsSystemone: _isOmni ? false : _supportsSystemone,
+          target: _target,
+          family: _family,
         ),
       );
       // The catalog owns the job and its error state after this form closes.
@@ -141,9 +156,30 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('获取源码，在此 Mac 上编译并登记新的 llama.cpp 引擎。'),
+                  Text(
+                    _isOmni
+                        ? '获取源码，在此 Mac 上编译并登记新的 llama.cpp-omni 引擎。'
+                        : '获取源码，在此 Mac 上编译并登记新的 llama.cpp 引擎。',
+                  ),
                   const SizedBox(height: 6),
                   const Text('构建任务在下载页显示；登记后可给实例选择新引擎。'),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '引擎家族：${_familyLabel(_family)}',
+                          key: const Key('engine-source-family'),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          '构建目标：$_target',
+                          key: const Key('engine-source-target'),
+                        ),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 16),
                   TextFormField(
                     key: const Key('engine-source-name'),
@@ -185,18 +221,19 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
                     ),
                     onChanged: (_) => setState(() => _tools = null),
                   ),
-                  CheckboxListTile(
-                    key: const Key('engine-source-systemone'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('此仓库与版本声明支持原生 JEV 接口'),
-                    subtitle: const Text('通过 /v1/systemone 调用；实际不支持时显示引擎错误。'),
-                    value: _supportsSystemone,
-                    onChanged: _busy
-                        ? null
-                        : (value) => setState(() {
-                            _supportsSystemone = value!;
-                          }),
-                  ),
+                  if (!_isOmni)
+                    CheckboxListTile(
+                      key: const Key('engine-source-systemone'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('此仓库与版本声明支持原生 JEV 接口'),
+                      subtitle: const Text('通过 /v1/systemone 调用；实际不支持时显示引擎错误。'),
+                      value: _supportsSystemone,
+                      onChanged: _busy
+                          ? null
+                          : (value) => setState(() {
+                              _supportsSystemone = value!;
+                            }),
+                    ),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(

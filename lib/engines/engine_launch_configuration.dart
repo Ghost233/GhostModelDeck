@@ -4,6 +4,7 @@ import 'launch_argument_text.dart';
 import 'engine_runtime.dart';
 import 'engine_parameter_recognition.dart';
 import 'generation_configuration.dart';
+import 'omni_engine_models.dart';
 import '../gateway/jev_debug.dart';
 import 'engine_parameter_definitions.dart';
 
@@ -26,6 +27,8 @@ class EngineLaunchConfiguration {
          formValues ??
              (family == EngineFamily.llamaCpp
                  ? initialValues
+                 : family == EngineFamily.llamaCppOmni
+                 ? OmniDefaults.defaultFormValues()
                  : const <String, String>{}),
        );
 
@@ -173,6 +176,7 @@ class EngineLaunchConfiguration {
 
   /// Native inference parallelism; HTTP admission and queue sizes are separate.
   int? get inferenceConcurrency {
+    if (family == EngineFamily.llamaCppOmni) return 1;
     if (family != EngineFamily.llamaCpp &&
         family != EngineFamily.ghostAneEmbed) {
       return null;
@@ -344,6 +348,13 @@ class EngineLaunchConfiguration {
             '--served-model-name': alias ?? '<启动时分配的模型标识>',
             ...managedArguments,
           }
+        : family == EngineFamily.llamaCppOmni
+        ? {
+            '--model': modelPath,
+            '--host': '127.0.0.1',
+            '--port': port?.toString() ?? '<启动时分配的端口>',
+            ...managedArguments,
+          }
         : {
             '--model': modelPath,
             '--alias': alias ?? '<启动时分配的模型标识>',
@@ -391,6 +402,8 @@ class EngineLaunchConfiguration {
       final canonical = controlledName(name);
       return managed.containsKey(canonical) ||
           definitions[canonical]?.managed == true ||
+          family == EngineFamily.llamaCppOmni &&
+              definitions[canonical]?.group == 'omni' ||
           family == EngineFamily.llamaCpp &&
               (_llamaModelSources.contains(canonical) ||
                   _llamaModelPresets.contains(canonical) ||
@@ -473,6 +486,20 @@ class EngineLaunchConfiguration {
       if (rules.isRetiredSplashMemoryOption(controlled)) {
         notices.add('$name 已由 Splash 统一内存规划替代；原配置保留，不传递此参数。');
         if (!argument.contains('=') &&
+            index + 1 < tokens.length &&
+            _isValue(tokens[index + 1])) {
+          index++;
+        }
+        continue;
+      }
+      if (family == EngineFamily.llamaCppOmni &&
+          definitions[controlled]?.group == 'omni') {
+        notices.add(
+          '$controlled 是 Omni 初始化/WS 配置字段，不是 llama-omni-server CLI 参数；文本设置保留，不进入 CLI 参数。',
+        );
+        final isFlag = definitions[controlled]?.kind == ParameterKind.flag;
+        if (!isFlag &&
+            !argument.contains('=') &&
             index + 1 < tokens.length &&
             _isValue(tokens[index + 1])) {
           index++;
@@ -644,20 +671,22 @@ class EngineLaunchConfiguration {
       },
       provisional:
           !configurationOnly &&
-          (alias == null &&
-                  !managedArguments.containsKey(
-                    family == EngineFamily.splash
-                        ? '--served-model-name'
-                        : '--alias',
-                  ) ||
-              port == null && !managedArguments.containsKey('--port') ||
-              family == EngineFamily.splash &&
-                  (executableArguments.isEmpty ||
-                      ![
-                        '--model',
-                        if (!heldModelTokenizer) '--tokenizer',
-                        '--binary',
-                      ].every(managedArguments.containsKey))),
+          (family == EngineFamily.llamaCppOmni
+              ? port == null && !managedArguments.containsKey('--port')
+              : alias == null &&
+                        !managedArguments.containsKey(
+                          family == EngineFamily.splash
+                              ? '--served-model-name'
+                              : '--alias',
+                        ) ||
+                    port == null && !managedArguments.containsKey('--port') ||
+                    family == EngineFamily.splash &&
+                        (executableArguments.isEmpty ||
+                            ![
+                              '--model',
+                              if (!heldModelTokenizer) '--tokenizer',
+                              '--binary',
+                            ].every(managedArguments.containsKey))),
       isConfigurationOnly: configurationOnly,
       overriddenForm: overridden,
       notices: [
@@ -673,7 +702,22 @@ class EngineLaunchConfiguration {
       ],
       arguments: [
         if (!configurationOnly) ...executableArguments,
-        if (!configurationOnly && family != EngineFamily.splash)
+        if (!configurationOnly && family == EngineFamily.llamaCppOmni) ...[
+          '-m',
+          managed['--model']!,
+          '--host',
+          managed['--host']!,
+          '--port',
+          managed['--port']!,
+          for (final entry in managed.entries)
+            if (!const {'--model', '--host', '--port'}.contains(entry.key)) ...[
+              entry.key,
+              entry.value,
+            ],
+        ],
+        if (!configurationOnly &&
+            family != EngineFamily.splash &&
+            family != EngineFamily.llamaCppOmni)
           for (final entry in managed.entries) ...[entry.key, entry.value],
         for (final name in labels.keys)
           if (!overridden.contains(name) &&
@@ -800,6 +844,7 @@ class EngineLaunchConfiguration {
       }
       return null;
     }
+    if (family == EngineFamily.llamaCppOmni) return null;
     if (name != '--device' &&
         int.tryParse(value) == null &&
         !(name == '--n-gpu-layers' && ['auto', 'all'].contains(value))) {

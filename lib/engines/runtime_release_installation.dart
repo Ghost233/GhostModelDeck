@@ -1,7 +1,5 @@
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
-
 import '../platform/startlux_runtime.dart';
 import 'engine_install_progress.dart';
 import 'engine_runtime.dart';
@@ -104,8 +102,7 @@ Future<Directory> stageRuntimeRelease({
       ),
     );
     if (await archive.length() != release.sizeBytes ||
-        (await sha256.bind(archive.openRead()).first).toString() !=
-            release.sha256) {
+        await engineArchiveDigest(archive.absolute.path) != release.sha256) {
       throw const FormatException('引擎发行包尺寸或 SHA-256 不匹配');
     }
     checkCancelled();

@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'llama_engine.dart';
+import 'engine_runtime.dart';
+import 'omni_engine_models.dart';
 import '../storage/model_io_worker.dart';
 
 enum EngineSourceBuildPhase {
@@ -26,6 +28,8 @@ class EngineSourceBuildRequest {
     this.ref,
     this.cmakePath,
     this.supportsSystemone = true,
+    this.target = 'llama-server',
+    this.family = EngineFamily.llamaCpp,
   }) {
     if (name.trim().isEmpty ||
         source.trim().isEmpty ||
@@ -60,12 +64,21 @@ class EngineSourceBuildRequest {
             cmakePath!.contains('\u0000'))) {
       throw const FormatException('CMake 可执行路径无效');
     }
+    if (target.trim().isEmpty ||
+        target.startsWith('-') ||
+        target.contains('\u0000') ||
+        target.contains('/') ||
+        target.contains('\\')) {
+      throw const FormatException('构建目标需要有效非空值且不能包含路径分隔符');
+    }
   }
   final String source;
   final String name;
   final String? ref;
   final String? cmakePath;
   final bool supportsSystemone;
+  final String target;
+  final EngineFamily family;
 }
 
 class EngineSourceToolchain {
@@ -805,7 +818,7 @@ class EngineSourceBuilder {
           '--config',
           'Release',
           '--target',
-          'llama-server',
+          request.target,
           '--parallel',
           '${min(8, Platform.numberOfProcessors)}',
         ],
@@ -958,10 +971,10 @@ class EngineSourceBuilder {
   ) async {
     final bin = Directory('${build.path}/bin');
     final binIdentity = await _directoryIdentity(bin);
-    final executable = File('${build.path}/bin/llama-server');
+    final executable = File('${build.path}/bin/${request.target}');
     if (await FileSystemEntity.type(executable.path, followLinks: false) !=
         FileSystemEntityType.file) {
-      throw const EngineSourceBuildException('构建未生成 build/bin/llama-server');
+      throw EngineSourceBuildException('构建未生成 build/bin/${request.target}');
     }
     final binaryIdentity = await _pathIdentity(executable);
     await _verifyArm64(executable.path, token);
@@ -984,7 +997,9 @@ class EngineSourceBuilder {
       throw _buildError('无法确认构建产物内嵌非空 Metal 库或带有 default.metallib，已保留源码');
     }
     final inspection = _BuildInspectionIO(this, token);
-    final installation = await inspectLinkedLlama(executable, inspection);
+    final installation = request.family == EngineFamily.llamaCppOmni
+        ? await inspectLinkedOmni(executable, inspection)
+        : await inspectLinkedLlama(executable, inspection);
     if (inspection.probeFailure case final error?) throw error;
     _check(token);
     final hash = await sha256FileInIsolate(executable.path);
@@ -999,6 +1014,8 @@ class EngineSourceBuilder {
     final provenance = <String, Object?>{
       'source': request.source,
       'requested_ref': request.ref,
+      'target': request.target,
+      'family': request.family.name,
       'supports_systemone': request.supportsSystemone,
       'object_cache': objectCache,
       'commit': commit,
@@ -1638,7 +1655,9 @@ class _BuildInspectionIO implements EngineProcessIO {
         cancellation,
         timeout: timeout,
       );
-      if (executable.endsWith('/llama-server') && result.exitCode != 0) {
+      if ((executable.endsWith('/llama-server') ||
+              executable.endsWith('/${OmniDefaults.binaryName}')) &&
+          result.exitCode != 0) {
         probeFailure ??= EngineSourceBuildException(
           '构建产物探测失败 (${result.exitCode})：${result.stderr}${result.stdout}',
           exitCode: result.exitCode,

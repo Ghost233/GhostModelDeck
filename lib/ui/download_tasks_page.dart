@@ -27,15 +27,15 @@ class DownloadTasksPage extends StatelessWidget {
       children: [
         const JevPageHeader(title: '下载'),
         Expanded(
-          child: StreamBuilder<EngineCatalogState>(
-            stream: engines?.changes,
-            initialData: engines?.state,
-            builder: (context, engineSnapshot) => StreamBuilder<DownloadState>(
+          child: StreamBuilder<void>(
+            stream: engines?.downloadChanges,
+            builder: (context, _) => StreamBuilder<DownloadState>(
               stream: downloads.downloader.changes,
               initialData: downloads.downloader.state,
               builder: (context, snapshot) {
                 final state = snapshot.data!;
                 final tasks = engines?.installationTasks ?? {};
+                final engineState = tasks.isEmpty ? null : engines!.state;
                 if (state.status == DownloadStatus.idle &&
                     tasks.isEmpty &&
                     engines?.sourceBuildProgress == null) {
@@ -102,7 +102,7 @@ class DownloadTasksPage extends StatelessWidget {
                             padding: const EdgeInsets.only(bottom: 16),
                             child: _engineTask(
                               context,
-                              engineSnapshot.data!.entries.singleWhere(
+                              engineState!.entries.singleWhere(
                                 (entry) => entry.id == task.key,
                               ),
                               task.value,

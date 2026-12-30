@@ -11,6 +11,7 @@ import '../storage/model_library.dart';
 import '../gateway/public_gateway.dart';
 import 'splash_engine.dart';
 import 'omlx_engine.dart';
+import 'omni_engine.dart';
 
 const modelLaunchTestMaxTokens = 32;
 
@@ -108,6 +109,10 @@ Future<String> testModelLaunch({
       model = '';
       endpoint = Uri();
       body = {};
+    } else if (runtime is OmniEngine) {
+      throw UnsupportedError(
+        'Omni 引擎不支持普通 OpenAI 文本测试，请保存实例后启动并通过 WS /backend 连接',
+      );
     } else {
       throw StateError('此引擎尚未接通模型运行');
     }

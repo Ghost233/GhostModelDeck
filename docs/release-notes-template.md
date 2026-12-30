@@ -6,8 +6,9 @@
 
 <!-- 每次发布前人工更新本节；workflow 不自动推导变更内容。 -->
 
-- 同步 GhostSplash 1.8.2 后续 CLI 清理：将已移除的 `--prompt-lookup`、`--prompt-lookup-min-match`、`--fast-topk` 纳入退役列表，从参数界面隐藏并移除对应辅助提示；已保存的旧配置予以保留并在启动时自动省略，避免触发退出码 2（保留 `--verify-rows` 及「推测与采样优化」分组）。
-- 补齐 Splash `--gpu-share`（GPU 占空比，整数 50–100，默认 100）启动参数，纳入引擎帮助支持校验：仅当当前 Splash 帮助声明支持时在界面启用并传入启动命令，旧引擎保留已保存值并在启动时省略。
+- 引擎管理新增 OpenBMB llama.cpp-omni 主线源码构建，支持为 MiniCPM-o 创建实例并通过本机 WebSocket 连接。请自行准备完整权重和配套文件，参见[连接说明](https://github.com/Ghost233/GhostModelDeck/blob/{{TAG}}/docs/openbmb-omni.md)。
+- Omni 运行监控新增听说状态、说话概率、逐帧耗时、上下文和语音 Token 趋势。部分指标需要通过实例转发地址连接。完整模型的全双工推理尚未实测。
+- llama.cpp、oMLX、Splash 和 GhostAneEmbed 采用紧凑指标卡。根据引擎上报的数据查看实时进度、请求、速度和内存趋势，点击图例可单独查看一项。
 
 ## 资产
 

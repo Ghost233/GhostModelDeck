@@ -180,6 +180,11 @@ class EngineParameterRecognition {
         ? _splashDescriptions
         : family == EngineFamily.llamaCpp
         ? _llamaDescriptions
+        : family == EngineFamily.llamaCppOmni
+        ? {
+            for (final field in EngineParameterDefinitions.omni)
+              field.name: field.help.isEmpty ? field.label : field.help,
+          }
         : family == EngineFamily.ghostAneEmbed
         ? {
             for (final field in EngineParameterDefinitions.ghostAneEmbed)
@@ -200,6 +205,8 @@ class EngineParameterRecognition {
         ? const {'--alias': '--served-model-name'}
         : family == EngineFamily.llamaCpp
         ? _llamaAliases
+        : family == EngineFamily.llamaCppOmni
+        ? const {'-c': '--ctx-size', '-m': '--model'}
         : family == EngineFamily.ghostAneEmbed
         ? const {
             '-m': '--model',
@@ -370,6 +377,11 @@ class EngineParameterRecognition {
                 ? _llamaDescriptions.keys
                 : family == EngineFamily.splash
                 ? _splashDescriptions.keys
+                : family == EngineFamily.llamaCppOmni
+                ? [
+                    for (final field in EngineParameterDefinitions.omni)
+                      if (field.group != 'omni') field.name,
+                  ]
                 : builtIn.parameters.keys)
             .where(
               (name) =>

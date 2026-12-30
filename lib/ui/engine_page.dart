@@ -218,6 +218,8 @@ class _EnginePageState extends State<EnginePage> {
                 if (sourceBuild != null) ...[
                   '来源地址 ${sourceBuild['source']}',
                   '请求版本 ${sourceBuild['requested_ref'] ?? '仓库默认版本'}',
+                  if (sourceBuild['target'] != null)
+                    '构建目标 ${sourceBuild['target']}',
                   '实际提交 ${sourceBuild['commit']}',
                   '构建日志 ${sourceBuild['log_path']}',
                 ],
@@ -344,7 +346,11 @@ class _EnginePageState extends State<EnginePage> {
               switch (action) {
                 case 'rebuild':
                   unawaited(
-                    _buildSource(preset: EngineCatalog.officialSourceRequest),
+                    _buildSource(
+                      preset: entry.isOfficialOmniMainline
+                          ? EngineCatalog.omniSourceRequest
+                          : EngineCatalog.officialSourceRequest,
+                    ),
                   );
                 case 'redownload':
                   _redownload(entry);
@@ -353,7 +359,8 @@ class _EnginePageState extends State<EnginePage> {
               }
             },
             itemBuilder: (_) => [
-              if (entry.isOfficialLlamaMainline &&
+              if ((entry.isOfficialLlamaMainline ||
+                      entry.isOfficialOmniMainline) &&
                   widget.catalog.sourceBuilder != null)
                 PopupMenuItem(
                   value: 'rebuild',
@@ -421,6 +428,22 @@ class _EnginePageState extends State<EnginePage> {
                         : _buildSource,
                     icon: const Icon(Icons.build_outlined, size: 18),
                     label: const Text('从 Git 构建'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: widget.catalog.sourceBuilder == null
+                      ? '源码构建服务尚未准备'
+                      : '从 OpenBMB/llama.cpp-omni 官方主线构建 Omni 引擎',
+                  child: OutlinedButton.icon(
+                    key: const Key('engine-source-omni'),
+                    onPressed: busy || widget.catalog.sourceBuilder == null
+                        ? null
+                        : () => _buildSource(
+                            preset: EngineCatalog.omniSourceRequest,
+                          ),
+                    icon: const Icon(Icons.build_outlined, size: 18),
+                    label: const Text('构建 Omni 主线'),
                   ),
                 ),
               ],

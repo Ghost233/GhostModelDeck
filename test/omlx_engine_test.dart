@@ -556,6 +556,7 @@ void _testManagedUpdateCleanup() {
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('gmd-omlx-update-clean-');
+      root = Directory(await root.resolveSymbolicLinks());
       addTearDown(() => root.delete(recursive: true));
       installation = Directory('${root.path}/omlx');
       registry = File('${root.path}/engines.json');

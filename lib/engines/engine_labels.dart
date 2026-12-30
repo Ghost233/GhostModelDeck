@@ -12,11 +12,18 @@ String engineDisplayName(EngineRegistration entry) {
         ? officialName
         : '$officialName · ${entry.name}';
   }
+  if (entry.isOfficialOmniMainline) {
+    final officialName = EngineCatalog.omniSourceRequest.name;
+    return [officialName, 'llama.cpp-omni 官方主线'].contains(entry.name.trim())
+        ? officialName
+        : '$officialName · ${entry.name}';
+  }
   final family = switch (entry.family) {
     EngineFamily.llamaCpp => 'llama.cpp',
     EngineFamily.omlx => 'oMLX',
     EngineFamily.splash => 'Splash',
     EngineFamily.ghostAneEmbed => 'GhostAneEmbed',
+    EngineFamily.llamaCppOmni => 'llama.cpp-omni',
   };
   final release = entry.release?.artifactTag ?? entry.release?.tag;
   return '$family${release == null ? '' : ' · $release'}';

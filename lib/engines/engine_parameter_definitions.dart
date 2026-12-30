@@ -119,6 +119,9 @@ class EngineParameterDefinitions {
 
   static const groupLabels = {
     'resources': '上下文与内存',
+    'context': 'Omni 上下文',
+    'runtime': 'Omni 运行时',
+    'omni': '全双工与 WS 会话',
     'compute': '计算与设备',
     'cache': '缓存与磁盘',
     'draft': '草稿模型',
@@ -1116,12 +1119,173 @@ class EngineParameterDefinitions {
     ),
   ];
 
+  /// OpenBMB/llama.cpp-omni launch flags and optional WS session.init overrides.
+  /// The --omni-* entries are NOT llama-omni-server CLI options: they are
+  /// sent in POST /v1/stream/omni_init or WS session.init payload.config.
+  static const omni = <EngineParameterDefinition>[
+    EngineParameterDefinition(
+      '--ctx-size',
+      '上下文长度',
+      'context',
+      ParameterKind.integer,
+      initial: '16384',
+      help: '启动参数 -c/--ctx-size；默认 16384。',
+    ),
+    EngineParameterDefinition(
+      '--moe-slot-bank',
+      'MoE Slot Bank',
+      'runtime',
+      ParameterKind.integer,
+      initial: '256',
+      help: '启动参数；默认 256。',
+    ),
+    EngineParameterDefinition(
+      '--moe-decode-window',
+      'MoE 解码窗口',
+      'runtime',
+      ParameterKind.integer,
+      initial: '48',
+      help: '启动参数；默认 48。',
+    ),
+    EngineParameterDefinition(
+      '--omni-media-type',
+      '媒体类型 media_type',
+      'omni',
+      ParameterKind.choice,
+      choices: ['0', '1', '2'],
+      initial: '2',
+      help: '用于 omni_init 的 media_type；2=全模态（默认），0/1 为其他媒体模式。',
+    ),
+    EngineParameterDefinition(
+      '--omni-duplex-mode',
+      '全双工模式 duplex_mode',
+      'omni',
+      ParameterKind.flag,
+      initial: 'true',
+      help: '用于 omni_init 的启动默认值；WS session.init 可覆盖。',
+    ),
+    EngineParameterDefinition(
+      '--omni-use-tts',
+      '启用 TTS 输出 use_tts',
+      'omni',
+      ParameterKind.flag,
+      initial: 'true',
+      help: '用于 omni_init；仅控制 TTS 输出，不改变文本推理；WS session.init 可覆盖。',
+    ),
+    EngineParameterDefinition(
+      '--omni-fc-mode',
+      'FC 模式 fc_mode',
+      'omni',
+      ParameterKind.flag,
+      initial: 'false',
+      help: '用于 omni_init 的默认值；WS session.init 可覆盖。',
+    ),
+    EngineParameterDefinition(
+      '--omni-vision-backend',
+      '视觉后端 vision_backend',
+      'omni',
+      ParameterKind.text,
+      initial: 'metal',
+      help: '用于 omni_init；默认 metal。',
+    ),
+    EngineParameterDefinition(
+      '--omni-tts-gpu-layers',
+      'TTS GPU 层数 tts_gpu_layers',
+      'omni',
+      ParameterKind.integer,
+      initial: '100',
+      help: '用于 omni_init；默认 100。',
+    ),
+    EngineParameterDefinition(
+      '--omni-token2wav-device',
+      'Token2Wav 设备 token2wav_device',
+      'omni',
+      ParameterKind.text,
+      initial: 'gpu:0',
+      help: '用于 omni_init；默认 gpu:0。',
+    ),
+    EngineParameterDefinition(
+      '--omni-ls-decision-mode',
+      '听说决策模式 ls_decision_mode',
+      'omni',
+      ParameterKind.choice,
+      choices: ['legacy', 'binary'],
+      advanced: true,
+      help: '可选 WS session.init 配置；留空沿用引擎默认。不进入 CLI。',
+    ),
+    EngineParameterDefinition(
+      '--omni-speak-threshold',
+      '听说判定阈值 speak_threshold',
+      'omni',
+      ParameterKind.decimal,
+      advanced: true,
+      help: '可选 WS session.init 配置；严格 (0,1) 小数，留空沿用引擎默认。不进入 CLI。',
+    ),
+    EngineParameterDefinition(
+      '--omni-ls-strict-unit',
+      '严格单元 ls_strict_unit',
+      'omni',
+      ParameterKind.choice,
+      choices: ['true', 'false'],
+      advanced: true,
+      help: '可选 WS session.init 配置；留空沿用引擎默认。不进入 CLI。',
+    ),
+    EngineParameterDefinition(
+      '--omni-ls-log-prob',
+      '输出 log_prob',
+      'omni',
+      ParameterKind.choice,
+      choices: ['true', 'false'],
+      advanced: true,
+      help: '可选 WS session.init 配置；留空沿用引擎默认。不进入 CLI。',
+    ),
+    EngineParameterDefinition(
+      '--omni-sliding-window-mode',
+      '窗口策略 sliding_window_mode',
+      'omni',
+      ParameterKind.choice,
+      choices: ['capacity', 'off', 'basic', 'kv_surgery', 'context'],
+      advanced: true,
+      help: '可选 WS session.init 配置；FC 开启时仅允许 kv_surgery 或 capacity。留空沿用引擎默认。不进入 CLI。',
+    ),
+    EngineParameterDefinition(
+      '--omni-max-slice-nums',
+      '最大切片数 max_slice_nums',
+      'omni',
+      ParameterKind.integer,
+      advanced: true,
+      help: '可选 WS session.init 配置；1..9 整数，留空沿用引擎默认。不进入 CLI。',
+    ),
+    EngineParameterDefinition(
+      '--model',
+      '目标模型文件',
+      'managed',
+      ParameterKind.file,
+      managed: true,
+    ),
+    EngineParameterDefinition(
+      '--host',
+      '私有监听地址',
+      'managed',
+      ParameterKind.text,
+      managed: true,
+    ),
+    EngineParameterDefinition(
+      '--port',
+      '私有监听端口',
+      'managed',
+      ParameterKind.integer,
+      managed: true,
+    ),
+  ];
+
   static List<EngineParameterDefinition> known(EngineFamily family) =>
       switch (family) {
         EngineFamily.llamaCpp => llama,
         EngineFamily.splash => splash,
         EngineFamily.omlx => omlx,
         EngineFamily.ghostAneEmbed => ghostAneEmbed,
+        EngineFamily.llamaCppOmni => omni,
       };
 
   static List<EngineParameterDefinition> forEngine(

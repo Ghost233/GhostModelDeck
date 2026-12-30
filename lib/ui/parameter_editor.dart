@@ -178,7 +178,9 @@ const _generationGroups = {
 };
 
 List<EngineParameterDefinition> generationFields(EngineFamily family) =>
-    _generationFields
+    family == EngineFamily.llamaCppOmni
+    ? const []
+    : _generationFields
         .where(
           (f) => family == EngineFamily.omlx
               ? ['temperature', 'top_p', 'max_tokens'].contains(f.name)
@@ -513,6 +515,7 @@ class ParameterEditor extends StatefulWidget {
     this.initialGenerationValues = const {},
     this.initialDrafter,
     this.capacityChanges = const [],
+    this.memoryPreview,
     this.enabled = true,
     this.showGeneration = true,
     this.showDrafter = true,
@@ -535,6 +538,7 @@ class ParameterEditor extends StatefulWidget {
   final DrafterConfiguration? drafter;
   final DrafterConfiguration? initialDrafter;
   final List<({String label, int? before, int? after})> capacityChanges;
+  final Widget? memoryPreview;
   final ValueChanged<DrafterConfiguration> onDrafterChanged;
   final VoidCallback? onDrafterSourceConfirmed;
   final DrafterCheck? check, actualDrafter;
@@ -1202,6 +1206,10 @@ class _ParameterEditorState extends State<ParameterEditor> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (widget.memoryPreview case final preview?) ...[
+          preview,
+          const Divider(height: 24),
+        ],
         Text('修改与生效', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 12),
         Text(
@@ -1312,7 +1320,11 @@ class _ParameterEditorState extends State<ParameterEditor> {
                     ],
                   ),
                 ),
-                child: const Text('状态与生效'),
+                child: Text(
+                  widget.memoryPreview != null && constraints.maxWidth <= 1050
+                      ? '内存估算与状态'
+                      : '状态与生效',
+                ),
               ),
             ],
           ),
@@ -1421,7 +1433,7 @@ class _ParameterEditorState extends State<ParameterEditor> {
                 if (constraints.maxWidth > 1050) ...[
                   const VerticalDivider(width: 24),
                   SizedBox(
-                    width: 210,
+                    width: widget.memoryPreview == null ? 210 : 268,
                     child: SingleChildScrollView(child: _summary()),
                   ),
                 ],

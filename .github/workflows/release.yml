@@ -22,8 +22,8 @@ permissions:
 
 jobs:
   release:
-    # 钉 macos-15：与 Flutter 3.47.6 钉版本同理，避免 *-latest 漂移导致 CI 结果不可复现。
-    runs-on: macos-15
+    # 静态规划器使用 GhostSplash 10.0.3 原生库，沿用其发布工具链。
+    runs-on: macos-26
     timeout-minutes: 45
     permissions:
       contents: write
@@ -66,6 +66,15 @@ jobs:
           # （见 docs/release-versioning.md）。
           GMD_BUILD_NUMBER: ${{ github.run_number }}
         run: scripts/build-release.sh
+
+      - name: Verify bundled static memory planner
+        run: |
+          set -euo pipefail
+          planner="build/macos/Build/Products/Release/Ghost Model Deck.app/Contents/Resources/SplashPlanner"
+          test -x "$planner/gmd-plan"
+          test "$(lipo -archs "$planner/gmd-plan")" = arm64
+          for part in plan.py LICENSE THIRD_PARTY_NOTICES; do test -s "$planner/$part"; done
+          cmp native/plan.py "$planner/plan.py"
 
       - name: Render release notes
         run: |

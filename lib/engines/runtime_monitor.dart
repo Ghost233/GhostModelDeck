@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'engine_runtime.dart';
+import 'omni_engine_models.dart';
 import 'runtime_memory.dart';
 
 enum RequestPhase { queued, prefill, decode, running }
@@ -80,6 +81,7 @@ class RuntimeTelemetry {
     this.memory,
     List<RequestProgress> requests = const [],
     this.notice,
+    this.omni,
   }) : requests = List.unmodifiable(requests);
   final bool isEncoder;
   final bool isEmbedding;
@@ -125,6 +127,9 @@ class RuntimeTelemetry {
   final RuntimeMemory? memory;
   final List<RequestProgress> requests;
   final String? notice;
+
+  /// Omni-specific observation; null for other engine families.
+  final OmniTelemetry? omni;
 
   static int? splashKvCapacityTokens(Map<String, Object?> status) {
     final maxContext = _int(status['maximum_context_tokens']);
@@ -558,6 +563,26 @@ Future<String> readMonitorHttp(
   Map<String, String> headers = const {},
   HttpClient? client,
 }) async {
+  final result = await readMonitorHttpWithStatus(
+    uri,
+    cancellation: cancellation,
+    headers: headers,
+    client: client,
+  );
+  return result.body;
+}
+
+/// Bounded GET for monitoring only; returns status code and body when
+/// [acceptedStatuses] contains the response status, throwing [HttpException]
+/// otherwise. Omni `/live` uses 503 for a stalled server, so callers that
+/// accept it can still parse the JSON body instead of treating it as failure.
+Future<({int statusCode, String body})> readMonitorHttpWithStatus(
+  Uri uri, {
+  required DecisionCancellation cancellation,
+  Set<int> acceptedStatuses = const {200},
+  Map<String, String> headers = const {},
+  HttpClient? client,
+}) async {
   if (cancellation.isCancelled) throw const HttpException('监控已取消');
   final shared = client ?? Zone.current[_monitorHttpClientKey] as HttpClient?;
   final ownsClient = shared == null;
@@ -566,7 +591,7 @@ Future<String> readMonitorHttp(
   // ignore: close_sinks -- closed via request.close() or activeRequest?.abort()
   HttpClientRequest? activeRequest;
   StreamSubscription<List<int>>? activeSub;
-  Completer<String>? activeCompleter;
+  Completer<({int statusCode, String body})>? activeCompleter;
   final remove = cancellation.listen(() {
     if (ownsClient) {
       http.close(force: true);
@@ -593,14 +618,16 @@ Future<String> readMonitorHttp(
         }
         throw const HttpException('监控已取消');
       }
-      if (response.statusCode != 200) {
+      final statusCode = response.statusCode;
+      if (!acceptedStatuses.contains(statusCode)) {
         if (!ownsClient) {
           unawaited(response.drain<void>().catchError((Object _) {}));
         }
-        throw HttpException('监控接口 HTTP ${response.statusCode}');
+        throw HttpException('监控接口 HTTP $statusCode');
       }
       final bytes = BytesBuilder(copy: false);
-      final completer = activeCompleter = Completer<String>();
+      final completer = activeCompleter =
+          Completer<({int statusCode, String body})>();
       activeSub = response.listen(
         (chunk) {
           if (bytes.length + chunk.length > 2 * 1024 * 1024) {
@@ -618,7 +645,10 @@ Future<String> readMonitorHttp(
         onDone: () {
           if (!completer.isCompleted) {
             try {
-              completer.complete(utf8.decode(bytes.takeBytes()));
+              completer.complete((
+                statusCode: statusCode,
+                body: utf8.decode(bytes.takeBytes()),
+              ));
             } catch (error, stack) {
               if (!completer.isCompleted) completer.completeError(error, stack);
             }

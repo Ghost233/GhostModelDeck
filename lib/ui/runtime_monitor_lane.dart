@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../engines/runtime_monitor.dart';
+import 'monitor_instruments.dart';
 import '../engines/runtime_monitor_progress.dart';
 
 /// Lane palette: prefill green, decode cyan, prior KV blue. The attention
@@ -117,31 +118,58 @@ class LaneRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 6,
-            runSpacing: 2,
-            children: [
-              if (slotNumber case final slot?)
-                Text('槽位 $slot', style: boldStyle),
-              if (showCache)
-                Text('cache $cachedPromptTokens token', style: style),
-              Text(label, style: labelStyle),
-              if (amount != null) Text(amount, style: amountStyle),
-              if (dualPhase) ...[
-                const SizedBox(width: 4),
-                Text('decode', style: boldStyle),
-                Text('${generated ?? '—'}', style: style),
-              ],
-              if (eta != null) ...[Text(eta, style: style)],
-              if (elapsed != null) ...[
-                Text(
-                  elapsed,
-                  style: style?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            primary: false,
+            child: Row(
+              children: [
+                if (slotNumber case final slot?)
+                  SizedBox(
+                    width: 78 * scale,
+                    child: monitorLine('槽位 $slot', boldStyle),
                   ),
+                SizedBox(
+                  width: (embedding ? 100 : 62) * scale,
+                  child: monitorLine(label, labelStyle),
                 ),
+                SizedBox(
+                  width: (embedding ? 226 : 180) * scale,
+                  child: amount == null
+                      ? null
+                      : monitorLine(amount, amountStyle),
+                ),
+                if (!encoder && !embedding) ...[
+                  SizedBox(
+                    width: 56 * scale,
+                    child: dualPhase ? monitorLine('decode', boldStyle) : null,
+                  ),
+                  SizedBox(
+                    width: 72 * scale,
+                    child: dualPhase
+                        ? monitorLine('${generated ?? '—'}', style)
+                        : null,
+                  ),
+                ],
+                SizedBox(
+                  width: 108 * scale,
+                  child: elapsed == null
+                      ? null
+                      : monitorLine(
+                          elapsed,
+                          style?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                ),
+                if (!encoder && !embedding)
+                  SizedBox(
+                    width: 106 * scale,
+                    child: eta == null ? null : monitorLine(eta, style),
+                  ),
+                if (showCache)
+                  monitorLine('cache $cachedPromptTokens token', style),
               ],
-            ],
+            ),
           ),
           if (!encoder)
             Padding(
