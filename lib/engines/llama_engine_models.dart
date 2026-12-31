@@ -534,6 +534,7 @@ class _Running {
   final _logBuffer = BoundedTailBuffer(4096);
   String get log => _logBuffer.toString();
   void appendLogBytes(List<int> bytes) => _logBuffer.addBytes(bytes);
+  final startedAt = DateTime.now();
   final startupMemory = LlamaStartupMemory();
   static final _textPreparationLine = RegExp(
     r'^ghost-ane-embed: gemma gguf text preparation: bucket_tokens=(\d+) step=(\d+)/(\d+)$',
@@ -553,11 +554,11 @@ class _Running {
       return specializing ? 'Core AI 设备编译 · 64 tokens' : null;
     }
     final phase = specializing ? 'Core AI 设备编译' : '准备模型';
-    return '$phase ${progress.step}/${progress.total} · ${progress.tokens} tokens';
+    return '$phase · 第 ${progress.step + 1}/${progress.total + 1} 档 · ${progress.tokens} tokens';
   }
 
   bool observeTextPreparation(String line) {
-    // Only one transition per bucket may reset the stall timer.
+    // Native step numbers count only the buckets after the primary graph.
     final current = _textPreparation?.tokens ?? 64;
     if (specializing &&
         _specialized.firstMatch(line)?[1] == current.toString()) {

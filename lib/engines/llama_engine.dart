@@ -47,8 +47,6 @@ class LlamaEngine
     LlamaRelease? release,
     ModelUseRegistry? useRegistry,
     this.loadTimeout = const Duration(seconds: 120),
-    this.textPreparationTimeout = const Duration(minutes: 10),
-    this.specializationTimeout = const Duration(minutes: 30),
     this.linkedInstallation,
     Map<String, Object?>? sourceBuild,
     String? installationId,
@@ -140,8 +138,6 @@ class LlamaEngine
   ) => _readLaunchConfiguration = readConfiguration;
   final ModelUseRegistry useRegistry;
   final Duration loadTimeout;
-  final Duration textPreparationTimeout;
-  final Duration specializationTimeout;
   LinkedLlamaInstallation? linkedInstallation;
   final String? installationId;
   final Map<String, Object?>? sourceBuild;
@@ -261,6 +257,12 @@ class LlamaEngine
     activeRequests: instance.activeRequests,
     acceptingRequests: instance.acceptingRequests,
     hasLiveProcess: instance.hasLiveProcess,
+    preparationStartedAt:
+        _isGhostAne &&
+            instance.asset.format == 'GGUF' &&
+            instance.status == LlamaInstanceStatus.starting
+        ? _running[instance.id]?.startedAt
+        : null,
     startupProgress: instance.status == LlamaInstanceStatus.starting
         ? _running[instance.id]?.textPreparationProgress
         : null,
@@ -608,7 +610,6 @@ class LlamaEngine
                         if (_isGhostAne &&
                             _isCurrent(attempt) &&
                             attempt.observeTextPreparation(line)) {
-                          watch.reset();
                           _publishInstances();
                         }
                       }
@@ -664,14 +665,9 @@ class LlamaEngine
           );
           checkStartup();
           healthy = false;
-          Duration phaseTimeout() {
-            if (owned.specializing) return specializationTimeout;
-            return owned.textPreparationProgress == null
-                ? loadTimeout
-                : textPreparationTimeout;
-          }
-
-          while (watch.elapsed < phaseTimeout() &&
+          // ANE compilation can be silent while macOS queues or specializes a graph.
+          final waitForGraphs = _isGhostAne && asset.format == 'GGUF';
+          while ((waitForGraphs || watch.elapsed < loadTimeout) &&
               !startupCancellation.isCancelled &&
               owned.exitCode == null &&
               !_shuttingDown &&
@@ -712,15 +708,6 @@ class LlamaEngine
         }
         checkStartup();
         if (!healthy || owned.exitCode != null) {
-          if (!healthy &&
-              owned.exitCode == null &&
-              owned.specializing &&
-              !owned.stopping &&
-              !_shuttingDown) {
-            throw LlamaEngineException(
-              '${owned.textPreparationProgress} 等待超时（${specializationTimeout.inMinutes} 分钟）。请在「Core AI 缓存」中准备缺失档位后重试。',
-            );
-          }
           throw LlamaEngineException(
             '引擎未完成冷加载${owned.log.isEmpty ? '' : ': ${_failureReason(owned.log)}'}',
           );

@@ -68,6 +68,7 @@ class RuntimeInstance {
     required Set<RuntimeCapability> capabilities,
     this.error,
     this.startupProgress,
+    this.preparationStartedAt,
     this.capacity,
     this.inferenceConcurrency,
     List<String>? inputModalities,
@@ -88,6 +89,7 @@ class RuntimeInstance {
   final Set<RuntimeCapability> capabilities;
   final String? error;
   final String? startupProgress;
+  final DateTime? preparationStartedAt;
   final bool temporaryTest;
   final String? launchInstanceId;
   final int? launchRevision;

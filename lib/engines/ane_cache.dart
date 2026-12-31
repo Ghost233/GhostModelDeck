@@ -539,14 +539,11 @@ class _BoundedLineSplitter extends StringConversionSinkBase {
   void close() => _flush();
 }
 
-Duration defaultTimeoutForAneCacheAction(AneCacheAction action) =>
+Duration? defaultTimeoutForAneCacheAction(AneCacheAction action) =>
     switch (action) {
       AneCacheAction.status => const Duration(seconds: 30),
       AneCacheAction.clear => const Duration(seconds: 60),
-      // Single 8192-token ANE compilation can exceed 430s; allow headroom for
-      // full-bucket prepare/rebuild while preserving cancel and timeout guards.
-      AneCacheAction.prepare ||
-      AneCacheAction.rebuild => const Duration(minutes: 60),
+      AneCacheAction.prepare || AneCacheAction.rebuild => null,
     };
 
 Future<AneCacheSnapshot> runAneCacheCommand({
@@ -604,10 +601,12 @@ Future<AneCacheSnapshot> runAneCacheCommand({
   cancellation?.addListener(onCancel);
   if (cancellation?.isCancelled == true) terminate();
 
-  timeoutTimer = Timer(effectiveTimeout, () {
-    timedOut = true;
-    terminate();
-  });
+  if (effectiveTimeout != null) {
+    timeoutTimer = Timer(effectiveTimeout, () {
+      timedOut = true;
+      terminate();
+    });
+  }
 
   final stdoutDone = Completer<void>();
   final stdoutSub = child.stdout.listen(
@@ -658,7 +657,7 @@ Future<AneCacheSnapshot> runAneCacheCommand({
   try {
     exitCode = await child.exitCode;
   } finally {
-    timeoutTimer.cancel();
+    timeoutTimer?.cancel();
     killTimer?.cancel();
     cancellation?.removeListener(onCancel);
   }
@@ -671,7 +670,7 @@ Future<AneCacheSnapshot> runAneCacheCommand({
   if (cancellation?.isCancelled == true) {
     throw const AneCacheCommandCancelled();
   }
-  if (timedOut) {
+  if (timedOut && effectiveTimeout != null) {
     throw AneCacheException(
       'Core AI 缓存${action.label}超时（${effectiveTimeout.inSeconds} 秒）',
     );
