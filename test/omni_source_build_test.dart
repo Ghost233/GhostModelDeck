@@ -365,6 +365,7 @@ void main() {
       );
       catalog = _CapturingCatalog(
         library: library,
+        sourceBuilder: EngineSourceBuilder(Directory('${root.path}/sources')),
         officialEngine: official,
         useRegistry: ModelUseRegistry(library),
         registryFile: File('${root.path}/registry.json'),
@@ -382,23 +383,30 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () => showDialog<bool>(
-                context: context,
-                barrierDismissible: false,
-                builder: (_) => EngineSourceDialog(
-                  catalog: catalog,
-                  preset: EngineCatalog.omniSourceRequest,
-                ),
-              ),
-              child: const Text('open'),
-            ),
+          body: EnginePage(
+            catalog: catalog,
+            pickEngineDirectory: () async => null,
           ),
         ),
       ),
     );
-    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('构建 Omni 主线'), findsNothing);
+    expect(find.text('从 Git 构建'), findsOneWidget);
+    expect(find.text('llama.cpp-omni · 官方主线'), findsOneWidget);
+    expect(find.text('OpenBMB/llama.cpp-omni'), findsOneWidget);
+    expect(catalog.state.entries.any((e) => e.isOfficialOmniMainline), isFalse);
+    final search = find.byKey(const Key('engines-search'));
+    await tester.enterText(search, 'OpenBMB');
+    await tester.pumpAndSettle();
+    expect(find.text('未安装'), findsOneWidget);
+    final install = find.byKey(const Key('engine-omni-install'));
+    expect(
+      find.descendant(of: install, matching: find.text('安装')),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(install);
+    await tester.tap(install);
     await tester.pumpAndSettle();
     expect(find.byType(EngineSourceDialog), findsOneWidget);
     expect(find.text('引擎家族：llama.cpp-omni'), findsOneWidget);
@@ -514,8 +522,8 @@ void main() {
         }),
       );
       await tester.pumpAndSettle();
-      expect(find.text('构建 Omni 主线'), findsOneWidget);
-      expect(find.byKey(const Key('engine-source-omni')), findsOneWidget);
+      expect(find.text('构建 Omni 主线'), findsNothing);
+      expect(find.byKey(const Key('engine-omni-install')), findsNothing);
       expect(find.text('llama.cpp-omni · 官方主线'), findsOneWidget);
 
       final more = find.byKey(const ValueKey('engine-more:$omniId'));
@@ -531,9 +539,9 @@ void main() {
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
 
-      final topButton = find.byKey(const Key('engine-source-omni'));
-      await tester.ensureVisible(topButton);
-      await tester.tap(topButton);
+      final components = find.text('管理组件');
+      await tester.ensureVisible(components);
+      await tester.tap(components);
       await tester.pumpAndSettle();
       expect(find.byType(EngineSourceDialog), findsOneWidget);
       expect(find.text('构建目标：llama-omni-server'), findsOneWidget);
@@ -551,7 +559,11 @@ class _CapturingCatalog extends EngineCatalog {
     required super.officialEngine,
     required super.useRegistry,
     required super.registryFile,
+    super.sourceBuilder,
   });
+
+  @override
+  Future<void> refresh() async {}
 
   EngineSourceBuildRequest? captured;
 

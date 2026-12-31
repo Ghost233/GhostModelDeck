@@ -52,7 +52,11 @@ void main() {
       await tester.pump();
       expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, '安装'))
+            .widget<FilledButton>(
+              find.byKey(
+                const ValueKey('engine-install:${EngineCatalog.standardId}'),
+              ),
+            )
             .onPressed,
         isNotNull,
       );

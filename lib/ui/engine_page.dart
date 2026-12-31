@@ -13,6 +13,32 @@ import '../engines/engine_source_build.dart';
 import 'engine_source_dialog.dart';
 import '../engines/llama_engine.dart';
 
+// Presets appear in management only, never in the runnable engine catalog.
+class _EngineRow {
+  const _EngineRow(this.entry, this.family);
+  final EngineRegistration? entry;
+  final EngineFamily family;
+  bool get omni => family == EngineFamily.llamaCppOmni;
+  String get id =>
+      entry?.id ?? (omni ? 'omni-mainline-preset' : 'splash-unlinked');
+  String get name => entry != null
+      ? engineDisplayName(entry!)
+      : omni
+      ? EngineCatalog.omniSourceRequest.name
+      : 'Splash';
+  String get source => entry != null
+      ? engineSourceLabel(entry!)
+      : omni
+      ? repositoryDisplayLabel(EngineCatalog.omniSourceRequest.source)
+      : 'incoai/splash';
+  String get status => entry != null
+      ? _statusLabel(entry!)
+      : omni
+      ? '未安装'
+      : '未关联';
+  String get version => entry?.version ?? entry?.release?.tag ?? '';
+}
+
 class EnginePage extends StatefulWidget {
   const EnginePage({
     super.key,
@@ -262,6 +288,52 @@ class _EnginePageState extends State<EnginePage> {
     );
   }
 
+  Widget _omniInstall() {
+    final preset = EngineCatalog.omniSourceRequest;
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        IconButton(
+          tooltip: '引擎详情',
+          icon: const Icon(Icons.info_outline, size: 18),
+          onPressed: () => showDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text(preset.name),
+              content: SelectableText(
+                '${preset.source}\n分支 ${preset.ref}\n构建目标 ${preset.target}\n可分别下载视觉和音频编码器。',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('关闭'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const IconButton(
+          tooltip: '安装后可设置启动参数',
+          onPressed: null,
+          icon: Icon(Icons.tune, size: 18),
+        ),
+        FilledButton(
+          key: const Key('engine-omni-install'),
+          onPressed: widget.catalog.sourceBuilder == null
+              ? null
+              : () => _buildSource(preset: preset),
+          child: Text(
+            widget.catalog.sourceBuildActive &&
+                    widget.catalog.sourceBuildRequest?.family ==
+                        EngineFamily.llamaCppOmni
+                ? '管理组件'
+                : '安装',
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _tableActions(EngineRegistration entry, bool busy) {
     final checking = _checkingUpdates.contains(entry.id);
     final installing = widget.catalog.managedOperationActive(entry.id);
@@ -288,6 +360,13 @@ class _EnginePageState extends State<EnginePage> {
           onPressed: busy ? null : () => _configure(entry),
           icon: const Icon(Icons.tune, size: 18),
         ),
+        if (entry.isOfficialOmniMainline &&
+            widget.catalog.sourceBuilder != null)
+          TextButton(
+            onPressed: () =>
+                _buildSource(preset: EngineCatalog.omniSourceRequest),
+            child: const Text('管理组件'),
+          ),
         if (entry.status == LlamaInstallationStatus.installing &&
             widget.onDownloadStarted != null)
           OutlinedButton(
@@ -296,6 +375,7 @@ class _EnginePageState extends State<EnginePage> {
           )
         else if (!linked && !installed)
           FilledButton(
+            key: ValueKey('engine-install:${entry.id}'),
             onPressed:
                 busy || entry.status == LlamaInstallationStatus.installing
                 ? null
@@ -430,22 +510,6 @@ class _EnginePageState extends State<EnginePage> {
                     label: const Text('从 Git 构建'),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: widget.catalog.sourceBuilder == null
-                      ? '源码构建服务尚未准备'
-                      : '从 OpenBMB/llama.cpp-omni 官方主线构建 Omni 引擎',
-                  child: OutlinedButton.icon(
-                    key: const Key('engine-source-omni'),
-                    onPressed: widget.catalog.sourceBuilder == null
-                        ? null
-                        : () => _buildSource(
-                            preset: EngineCatalog.omniSourceRequest,
-                          ),
-                    icon: const Icon(Icons.build_outlined, size: 18),
-                    label: const Text('构建 Omni 主线'),
-                  ),
-                ),
               ],
             ),
           ),
@@ -461,25 +525,32 @@ class _EnginePageState extends State<EnginePage> {
             ),
           if (busy) const LinearProgressIndicator(minHeight: 2),
           Expanded(
-            child: ManagementTable<EngineRegistration?>(
+            child: ManagementTable<_EngineRow>(
               id: 'engines',
-              items: [...entries, if (showSplash) null],
-              rowKey: (entry) => entry?.id ?? 'splash-unlinked',
-              searchText: (entry) => entry == null
-                  ? 'Splash incoai/splash'
-                  : '${engineDisplayName(entry)} ${engineSourceLabel(entry)} ${entry.version ?? entry.release?.tag ?? ''}',
-              status: (entry) => entry == null ? '未关联' : _statusLabel(entry),
+              items: [
+                for (final entry in entries) _EngineRow(entry, entry.family),
+                if (showSplash) const _EngineRow(null, EngineFamily.splash),
+                if (!entries.any((e) => e.isOfficialOmniMainline))
+                  const _EngineRow(null, EngineFamily.llamaCppOmni),
+              ],
+              rowKey: (row) => row.id,
+              searchText: (row) => '${row.name} ${row.source} ${row.version}',
+              status: (row) => row.status,
               columns: [
                 ManagementColumn(
                   label: '引擎名',
                   minWidth: 170,
                   flex: 2,
-                  compare: (a, b) =>
-                      (a == null ? 'Splash' : engineDisplayName(a)).compareTo(
-                        b == null ? 'Splash' : engineDisplayName(b),
-                      ),
-                  cell: (entry) {
-                    if (entry == null) return const Text('Splash');
+                  compare: (a, b) => a.name.compareTo(b.name),
+                  cell: (row) {
+                    final entry = row.entry;
+                    if (entry == null) {
+                      return Text(
+                        row.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      );
+                    }
                     final notice =
                         entry.error ??
                         widget.catalog.configurationVersionNoticeFor(entry.id);
@@ -514,15 +585,9 @@ class _EnginePageState extends State<EnginePage> {
                   label: '仓库或本地路径',
                   minWidth: 220,
                   flex: 3,
-                  compare: (a, b) =>
-                      (a == null ? 'incoai/splash' : engineSourceLabel(a))
-                          .compareTo(
-                            b == null ? 'incoai/splash' : engineSourceLabel(b),
-                          ),
-                  cell: (entry) {
-                    final source = entry == null
-                        ? 'incoai/splash'
-                        : engineSourceLabel(entry);
+                  compare: (a, b) => a.source.compareTo(b.source),
+                  cell: (row) {
+                    final source = row.source;
                     return Tooltip(
                       message: source,
                       child: Text(
@@ -536,14 +601,13 @@ class _EnginePageState extends State<EnginePage> {
                 ManagementColumn(
                   label: '版本',
                   minWidth: 160,
-                  compare: (a, b) => (a?.version ?? a?.release?.tag ?? '')
-                      .compareTo(b?.version ?? b?.release?.tag ?? ''),
-                  cell: (entry) => Text(
-                    entry == null
-                        ? '—'
-                        : entry.version == null
-                        ? '${entry.release?.tag ?? '未知版本'} · macOS arm64'
-                        : engineVersionLabel(entry.version),
+                  compare: (a, b) => a.version.compareTo(b.version),
+                  cell: (row) => Text(
+                    row.entry == null
+                        ? (row.omni ? 'main · macOS arm64' : '—')
+                        : row.entry!.version == null
+                        ? '${row.entry!.release?.tag ?? '未知版本'} · macOS arm64'
+                        : engineVersionLabel(row.entry!.version),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -552,25 +616,26 @@ class _EnginePageState extends State<EnginePage> {
                   label: '状态',
                   minWidth: 150,
                   flex: 0,
-                  compare: (a, b) => (a == null ? '未关联' : _statusLabel(a))
-                      .compareTo(b == null ? '未关联' : _statusLabel(b)),
-                  cell: (entry) => entry == null
-                      ? const JevStatusChip(
-                          label: '未关联',
+                  compare: (a, b) => a.status.compareTo(b.status),
+                  cell: (row) => row.entry == null
+                      ? JevStatusChip(
+                          label: row.status,
                           tone: JevStatusTone.neutral,
                         )
-                      : _status(context, entry),
+                      : _status(context, row.entry!),
                 ),
                 ManagementColumn(
                   label: '操作',
                   minWidth: 280,
                   flex: 0,
-                  cell: (entry) => entry == null
-                      ? OutlinedButton(
+                  cell: (row) => row.entry != null
+                      ? _tableActions(row.entry!, busy)
+                      : row.omni
+                      ? _omniInstall()
+                      : OutlinedButton(
                           onPressed: busy ? null : _link,
                           child: const Text('关联'),
-                        )
-                      : _tableActions(entry, busy),
+                        ),
                 ),
               ],
             ),
