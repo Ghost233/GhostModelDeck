@@ -193,6 +193,13 @@ void main() {
       expect(omni.isOfficialOmniMainline, isTrue);
       expect(omni.isOfficialLlamaMainline, isFalse);
       expect(omni.sourceBuild!['target'], 'llama-omni-server');
+      expect(
+        omni.sourceBuild!['configure_arguments'],
+        containsAll([
+          '-DCMAKE_C_COMPILER_LAUNCHER=/fixture/tools/ccache',
+          '-DCMAKE_CXX_COMPILER_LAUNCHER=/fixture/tools/ccache',
+        ]),
+      );
       expect(omni.sourceBuild!['family'], 'llamaCppOmni');
       expect(omni.sourceBuild!['executable'], omni.path);
       expect(omni.path, endsWith('/build/bin/llama-omni-server'));
@@ -596,7 +603,9 @@ class _BuildProcessIO implements EngineSourceProcessIO {
     commands.add(List.of(arguments));
     var output = '';
     var exit = 0;
-    if (executable == '/usr/bin/uname') {
+    if (executable == '/usr/bin/which' && arguments.single == 'ccache') {
+      output = '/fixture/tools/ccache\n';
+    } else if (executable == '/usr/bin/uname') {
       output = 'arm64\n';
     } else if (executable == '/usr/bin/xcrun') {
       output = '/fixture/${arguments.last}\n';
