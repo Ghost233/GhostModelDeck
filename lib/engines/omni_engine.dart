@@ -545,7 +545,7 @@ class OmniEngine
       );
       if (missingEncoders.isNotEmpty) {
         throw OmniEngineException(
-          '请先在引擎管理 → 构建 Omni 主线中下载或修复${missingEncoders.map((e) => e.label).join('、')}',
+          '请先在引擎管理 → llama.cpp-omni · 官方主线中下载或修复${missingEncoders.map((e) => e.label).join('、')}',
         );
       }
     }

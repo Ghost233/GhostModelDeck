@@ -216,7 +216,10 @@ void main() {
       await tester.pump();
       await selectParameterGroup(tester, '参数文本与命令');
       expect(find.text('完整启动命令'), findsOneWidget);
-      expect(find.textContaining('--ctx-size 2048'), findsOneWidget);
+      expect(
+        find.textContaining(RegExp(r'llama-server.*--ctx-size 2048\b')),
+        findsOneWidget,
+      );
       final copy = find.byTooltip('复制命令');
       await tester.ensureVisible(copy);
       await tester.tap(copy);
@@ -374,10 +377,10 @@ void main() {
     expect(find.text('版本'), findsOneWidget);
     expect(find.text('jundot/omlx'), findsOneWidget);
     expect(find.text('生产模型运行尚未接通'), findsNothing);
-    expect(find.text('未安装'), findsNWidgets(2));
+    expect(find.text('未安装'), findsNWidgets(3));
     expect(find.text('Splash'), findsOneWidget);
     expect(find.text('incoai/splash'), findsOneWidget);
-    expect(find.text('安装'), findsNWidgets(2));
+    expect(find.text('安装'), findsNWidgets(3));
     expect(find.text('Ready'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -429,7 +432,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('关联引擎'), findsOneWidget);
-      expect(find.text('安装'), findsOneWidget);
+      expect(find.text('安装'), findsNWidgets(2));
       expect(find.text('运行'), findsNothing);
       expect(find.text('启动模型'), findsNothing);
       expect(find.byType(DropdownButtonFormField<String>), findsOneWidget);
@@ -534,7 +537,10 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('llama.cpp · b11146'), findsOneWidget);
-      expect(find.text('安装'), findsOneWidget);
+      final installStandard = find.byKey(
+        const ValueKey('engine-install:${EngineCatalog.standardId}'),
+      );
+      expect(installStandard, findsOneWidget);
       await tester.runAsync(
         () => HttpOverrides.runWithHttpOverrides(() async {
           final installed = catalog.changes.firstWhere(
@@ -542,8 +548,8 @@ void main() {
                 standard.state.installation ==
                 LlamaInstallationStatus.installed,
           );
-          await tester.ensureVisible(find.widgetWithText(FilledButton, '安装'));
-          await tester.tap(find.widgetWithText(FilledButton, '安装'));
+          await tester.ensureVisible(installStandard);
+          await tester.tap(installStandard);
           await installed.timeout(const Duration(seconds: 5));
           await catalog.refresh();
           await tester.pump();
@@ -553,7 +559,7 @@ void main() {
       expect(requests, 1);
       expect(standard.executablePath, endsWith('/v0.5.0/llama-server'));
       expect(jev.state.installation, LlamaInstallationStatus.installed);
-      expect(find.text('安装'), findsNothing);
+      expect(installStandard, findsNothing);
       await tester.runAsync(() async {
         final more = find.byKey(
           const ValueKey('engine-more:${EngineCatalog.standardId}'),
@@ -595,7 +601,7 @@ void main() {
         await tester.runAsync(() => File(jev.executablePath!).exists()),
         isTrue,
       );
-      expect(find.text('安装'), findsOneWidget);
+      expect(installStandard, findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
