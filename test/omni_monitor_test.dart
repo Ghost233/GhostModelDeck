@@ -16,6 +16,7 @@ import 'fixtures/council_runtime.dart';
 void main() {
   testWidgets('首屏显示最新帧、概率与容量，选择历史帧可查看耗时', (tester) async {
     final data = omni(
+      launchOptions: const OmniLaunchOptions(contextSize: 16384),
       frames: [
         OmniFrameMetric.tryParseCsvLine('8,listen,4,8,12,200,0,0')!,
         OmniFrameMetric.tryParseCsvLine('9,speak,5,22,27,8192,3,0')!,
@@ -90,7 +91,7 @@ void main() {
     expect(live.stallCheckOff, isTrue);
     await pumpPanel(tester, omni(live: live));
     expect(find.text('卡顿检测已关闭（stall_check: off）'), findsOneWidget);
-    expect(find.text('空闲，已清除旧帧'), findsOneWidget);
+    expect(find.text('等待新会话'), findsOneWidget);
   });
 
   testWidgets('/live failure still shows metrics.csv frames independently', (
@@ -124,25 +125,22 @@ void main() {
     );
   });
 
-  testWidgets(
-    'idleCleared clears old frames and empty idle sessions show idle',
-    (tester) async {
-      final frames = [
-        OmniFrameMetric.tryParseCsvLine('7,speak,12.5,340,352.5,1024,48,18')!,
-      ];
-      await pumpPanel(tester, omni(idleCleared: true, frames: frames));
-      expect(find.text('空闲，已清除旧帧'), findsOneWidget);
-      expect(find.byKey(const Key('omni-frame-7')), findsNothing);
+  testWidgets('会话结束保留历史帧，首次空闲显示等待', (tester) async {
+    final frames = [
+      OmniFrameMetric.tryParseCsvLine('7,speak,12.5,340,352.5,1024,48,18')!,
+    ];
+    await pumpPanel(tester, omni(sessionEnded: true, frames: frames));
+    expect(find.text('会话已结束'), findsOneWidget);
+    expect(find.byKey(const Key('omni-frame-7')), findsOneWidget);
 
-      final live = OmniLiveStatus.parse(
-        '{"engine":"comni","status":"ok","sessions":0,"stalled":0}',
-        httpStatus: 200,
-      );
-      await pumpPanel(tester, omni(live: live));
-      expect(find.text('空闲，已清除旧帧'), findsOneWidget);
-      expect(find.byKey(const Key('omni-frame-7')), findsNothing);
-    },
-  );
+    final live = OmniLiveStatus.parse(
+      '{"engine":"comni","status":"ok","sessions":0,"stalled":0}',
+      httpStatus: 200,
+    );
+    await pumpPanel(tester, omni(live: live));
+    expect(find.text('等待新会话'), findsOneWidget);
+    expect(find.byKey(const Key('omni-frame-7')), findsNothing);
+  });
 
   testWidgets(
     'launch configuration is distinct from observed WS session overrides',
@@ -234,28 +232,18 @@ void main() {
     expect(find.text('ls_decision_mode：默认'), findsOneWidget);
   });
 
-  testWidgets(
-    'relayUri is promoted, endpoints and unsupported OpenAI list shown',
-    (tester) async {
-      await pumpPanel(
-        tester,
-        omni(relayUri: Uri.parse('ws://127.0.0.1:9001/backend')),
-      );
-      expect(find.text('WS 转发地址：ws://127.0.0.1:9001/backend'), findsOneWidget);
-      expect(
-        find.text(
-          '原生端点：GET /health · GET /live · POST /v1/stream/omni_init · WS /backend',
-        ),
-        findsOneWidget,
-      );
-      expect(find.textContaining('不支持普通 OpenAI 端点'), findsOneWidget);
-      expect(find.textContaining('/v1/chat/completions'), findsOneWidget);
+  testWidgets('保留转发地址并移除无关端点提示', (tester) async {
+    await pumpPanel(
+      tester,
+      omni(relayUri: Uri.parse('ws://127.0.0.1:9001/backend')),
+    );
+    expect(find.text('WS 转发地址：ws://127.0.0.1:9001/backend'), findsOneWidget);
+    expect(find.textContaining('/v1/chat/completions'), findsNothing);
 
-      await pumpPanel(tester, omni(port: 8080));
-      expect(find.textContaining('127.0.0.1:8080'), findsOneWidget);
-      expect(find.textContaining('未启用转发'), findsOneWidget);
-    },
-  );
+    await pumpPanel(tester, omni(port: 8080));
+    expect(find.textContaining('127.0.0.1:8080'), findsOneWidget);
+    expect(find.textContaining('未启用转发'), findsOneWidget);
+  });
 
   testWidgets('frame metrics never fabricate throughput', (tester) async {
     final frames = [
@@ -516,7 +504,7 @@ OmniTelemetry omni({
   List<OmniFrameMetric> frames = const [],
   String? metricsError,
   String? metricsSessionDir,
-  bool idleCleared = false,
+  bool sessionEnded = false,
   OmniSessionObservation? session,
   OmniAssetLayout? assets,
   int? port = 8080,
@@ -528,17 +516,15 @@ OmniTelemetry omni({
   frames: frames,
   metricsError: metricsError,
   metricsSessionDir: metricsSessionDir,
-  idleCleared: idleCleared,
+  sessionEnded: sessionEnded,
   session: session,
   assets: assets,
   port: port,
   relayUri: relayUri,
 );
 
-RuntimeTelemetry omniRuntime({OmniTelemetry? omni}) => RuntimeTelemetry(
-  omni: omni,
-  notice: 'Omni 不提供 /slots、/metrics 或 OpenAI 文本端点；不估算吞吐速度。',
-);
+RuntimeTelemetry omniRuntime({OmniTelemetry? omni}) =>
+    RuntimeTelemetry(omni: omni);
 
 MonitorTarget _target(RuntimeMonitorSource source) => MonitorTarget(
   id: 'omni',

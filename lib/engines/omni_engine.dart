@@ -13,6 +13,7 @@ import 'engine_parameter_recognition.dart';
 import 'engine_runtime.dart';
 import 'llama_engine.dart';
 import 'omni_engine_models.dart';
+import 'omni_frame_tracker.dart';
 import 'omni_encoders.dart';
 import 'omni_memory_guard.dart';
 import 'omni_relay.dart';
@@ -106,11 +107,7 @@ class _ManagedOmniProcess {
   RuntimeInstanceStatus status = RuntimeInstanceStatus.starting;
   String? startupProgress = '正在启动 llama-omni-server…';
   String? error;
-  OmniSessionObservation? session;
-  List<OmniFrameMetric> cachedFrames = const [];
-  String? cachedMetricsDir;
-  final Set<String> staleMetricsDirs = <String>{};
-  DateTime? sessionClosedAt;
+  OmniFrameTracker tracker = OmniFrameTracker();
   bool stopping = false;
   bool initCancelled = false;
   DecisionCancellation? startupCancellation;
@@ -677,14 +674,14 @@ class OmniEngine
       }
 
       void onLogLine(String line) {
-        final updated = OmniSessionObservation.applyLogLine(
-          process!.session,
-          _redactOmniLog(line),
-        );
-        if (updated != null && updated != process.session) {
-          process.session = updated;
-          _publish();
+        final owner = process!;
+        final safe = _redactOmniLog(line);
+        final previous = owner.tracker.session;
+        if (safe.contains('WS /backend: session ') && safe.contains(' activated,') && owner.tracker.ended) {
+          owner.tracker = OmniFrameTracker();
         }
+        owner.tracker.log(safe);
+        if (previous != owner.tracker.session) _publish();
       }
 
       _logs.capture(
@@ -760,24 +757,12 @@ class OmniEngine
   void _handleRelayEvent(String instanceId, Map<String, Object?> event) {
     final process = _processes[instanceId];
     if (process == null) return;
-    if (event['type'] == 'session.closed') {
-      if (process.cachedMetricsDir case final dir?) {
-        process.staleMetricsDirs.add(dir);
-      }
-      process.cachedFrames = const [];
-      process.cachedMetricsDir = null;
-      process.sessionClosedAt = DateTime.now();
-    } else if (event['type'] == 'session.init') {
-      process.sessionClosedAt = null;
+    if (event['type'] == 'session.init') {
+      process.tracker = OmniFrameTracker();
     }
-    final updated = OmniSessionObservation.applyRelayEvent(
-      process.session,
-      event,
-    );
-    if (updated != null && updated != process.session) {
-      process.session = updated;
-      _publish();
-    }
+    final previous = process.tracker.session;
+    process.tracker.event(event);
+    if (previous != process.tracker.session) _publish();
   }
 
   static final _sensitiveLogPattern = RegExp(
@@ -952,69 +937,47 @@ class OmniEngine
       liveError = '$error';
     }
 
-    // Read per-frame metrics independently of /live.
-    List<OmniFrameMetric> frames = const [];
-    String? metricsDir;
+    // Snapshot a single session; a late CSV poll must never populate its successor.
+    final tracker = process.tracker;
     String? metricsError;
-    var idleCleared = false;
     final child = process.child;
-    if (live?.sessions == 0) {
-      if (process.cachedFrames.isNotEmpty || process.sessionClosedAt != null) {
-        idleCleared = true;
-      }
-      if (process.cachedMetricsDir case final dir?) {
-        process.staleMetricsDirs.add(dir);
-      }
-      process.cachedFrames = const [];
-      process.cachedMetricsDir = null;
-      if (process.session?.relayConnected != true) {
-        process.session = null;
-      }
-    } else if (child != null) {
+    // A reconnect can leave the previous CSV on disk until session.created.
+    final awaitingId = tracker.session?.relayConnected == true &&
+        tracker.session?.sessionId == null;
+    if (child != null && live?.sessions != 0 && !tracker.ended && !awaitingId) {
       final read = await metricsReader.readLatest(
-        privateTmpDir: process.privateTmpDir,
-        pid: child.pid,
+        privateTmpDir: process.privateTmpDir, pid: child.pid,
       );
-      metricsError = read.error;
-      final isStaleClosedDir =
-          read.sessionDirName != null &&
-          process.staleMetricsDirs.contains(read.sessionDirName) &&
-          process.sessionClosedAt != null;
-      if (isStaleClosedDir) {
-        frames = const [];
-        metricsDir = null;
-        idleCleared = true;
-      } else {
-        metricsDir = read.sessionDirName;
+      final id = tracker.session?.sessionId;
+      if (!tracker.ended && (id == null || read.sessionDirName == id)) {
+        metricsError = read.error;
         if (read.frames.isNotEmpty) {
-          if (read.sessionDirName != null) {
-            process.staleMetricsDirs.remove(read.sessionDirName);
+          tracker.directory = read.sessionDirName;
+          for (final frame in read.frames) {
+            tracker.add(frame);
           }
-          frames = read.frames;
-          process.cachedFrames = frames;
-          process.cachedMetricsDir = metricsDir;
-        } else if (read.error == null && live?.sessions != 0) {
-          frames = process.cachedFrames;
-          metricsDir ??= process.cachedMetricsDir;
         }
       }
     }
+    final current = process.tracker;
 
     return RuntimeTelemetry(
       omni: OmniTelemetry(
         launchOptions: process.options,
         live: live,
         liveError: liveError,
-        frames: frames,
-        metricsError: metricsError,
-        metricsSessionDir: metricsDir,
-        idleCleared: idleCleared,
-        session: process.session,
+        frames: current.frames,
+        metricsError: identical(current, tracker) ? metricsError : null,
+        metricsSessionDir: current.directory,
+        sessionEnded: current.ended || (live?.sessions == 0 && current.frames.isNotEmpty && current.session?.relayConnected != true),
+        session: current.session,
+        inputTokens: current.inputTokens,
+        outputTokens: current.outputTokens,
         assets: process.assets,
         port: process.port,
         relayUri: process.relayUri,
       ),
-      notice: 'Omni 不提供 /slots、/metrics 或 OpenAI 文本端点；不估算吞吐速度。',
+
     );
   }
 

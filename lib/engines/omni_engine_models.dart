@@ -35,13 +35,7 @@ abstract final class OmniDefaults {
     'POST /v1/stream/omni_init',
     'WS /backend',
   ];
-  static const List<String> unsupportedEndpoints = [
-    '/v1/chat/completions',
-    '/v1/models',
-    '/slots',
-    '/metrics',
-    '/props',
-  ];
+
 
   static const realtimeEnvironment = {
     'LLAMA_MOE_KEEP_DECODE': '1',
@@ -619,6 +613,8 @@ enum OmniFrameKind {
   };
 }
 
+typedef OmniProfile = ({int input, int output, double prefill, double decode, double? vision, double? audio, int? audioTokens, int? imageTokens, double? probability});
+
 /// One complete row from metrics.csv:
 /// frame,kind,prefill_ms,generate_ms,wall_ms,n_past,tts_tokens,queue_ms
 class OmniFrameMetric {
@@ -632,6 +628,7 @@ class OmniFrameMetric {
     this.nPast,
     this.ttsTokens,
     this.queueMs,
+    this.profile,
   });
 
   final int frame;
@@ -643,6 +640,7 @@ class OmniFrameMetric {
   final int? nPast;
   final int? ttsTokens;
   final double? queueMs;
+  final OmniProfile? profile;
 
   static OmniFrameMetric? tryParseCsvLine(String line) {
     final trimmed = line.trim();
@@ -688,7 +686,7 @@ class OmniFrameMetric {
       wallMs == other.wallMs &&
       nPast == other.nPast &&
       ttsTokens == other.ttsTokens &&
-      queueMs == other.queueMs;
+      queueMs == other.queueMs && profile == other.profile;
 
   @override
   int get hashCode => Object.hash(
@@ -701,6 +699,7 @@ class OmniFrameMetric {
     nPast,
     ttsTokens,
     queueMs,
+    profile,
   );
 }
 
@@ -943,16 +942,16 @@ class OmniTelemetry {
     List<OmniFrameMetric> frames = const [],
     this.metricsError,
     this.metricsSessionDir,
-    this.idleCleared = false,
+    this.sessionEnded = false,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
     this.session,
     this.assets,
     this.port,
     this.relayUri,
     List<String> nativeEndpoints = OmniDefaults.nativeEndpoints,
-    List<String> unsupportedEndpoints = OmniDefaults.unsupportedEndpoints,
   }) : frames = List.unmodifiable(frames),
-       nativeEndpoints = List.unmodifiable(nativeEndpoints),
-       unsupportedEndpoints = List.unmodifiable(unsupportedEndpoints);
+       nativeEndpoints = List.unmodifiable(nativeEndpoints);
 
   final OmniLaunchOptions launchOptions;
   final OmniLiveStatus? live;
@@ -960,13 +959,15 @@ class OmniTelemetry {
   final List<OmniFrameMetric> frames;
   final String? metricsError;
   final String? metricsSessionDir;
-  final bool idleCleared;
+  final bool sessionEnded;
+  final int inputTokens;
+  final int outputTokens;
   final OmniSessionObservation? session;
   final OmniAssetLayout? assets;
   final int? port;
   final Uri? relayUri;
   final List<String> nativeEndpoints;
-  final List<String> unsupportedEndpoints;
+
 
   OmniFrameMetric? get latestFrame => frames.isEmpty ? null : frames.last;
 
@@ -978,7 +979,8 @@ class OmniTelemetry {
         liveError != other.liveError ||
         metricsError != other.metricsError ||
         metricsSessionDir != other.metricsSessionDir ||
-        idleCleared != other.idleCleared ||
+        sessionEnded != other.sessionEnded ||
+        inputTokens != other.inputTokens || outputTokens != other.outputTokens ||
         session != other.session ||
         assets != other.assets ||
         port != other.port ||

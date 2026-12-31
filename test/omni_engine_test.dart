@@ -588,6 +588,7 @@ void main() {
         'payload': {'mode': 'turn_based', 'use_tts': false, 'fc_duplex': true},
       });
 
+      relay!.onEvent({'type': 'session.created', 'session_id': 's1'});
       // /live 503 stalled + metrics.csv frames
       liveMode = 'stalled';
       final stalled = await engine.readTelemetry(run.id, cancellation: DecisionCancellation());
@@ -604,12 +605,34 @@ void main() {
       expect(liveErr.omni?.liveError, contains('500'));
       expect(liveErr.omni?.frames.length, 2);
 
-      // Idle sessions=0 clears old frames
+      // A closed session retains its last numeric snapshot, even after CSV removal.
+      relay!.onEvent({'type': 'session.closed'});
       liveMode = 'active';
       final idle = await engine.readTelemetry(run.id, cancellation: DecisionCancellation());
       expect(idle.omni?.live?.isOk, true);
-      expect(idle.omni?.frames, isEmpty);
-      expect(idle.omni?.idleCleared, true);
+      expect(idle.omni?.frames, hasLength(2));
+      expect(idle.omni?.sessionEnded, true);
+      relay!.onEvent({'type':'session.init','payload':{'mode':'full_duplex'}});
+      liveMode = 'stalled';
+      final reconnect = await engine.readTelemetry(
+        run.id, cancellation: DecisionCancellation(),
+      );
+      expect(reconnect.omni!.frames, isEmpty);
+      relay!.onEvent({'type': 'session.created', 'session_id': 's2'});
+      final active = await engine.readTelemetry(
+        run.id, cancellation: DecisionCancellation(),
+      );
+      expect(active.omni!.frames, isEmpty);
+      liveMode = 'active';
+      relay!.onEvent({'type':'response.output.delta','kind':'text','response_id':'s2_resp_1','metrics':{'p_speak':0.8}});
+      relay!.onEvent({'type':'response.done','response_id':'s2_resp_1','metrics':{'wall_clock_ms':45,'kv_cache_length':83}});
+      relay!.onEvent({'type':'session.closed'});
+      final saved = await engine.readTelemetry(run.id, cancellation:DecisionCancellation());
+      expect(saved.omni!.frames.single.wallMs,45);
+      expect(saved.omni!.latestFrame!.nPast,83);
+      expect(saved.omni!.session!.pSpeak,0.8);
+      expect(saved.omni!.session!.relayConnected,false);
+      expect(saved.omni!.sessionEnded,true);
 
       await engine.stop(run.id);
       expect(relay?.closed, true);

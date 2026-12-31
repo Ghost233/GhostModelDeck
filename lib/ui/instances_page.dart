@@ -728,13 +728,7 @@ class _InstancesPageState extends State<InstancesPage> {
             endpoints[index],
             key: ValueKey('omni-endpoint:${instance.id}:$index'),
           ),
-        Text(
-          '不支持普通 OpenAI 端点（${OmniDefaults.unsupportedEndpoints.join('、')}）',
-          key: ValueKey('omni-unsupported:${instance.id}'),
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.error,
-          ),
-        ),
+
       ],
     );
   }

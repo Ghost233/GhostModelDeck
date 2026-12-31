@@ -570,14 +570,7 @@ void main() {
               endpointText('omni-live', 3),
               'WS ws://127.0.0.1:19090/backend（转发）',
             );
-            for (final id in ['omni-idle', 'omni-live']) {
-              expect(
-                tester
-                    .widget<Text>(find.byKey(ValueKey('omni-unsupported:$id')))
-                    .data,
-                '不支持普通 OpenAI 端点（/v1/chat/completions、/v1/models、/slots、/metrics、/props）',
-              );
-            }
+            expect(find.textContaining('不支持普通 OpenAI 端点'), findsNothing);
             expect(find.text('初始化中'), findsOneWidget);
             expect(find.widgetWithText(TextButton, '停止'), findsOneWidget);
             expect(tester.takeException(), isNull);
