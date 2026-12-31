@@ -26,6 +26,8 @@ class LibraryArtifact {
     required this.integrity,
     required this.engineCapability,
     this.architecture,
+    this.hasLesLayout = false,
+    this.ggufName,
     this.attentionHeadDimension,
     this.quantization,
     this.decisionType,
@@ -45,6 +47,8 @@ class LibraryArtifact {
   final AssetIntegrity integrity;
   final EngineCapability engineCapability;
   final String? architecture;
+  final bool hasLesLayout;
+  final String? ggufName;
   final int? attentionHeadDimension;
 
   bool get hasSplashPleTable => format == 'GGUF' && architecture == 'qwen4exp';
@@ -986,6 +990,8 @@ List<LibraryArtifact> _applyManifestsSync(
         integrity: integrity,
         engineCapability: artifact.engineCapability,
         architecture: artifact.architecture,
+        hasLesLayout: artifact.hasLesLayout,
+        ggufName: artifact.ggufName,
         attentionHeadDimension: artifact.attentionHeadDimension,
         quantization: artifact.quantization,
         decisionType: artifact.decisionType,
@@ -2335,6 +2341,12 @@ LibraryArtifact _ggufArtifact(List<_ScannedFile> files) {
     kind: kind,
     integrity: integrity,
     architecture: architecture,
+    ggufName: metadata['general.name'] is String
+        ? metadata['general.name'] as String
+        : null,
+    hasLesLayout:
+        metadata['les.moe.layout'] is String &&
+        (metadata['les.moe.layout'] as String).trim().isNotEmpty,
     attentionHeadDimension: attentionHeadDimension is int
         ? attentionHeadDimension
         : null,

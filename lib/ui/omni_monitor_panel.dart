@@ -354,6 +354,7 @@ class OmniMonitorPanel extends StatelessWidget {
         'TTS GPU 层 tts_gpu_layers：${options.ttsGpuLayers}',
         'Token2Wav 设备 token2wav_device：${options.token2wavDevice}',
         '上下文 --ctx-size：${options.contextSize}',
+        '权重加载：${options.moeSlotBank > 0 ? 'LES 按需加载' : '常规内存映射'}',
         'MoE Slot Bank --moe-slot-bank：${options.moeSlotBank}',
         'MoE Decode Window --moe-decode-window：${options.moeDecodeWindow}',
         'ls_decision_mode：${options.lsDecisionMode ?? '默认'}',

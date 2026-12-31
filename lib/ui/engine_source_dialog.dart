@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'omni_encoder_row.dart';
+
 import '../engines/engine_catalog.dart';
 import '../engines/engine_runtime.dart';
 import '../engines/engine_source_build.dart';
@@ -108,7 +110,7 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
     }
   }
 
-  void _build() {
+  void _build({bool downloadMissing = false}) {
     if (_busy || _form.currentState?.validate() != true) return;
     try {
       final operation = widget.catalog.buildFromSource(
@@ -122,6 +124,11 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
           family: _family,
         ),
       );
+      if (_isOmni && downloadMissing) {
+        for (final task in widget.catalog.omniEncoders.values) {
+          unawaited(task.ensureInstalled());
+        }
+      }
       // The catalog owns the job and its error state after this form closes.
       unawaited(
         operation.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
@@ -163,6 +170,22 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
                   ),
                   const SizedBox(height: 6),
                   const Text('构建任务在下载页显示；登记后可给实例选择新引擎。'),
+                  if (_isOmni) ...[
+                    const SizedBox(height: 12),
+                    const Text('MiniCPM-o 5.5 · 独立组件'),
+                    StreamBuilder<void>(
+                      stream: widget.catalog.downloadChanges,
+                      builder: (context, _) => Column(
+                        children: [
+                          for (final task in widget.catalog.omniEncoders.values)
+                            OmniEncoderRow(task: task),
+                        ],
+                      ),
+                    ),
+                    const Text('可单独下载或更新。关闭此窗口后，进度和重试入口保留在下载页。'),
+                    const Divider(height: 24),
+                    const Text('Omni 引擎 · 从源码构建'),
+                  ],
                   const SizedBox(height: 12),
                   Row(
                     children: [
@@ -296,9 +319,18 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
               onPressed: () => Navigator.pop(context),
               child: const Text('关闭'),
             ),
+          if (_isOmni)
+            OutlinedButton(
+              onPressed: _busy || widget.catalog.sourceBuildActive
+                  ? null
+                  : () => _build(downloadMissing: true),
+              child: const Text('构建并补齐组件'),
+            ),
           FilledButton(
             key: const Key('engine-source-build'),
-            onPressed: _busy ? null : _build,
+            onPressed: _busy || widget.catalog.sourceBuildActive
+                ? null
+                : _build,
             child: const Text('构建并登记'),
           ),
         ],

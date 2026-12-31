@@ -380,7 +380,7 @@ class EngineParameterRecognition {
                 : family == EngineFamily.llamaCppOmni
                 ? [
                     for (final field in EngineParameterDefinitions.omni)
-                      if (field.group != 'omni') field.name,
+                      if (!field.name.startsWith('--omni-')) field.name,
                   ]
                 : builtIn.parameters.keys)
             .where(

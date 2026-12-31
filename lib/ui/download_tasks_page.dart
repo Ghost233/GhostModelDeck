@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'byte_size_formatter.dart';
 import 'download_panel.dart';
+import 'omni_encoder_row.dart';
 import '../storage/model_downloader.dart';
 import '../engines/engine_catalog.dart';
 import '../engines/engine_labels.dart';
@@ -35,9 +36,15 @@ class DownloadTasksPage extends StatelessWidget {
               builder: (context, snapshot) {
                 final state = snapshot.data!;
                 final tasks = engines?.installationTasks ?? {};
+                final encoders =
+                    engines?.omniEncoders.values
+                        .where((e) => e.touched)
+                        .toList() ??
+                    [];
                 final engineState = tasks.isEmpty ? null : engines!.state;
                 if (state.status == DownloadStatus.idle &&
                     tasks.isEmpty &&
+                    encoders.isEmpty &&
                     engines?.sourceBuildProgress == null) {
                   return Center(
                     child: Column(
@@ -65,9 +72,9 @@ class DownloadTasksPage extends StatelessWidget {
                 final entries = tasks.entries.toList();
                 final sourceTask = engines?.sourceBuildProgress != null;
                 final modelTask = state.status != DownloadStatus.idle;
-                final activeEngines = tasks.values
-                    .where((task) => task.active)
-                    .length;
+                final activeEngines =
+                    encoders.where((e) => e.busy).length +
+                    tasks.values.where((task) => task.active).length;
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -84,6 +91,7 @@ class DownloadTasksPage extends StatelessWidget {
                       child: ListView.builder(
                         itemCount:
                             entries.length +
+                            encoders.length +
                             (sourceTask ? 1 : 0) +
                             (modelTask ? 1 : 0),
                         itemBuilder: (context, index) {
@@ -93,7 +101,18 @@ class DownloadTasksPage extends StatelessWidget {
                               child: _sourceTask(context, engines!),
                             );
                           }
-                          final engineIndex = index - (sourceTask ? 1 : 0);
+                          final componentIndex = index - (sourceTask ? 1 : 0);
+                          if (componentIndex < encoders.length) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (componentIndex == 0)
+                                  const Text('Omni · MiniCPM-o 5.5'),
+                                OmniEncoderRow(task: encoders[componentIndex]),
+                              ],
+                            );
+                          }
+                          final engineIndex = componentIndex - encoders.length;
                           if (engineIndex == entries.length) {
                             return _task(context, state);
                           }

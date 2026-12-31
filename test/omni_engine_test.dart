@@ -139,6 +139,7 @@ _createFixture() async {
   }
   final asset = LibraryArtifact(
     id: 'omni-asset-1',
+    hasLesLayout: true,
     files: [LibraryFile(path: model.path, sizeBytes: 4)],
     format: 'GGUF',
     kind: AssetKind.chat,
@@ -157,12 +158,12 @@ void main() {
           formValues: OmniDefaults.defaultFormValues(),
         ),
       );
-      expect(options.contextSize, 16384);
+      expect(options.contextSize, 8192);
       expect(options.moeSlotBank, 256);
-      expect(options.moeDecodeWindow, 48);
+      expect(options.moeDecodeWindow, 8);
       expect(options.mediaType, 2);
       expect(options.duplexMode, true);
-      expect(options.useTts, true);
+      expect(options.useTts, false);
       expect(options.fcMode, false);
       expect(options.visionBackend, 'metal');
       expect(options.ttsGpuLayers, 100);
@@ -178,11 +179,11 @@ void main() {
         '--port',
         '12345',
         '-c',
-        '16384',
+        '8192',
         '--moe-slot-bank',
         '256',
         '--moe-decode-window',
-        '48',
+        '8',
       ]);
       expect(
         () => options.serverArguments(
@@ -496,6 +497,8 @@ void main() {
         io: _FakeProcessIO((exe, args, env) {
           final portIdx = args.indexOf('--port') + 1;
           final port = int.parse(args[portIdx]);
+          expect(args, containsAllInOrder(['--moe-slot-bank', '256', '--moe-decode-window', '8']));
+          expect(env?['LLAMA_MOE_LOOKAHEAD_PREFETCH'], '0');
           spawnedTmpDir = env?['TMPDIR'];
           final child = _FakeChild(4242, environment: env);
           unawaited(HttpServer.bind(InternetAddress.loopbackIPv4, port).then((s) {
@@ -559,7 +562,7 @@ void main() {
       expect(run.acceptingRequests, false);
       expect(initBody?['media_type'], 2);
       expect(initBody?['duplex_mode'], true);
-      expect(initBody?['use_tts'], true);
+      expect(initBody?['use_tts'], false);
       expect(initBody?['fc_mode'], false);
       expect(initBody?['vision_backend'], 'metal');
       expect(initBody?['tts_gpu_layers'], 100);

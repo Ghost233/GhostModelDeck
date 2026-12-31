@@ -13,6 +13,8 @@ import 'engine_parameter_recognition.dart';
 import 'engine_runtime.dart';
 import 'llama_engine.dart';
 import 'omni_engine_models.dart';
+import 'omni_encoders.dart';
+import 'omni_memory_guard.dart';
 import 'omni_relay.dart';
 import 'runtime_monitor.dart';
 
@@ -98,6 +100,7 @@ class _ManagedOmniProcess {
   final int? launchRevision;
 
   EngineChild? child;
+  OmniMemoryGuard? memoryGuard;
   OmniRelayHandle? relay;
   Uri? relayUri;
   RuntimeInstanceStatus status = RuntimeInstanceStatus.starting;
@@ -153,6 +156,7 @@ class OmniEngine
     EngineProcessIO? io,
     this.sourceBuild,
     this.runtimeRoot,
+    this.encoders = const {},
     this.relayFactory,
     this.metricsReader = const OmniMetricsReader(),
     this.healthTimeout = const Duration(seconds: 60),
@@ -174,6 +178,7 @@ class OmniEngine
   final EngineProcessIO io;
   final Map<String, Object?>? sourceBuild;
   final Directory? runtimeRoot;
+  final Map<OmniEncoder,OmniEncoderDownload> encoders;
   final OmniRelayFactory? relayFactory;
   final OmniMetricsReader metricsReader;
   final Duration healthTimeout;
@@ -228,6 +233,7 @@ class OmniEngine
     return config.command(
       executable: linkedInstallation.path,
       modelPath: asset.files.first.path,
+      hasLesLayout: asset.hasLesLayout,
       recognition: _recognition,
     );
   }
@@ -503,14 +509,46 @@ class OmniEngine
       throw const OmniEngineException('Omni 主模型文件不存在或不是普通文件');
     }
 
-    final baseOptions = OmniLaunchOptions.fromConfiguration(configuration);
+    final baseOptions = OmniLaunchOptions.fromConfiguration(
+      configuration,
+      hasLesLayout: asset.hasLesLayout,
+    );
     // Validate command generation against the single shared contract before reserving resources.
     configuration.command(
       executable: linkedInstallation.path,
       modelPath: mainModelPath,
+      hasLesLayout: asset.hasLesLayout,
       recognition: _recognition,
     );
-    final assets = await OmniAssetLayout.inspect(mainModelPath);
+    var assets = await OmniAssetLayout.inspect(mainModelPath);
+    final managed = <OmniEncoder, File>{};
+    final isO55 =
+        asset.ggufName == 'MiniCPM-o5-release' ||
+        RegExp(
+          r'MiniCPM-o-5[_.]5(?:-|[.])',
+          caseSensitive: false,
+        ).hasMatch(File(mainModelPath).uri.pathSegments.last);
+    if (isO55 && encoders.isNotEmpty) {
+      for (final entry in encoders.entries) {
+        final file = await entry.value.verified();
+        if (file != null) managed[entry.key] = file;
+      }
+      assets = OmniAssetLayout(
+        modelDirectory: assets.modelDirectory,
+        present: {
+          ...assets.present,
+          for (final key in managed.keys) key.name: true,
+        },
+      );
+      final missingEncoders = OmniEncoder.values.where(
+        (e) => assets.present[e.name] != true,
+      );
+      if (missingEncoders.isNotEmpty) {
+        throw OmniEngineException(
+          '请先在引擎管理 → 构建 Omni 主线中下载或修复${missingEncoders.map((e) => e.label).join('、')}',
+        );
+      }
+    }
     final missing = assets.missingFor(baseOptions);
     if (missing.isNotEmpty) {
       throw OmniEngineException(
@@ -537,9 +575,32 @@ class OmniEngine
       final tmpCanonical = await privateTmpDir.resolveSymbolicLinks();
       final outCanonical = await outputDir.resolveSymbolicLinks();
 
+      // The native server resolves media relative to -m. Bind an immutable
+      // per-run view without writing into the user's model directory.
+      var launchPath = mainModelPath;
+      if (managed.isNotEmpty) {
+        final view = await Directory('$tmpCanonical/model').create();
+        launchPath =
+            '${view.path}/${File(mainModelPath).uri.pathSegments.last}';
+        await Link(launchPath).create(mainModelPath);
+        for (final name in OmniDefaults.requiredSiblingDirectories) {
+          final source =
+              managed.entries
+                  .where((e) => e.key.name == name)
+                  .firstOrNull
+                  ?.value
+                  .parent
+                  .path ??
+              '${assets.modelDirectory}/$name';
+          if (assets.present[name] == true) {
+            await Link('${view.path}/$name').create(source);
+          }
+        }
+      }
       final launchCommand = configuration.command(
         executable: linkedInstallation.path,
-        modelPath: mainModelPath,
+        modelPath: launchPath,
+        hasLesLayout: asset.hasLesLayout,
         port: portReservation.port,
         recognition: _recognition,
       );
@@ -569,11 +630,19 @@ class OmniEngine
       _processes[id] = process;
       _publish();
 
+      final guarded = configuration.formValues['--omni-memory-guard'] != 'false';
       final child = io is EnvironmentEngineProcessIO
           ? await (io as EnvironmentEngineProcessIO).startWithEnvironment(
               linkedInstallation.path,
               args,
-              environment: {'TMPDIR': tmpCanonical},
+              environment: {
+                'TMPDIR': tmpCanonical,
+                if (guarded && options.moeSlotBank > 0) ...{
+                  'LLAMA_MOE_LOOKAHEAD_PREFETCH': '0',
+                  'LLAMA_PREFETCH_LIMIT': '0',
+                  'LLAMA_MOE_F_NOCACHE': '1',
+                },
+              },
             )
           : await io.start(linkedInstallation.path, args);
       process.child = child;
@@ -594,6 +663,16 @@ class OmniEngine
           },
         ),
       );
+
+      if (guarded && io is NativeEngineProcessIO) {
+        final owned = process;
+        owned.memoryGuard = OmniMemoryGuard(child.pid, (message) {
+          if (exited.isCompleted || owned.stopping) return;
+          owned.error ??= message;
+          child.kill(ProcessSignal.sigkill);
+          unawaited(_stopProcess(owned, markFailed: true));
+        })..start();
+      }
 
       void onLogLine(String line) {
         final updated = OmniSessionObservation.applyLogLine(
@@ -660,10 +739,13 @@ class OmniEngine
       return process.toSnapshot();
     } catch (error) {
       if (process != null) {
-        process.error = '$error';
+        process.error ??= '$error';
         process.startupProgress = null;
         process.startupCancellation = null;
         await _stopProcess(process, markFailed: !cancelToken.isCancelled);
+        if (process.error != '$error') {
+          throw OmniEngineException(process.error!);
+        }
       } else {
         portReservation.release();
         if (privateTmpDir != null) await _safeDeleteDir(privateTmpDir);
@@ -950,6 +1032,7 @@ class OmniEngine
     final existing = process.stopFuture;
     if (existing != null) return existing;
     process.stopping = true;
+    process.memoryGuard?.close();
     process.startupCancellation?.cancel();
     if (process.status != RuntimeInstanceStatus.failed &&
         process.status != RuntimeInstanceStatus.stopped) {

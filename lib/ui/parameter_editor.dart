@@ -767,6 +767,9 @@ class _ParameterEditorState extends State<ParameterEditor> {
     final disabled =
         !widget.enabled ||
         unsupportedModernOption ||
+        widget.family == EngineFamily.llamaCppOmni &&
+            widget.formValues['--omni-weight-loading'] == 'mmap' &&
+            const {'--moe-slot-bank', '--moe-decode-window'}.contains(f.name) ||
         f.name == '--activations' &&
             widget.recognition?.supportsSplashActivations != true ||
         f.managed ||

@@ -195,6 +195,7 @@ void main() {
       expect(find.text('TTS GPU 层 tts_gpu_layers：99'), findsOneWidget);
       expect(find.text('Token2Wav 设备 token2wav_device：cpu'), findsOneWidget);
       expect(find.text('上下文 --ctx-size：8192'), findsOneWidget);
+      expect(find.text('权重加载：LES 按需加载'), findsOneWidget);
       expect(find.text('MoE Slot Bank --moe-slot-bank：128'), findsOneWidget);
       expect(
         find.text('MoE Decode Window --moe-decode-window：24'),

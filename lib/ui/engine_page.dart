@@ -437,7 +437,7 @@ class _EnginePageState extends State<EnginePage> {
                       : '从 OpenBMB/llama.cpp-omni 官方主线构建 Omni 引擎',
                   child: OutlinedButton.icon(
                     key: const Key('engine-source-omni'),
-                    onPressed: busy || widget.catalog.sourceBuilder == null
+                    onPressed: widget.catalog.sourceBuilder == null
                         ? null
                         : () => _buildSource(
                             preset: EngineCatalog.omniSourceRequest,

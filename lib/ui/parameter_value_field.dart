@@ -574,6 +574,12 @@ class _ParameterValueFieldState extends State<ParameterValueField> {
                 switch (choice) {
                   'on' => '开启',
                   'off' => '关闭',
+                  'auto' when d.name == '--omni-weight-loading' => '自动识别模型',
+                  '1' when d.name == '--omni-media-type' => '1 · 音频',
+                  '2' when d.name == '--omni-media-type' => '2 · 音频和视觉',
+                  'les' when d.name == '--omni-weight-loading' =>
+                    'LCO / LES 按需加载',
+                  'mmap' when d.name == '--omni-weight-loading' => '常规内存映射',
                   'auto' => '自动',
                   'none' => '关闭 / 无',
                   'nvfp4' when d.name == '--kv-format' =>
