@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
+import 'ane_preparation_progress.dart';
 import '../engines/ane_cache.dart';
 import '../engines/engine_labels.dart';
 import '../engines/launch_instances.dart';
@@ -769,6 +770,19 @@ class _InstancesPageState extends State<InstancesPage> {
     builder: (context, _) {
       final store = widget.instances;
       final definitions = store.definitions;
+      final preparations = <Widget>[
+        if (!_preparing)
+          for (final definition in definitions)
+            for (final run in _runsFor(definition))
+              if (run.preparationStartedAt case final start?)
+                AnePreparationProgress(
+                  key: ValueKey((run.id, run.generation)),
+                  name: definition.name,
+                  startedAt: start,
+                  progress: run.aneProgress,
+                  phase: run.startupProgress ?? '正在加载模型…',
+                ),
+      ];
       final assets = {
         for (final asset in store.catalog.library.state.artifacts)
           asset.id: asset,
@@ -799,6 +813,14 @@ class _InstancesPageState extends State<InstancesPage> {
           ),
           const Text('保存模型、引擎与参数的组合；同一组合可保存多份配置。保存不启动模型。'),
           if (_preparing) const LinearProgressIndicator(),
+          if (preparations.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 150),
+              child: SingleChildScrollView(
+                primary: false,
+                child: Column(children: preparations),
+              ),
+            ),
           if (store.persistenceError case final error?)
             Text(
               error,

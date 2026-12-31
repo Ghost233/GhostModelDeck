@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import 'byte_size_formatter.dart';
 import 'app_theme.dart';
+import 'ane_preparation_progress.dart';
 import 'omni_monitor_panel.dart';
 import 'monitor_trends.dart';
 import 'monitor_instruments.dart';
@@ -243,10 +244,18 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
               runSpacing: 4,
               children: [
                 Text(target.engineName, style: theme.textTheme.bodySmall),
-                if (target.run?.startupProgress case final progress?)
+                if (target.run?.startupProgress case final progress?
+                    when target.run?.preparationStartedAt == null)
                   Text(progress, style: theme.textTheme.bodySmall),
               ],
             ),
+            if (target.run?.preparationStartedAt case final start?)
+              AnePreparationProgress(
+                startedAt: start,
+                progress: target.run?.aneProgress,
+                detailed: true,
+                phase: target.run?.startupProgress ?? '正在加载模型…',
+              ),
           ],
         ),
       );

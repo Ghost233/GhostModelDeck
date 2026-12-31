@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../gateway/jev_debug.dart';
 import '../storage/model_library.dart';
 import 'engine_catalog.dart';
+import 'ane_progress.dart';
 import 'engine_runtime.dart';
 import 'launch_instances.dart';
 import 'llama_engine.dart';
@@ -112,6 +113,15 @@ class AneCacheSnapshot {
 
   int countOf(AneCacheBucketState state) =>
       buckets.where((b) => b.state == state).length;
+
+  bool get allPrepared =>
+      supported &&
+      (action == AneCacheAction.prepare || action == AneCacheAction.rebuild) &&
+      AneProgress.bucketsFor(ctxSize).every(
+        (n) => buckets.any(
+          (b) => b.tokens == n && b.state == AneCacheBucketState.cached,
+        ),
+      );
 
   bool get hasMissingOrInvalid => buckets.any(
     (b) =>
@@ -539,14 +549,11 @@ class _BoundedLineSplitter extends StringConversionSinkBase {
   void close() => _flush();
 }
 
-Duration defaultTimeoutForAneCacheAction(AneCacheAction action) =>
+Duration? defaultTimeoutForAneCacheAction(AneCacheAction action) =>
     switch (action) {
       AneCacheAction.status => const Duration(seconds: 30),
       AneCacheAction.clear => const Duration(seconds: 60),
-      // Single 8192-token ANE compilation can exceed 430s; allow headroom for
-      // full-bucket prepare/rebuild while preserving cancel and timeout guards.
-      AneCacheAction.prepare ||
-      AneCacheAction.rebuild => const Duration(minutes: 60),
+      AneCacheAction.prepare || AneCacheAction.rebuild => null,
     };
 
 Future<AneCacheSnapshot> runAneCacheCommand({
@@ -604,10 +611,12 @@ Future<AneCacheSnapshot> runAneCacheCommand({
   cancellation?.addListener(onCancel);
   if (cancellation?.isCancelled == true) terminate();
 
-  timeoutTimer = Timer(effectiveTimeout, () {
-    timedOut = true;
-    terminate();
-  });
+  if (effectiveTimeout != null) {
+    timeoutTimer = Timer(effectiveTimeout, () {
+      timedOut = true;
+      terminate();
+    });
+  }
 
   final stdoutDone = Completer<void>();
   final stdoutSub = child.stdout.listen(
@@ -658,7 +667,7 @@ Future<AneCacheSnapshot> runAneCacheCommand({
   try {
     exitCode = await child.exitCode;
   } finally {
-    timeoutTimer.cancel();
+    timeoutTimer?.cancel();
     killTimer?.cancel();
     cancellation?.removeListener(onCancel);
   }
@@ -671,7 +680,7 @@ Future<AneCacheSnapshot> runAneCacheCommand({
   if (cancellation?.isCancelled == true) {
     throw const AneCacheCommandCancelled();
   }
-  if (timedOut) {
+  if (timedOut && effectiveTimeout != null) {
     throw AneCacheException(
       'Core AI 缓存${action.label}超时（${effectiveTimeout.inSeconds} 秒）',
     );
@@ -724,6 +733,7 @@ class AneCacheController extends ChangeNotifier {
   bool get isModelRunning => hasLiveInstances?.call() ?? false;
   int get otherReferenceCount => referencingInstanceCount?.call() ?? 0;
 
+  AneProgress? preparation;
   AneCacheCancellationToken? _activeToken;
   int _generation = 0;
   bool _disposed = false;
@@ -811,6 +821,20 @@ class AneCacheController extends ChangeNotifier {
     final token = AneCacheCancellationToken();
     _activeToken = token;
     final previousSnapshot = _state.snapshot;
+    final session = preparation =
+        action == AneCacheAction.prepare || action == AneCacheAction.rebuild
+        ? AneProgress(targetCtx, modelPath: modelPath)
+        : null;
+    if (session != null) {
+      for (final bucket
+          in previousSnapshot?.buckets ?? const <AneCacheBucket>[]) {
+        final ms = bucket.compileMs;
+        if (ms != null && ms > 0) {
+          session.weights[bucket.tokens] = ms.toDouble();
+        }
+      }
+      session.begin();
+    }
     final progress = <String>[];
     _emit(
       AneCacheState(
@@ -833,6 +857,7 @@ class AneCacheController extends ChangeNotifier {
         cancellation: token,
         onProgressLine: (line) {
           if (_disposed || generation != _generation) return;
+          session?.observe(line, DateTime.now());
           progress.add(line);
           if (progress.length > 200) progress.removeAt(0);
           _emit(
@@ -903,7 +928,9 @@ class AneCacheController extends ChangeNotifier {
       );
       return null;
     } finally {
+      unawaited(session?.finish());
       if (identical(_activeToken, token)) {
+        preparation = null;
         _activeToken = null;
       }
     }

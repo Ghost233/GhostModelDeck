@@ -98,6 +98,9 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
                         hasLiveProcess: true,
                         capabilities: const {},
                         startupProgress: preparation,
+                        preparationStartedAt: DateTime.now().subtract(
+                          const Duration(minutes: 12),
+                        ),
                       ),
                     ),
                   ],
@@ -139,6 +142,8 @@ void main({File? testLayoutFont, File? testMaterialIcons}) {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 30));
           expect(find.text('初始化中'), findsOneWidget);
+          expect(find.textContaining('已等待 12 分'), findsOneWidget);
+          expect(find.byType(LinearProgressIndicator), findsOneWidget);
           expect(find.text('准备模型 1/3 · 512 tokens'), findsOneWidget);
           expect(find.byKey(const Key('monitor-slots:0')), findsNothing);
           expect(source.calls, 0);

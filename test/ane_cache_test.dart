@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/engines/ane_cache.dart';
+import 'package:ghost_model_deck/engines/ane_progress.dart';
 import 'package:ghost_model_deck/engines/engine_catalog.dart';
 import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/engines/engine_runtime.dart';
@@ -192,7 +193,105 @@ Future<void> _settleAsync(WidgetTester tester, {int frames = 30}) async {
   }
 }
 
+class _PreparingRuntime extends Fake implements EngineRuntime {
+  @override
+  List<RuntimeInstance> runtimeInstances = [];
+}
+
 void main() {
+  testWidgets('实例页显示长时间设备编译并在就绪后移除进度', (tester) async {
+    tester.view.physicalSize = const Size(1060, 620);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final h = (await tester.runAsync(() => _createHarness(_FakeAneIO())))!;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await h.instances.close();
+        h.catalog.close();
+        h.library.close();
+        await h.root.delete(recursive: true);
+      });
+    });
+    final saved = (await tester.runAsync(
+      () => h.instances.save(
+        name: 'EmbeddingGemma 2 · ANE',
+        artifactId: h.asset.id,
+        engineId: h.registration.id,
+        configuration: EngineLaunchConfiguration(
+          family: EngineFamily.ghostAneEmbed,
+          argumentText: '--ctx-size 8192',
+        ),
+      ),
+    ))!;
+    final runtime = _PreparingRuntime();
+    const phase = 'Core AI 设备编译 · 第 7/7 档 · 8192 tokens';
+    final progress = AneProgress(8192)
+      ..observe(
+        'ghost-ane-embed: coreai prepare: specializing bucket=8192 bytes=299264616',
+        DateTime.now(),
+      );
+    runtime.runtimeInstances = [
+      RuntimeInstance(
+        id: 'ane',
+        artifactId: h.asset.id,
+        launchInstanceId: saved.id,
+        status: RuntimeInstanceStatus.initializing,
+        generation: 1,
+        activeRequests: 0,
+        acceptingRequests: false,
+        hasLiveProcess: true,
+        capabilities: const {},
+        startupProgress: phase,
+        aneProgress: progress,
+        preparationStartedAt: DateTime.now().subtract(
+          const Duration(minutes: 37, seconds: 12),
+        ),
+      ),
+    ];
+    Future<void> show() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(20),
+              child: InstancesPage(instances: h.instances, runtimes: [runtime]),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 360));
+    }
+
+    await show();
+    expect(find.text(phase), findsOneWidget);
+    expect(find.textContaining('已等待 37 分'), findsOneWidget);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      isNull,
+    );
+    expect(find.text('本地缓存待核实'), findsOneWidget);
+    progress.cacheBytes = 4248288848;
+    for (final n in progress.buckets) {
+      progress.weights[n] = 120000;
+    }
+    final now = DateTime.now();
+    progress.activity.update({1: 1}, now.subtract(const Duration(seconds: 2)));
+    progress.activity.update({1: 2}, now);
+    await tester.pump(const Duration(milliseconds: 50));
+    await show();
+    expect(find.text('本地缓存 3.96 GiB'), findsOneWidget);
+    expect(find.textContaining('预计还需'), findsOneWidget);
+    expect(find.textContaining('CPU 50.0%'), findsOneWidget);
+    runtime.runtimeInstances = [];
+    await show();
+    expect(find.text(phase), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
   group('ane_cache protocol and parsing', () {
     test('builds valid CLI arguments and rejects invalid inputs', () {
       expect(
@@ -353,13 +452,15 @@ void main() {
           'Bearer [redacted]',
         );
         expect(redactAneCacheLine('api_key=sk-123456'), 'api_key=[redacted]');
+        expect(defaultTimeoutForAneCacheAction(AneCacheAction.prepare), isNull);
+        expect(defaultTimeoutForAneCacheAction(AneCacheAction.rebuild), isNull);
         expect(
-          defaultTimeoutForAneCacheAction(AneCacheAction.prepare),
-          const Duration(minutes: 60),
+          defaultTimeoutForAneCacheAction(AneCacheAction.status),
+          isNotNull,
         );
         expect(
-          defaultTimeoutForAneCacheAction(AneCacheAction.rebuild),
-          const Duration(minutes: 60),
+          defaultTimeoutForAneCacheAction(AneCacheAction.clear),
+          isNotNull,
         );
         final missingConverterIO = _FakeAneIO(
           handler: (pid, executable, args) async => instantChild(

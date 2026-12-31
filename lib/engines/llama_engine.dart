@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'engine_redownload.dart';
+import 'ane_progress.dart';
 
 import 'package:crypto/crypto.dart';
 
@@ -47,7 +48,6 @@ class LlamaEngine
     LlamaRelease? release,
     ModelUseRegistry? useRegistry,
     this.loadTimeout = const Duration(seconds: 120),
-    this.textPreparationTimeout = const Duration(minutes: 10),
     this.linkedInstallation,
     Map<String, Object?>? sourceBuild,
     String? installationId,
@@ -139,7 +139,6 @@ class LlamaEngine
   ) => _readLaunchConfiguration = readConfiguration;
   final ModelUseRegistry useRegistry;
   final Duration loadTimeout;
-  final Duration textPreparationTimeout;
   LinkedLlamaInstallation? linkedInstallation;
   final String? installationId;
   final Map<String, Object?>? sourceBuild;
@@ -259,6 +258,15 @@ class LlamaEngine
     activeRequests: instance.activeRequests,
     acceptingRequests: instance.acceptingRequests,
     hasLiveProcess: instance.hasLiveProcess,
+    aneProgress: instance.status == LlamaInstanceStatus.starting
+        ? _running[instance.id]?.aneProgress
+        : null,
+    preparationStartedAt:
+        _isGhostAne &&
+            instance.asset.format == 'GGUF' &&
+            instance.status == LlamaInstanceStatus.starting
+        ? _running[instance.id]?.startedAt
+        : null,
     startupProgress: instance.status == LlamaInstanceStatus.starting
         ? _running[instance.id]?.textPreparationProgress
         : null,
@@ -578,7 +586,26 @@ class LlamaEngine
             startupCancellation,
             apiKeys,
             resolvedModelPath: path,
+            aneProgress: _isGhostAne && asset.format == 'GGUF'
+                ? AneProgress(
+                    selectedConfiguration.contextLengthFor(
+                          recognition: recognition,
+                        ) ??
+                        8192,
+                    cacheDir: selectedConfiguration.argumentValue(
+                      '--cache-dir',
+                      recognition: recognition,
+                    ),
+                    modelPath: path,
+                    digest: files
+                        .where((f) => f.path == selectedPath)
+                        .firstOrNull
+                        ?.sha256,
+                  )
+                : null,
           );
+          // Capture existing manifests before a rebuild invalidates them.
+          if (running.aneProgress?.digest != null) running.aneProgress?.begin();
           _running[alias] = running;
           _instances[alias] = instance;
           _publishInstances();
@@ -606,7 +633,6 @@ class LlamaEngine
                         if (_isGhostAne &&
                             _isCurrent(attempt) &&
                             attempt.observeTextPreparation(line)) {
-                          watch.reset();
                           _publishInstances();
                         }
                       }
@@ -662,10 +688,9 @@ class LlamaEngine
           );
           checkStartup();
           healthy = false;
-          while (watch.elapsed <
-                  (owned.textPreparationProgress == null
-                      ? loadTimeout
-                      : textPreparationTimeout) &&
+          // ANE compilation can be silent while macOS queues or specializes a graph.
+          final waitForGraphs = _isGhostAne && asset.format == 'GGUF';
+          while ((waitForGraphs || watch.elapsed < loadTimeout) &&
               !startupCancellation.isCancelled &&
               owned.exitCode == null &&
               !_shuttingDown &&
@@ -702,6 +727,7 @@ class LlamaEngine
           // Port collided with another local process before llama-server bound;
           // reset the exited attempt and retry with a fresh ephemeral port.
           unexpectedStartupExit = false;
+          unawaited(owned.aneProgress?.finish());
           _running.remove(alias);
         }
         checkStartup();
@@ -819,6 +845,7 @@ class LlamaEngine
         }
         throw LlamaEngineException(reason);
       } finally {
+        unawaited(running?.aneProgress?.finish());
         portReservation?.release();
         _pendingStarts.remove(alias);
       }

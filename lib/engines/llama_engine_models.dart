@@ -517,6 +517,7 @@ class _Running {
     this.startupCancellation,
     List<String> apiKeys, {
     required this.resolvedModelPath,
+    this.aneProgress,
   }) : apiKeys = List.unmodifiable(apiKeys);
   final List<String> apiKeys;
   final String resolvedModelPath;
@@ -534,29 +535,27 @@ class _Running {
   final _logBuffer = BoundedTailBuffer(4096);
   String get log => _logBuffer.toString();
   void appendLogBytes(List<int> bytes) => _logBuffer.addBytes(bytes);
+  final startedAt = DateTime.now();
   final startupMemory = LlamaStartupMemory();
   static final _textPreparationLine = RegExp(
     r'^ghost-ane-embed: gemma gguf text preparation: bucket_tokens=(\d+) step=(\d+)/(\d+)$',
   );
-  static final _primarySpecialization = RegExp(
-    r'^ghost-ane-embed: coreai prepare: specializing bucket=64 bytes=[1-9]\d*$',
-  );
-  bool _specializingPrimary = false;
+  final AneProgress? aneProgress;
   ({int tokens, int step, int total})? _textPreparation;
   String? get textPreparationProgress {
     final progress = _textPreparation;
-    if (progress == null) {
-      return _specializingPrimary ? 'Core AI 设备编译 · 64 tokens' : null;
-    }
-    return '准备模型 ${progress.step}/${progress.total} · ${progress.tokens} tokens';
+    if (progress == null) return aneProgress?.phase;
+    final phase = aneProgress?.current == progress.tokens
+        ? aneProgress!.stage
+        : '准备模型';
+    return '$phase · 第 ${progress.step + 1}/${progress.total + 1} 档 · ${progress.tokens} tokens';
   }
 
   bool observeTextPreparation(String line) {
-    if (_textPreparation == null &&
-        !_specializingPrimary &&
-        _primarySpecialization.hasMatch(line)) {
-      _specializingPrimary = true;
-      return true;
+    if (line.startsWith('ghost-ane-embed: coreai ')) {
+      final token = RegExp(r' bucket=(\d+)').firstMatch(line)?[1];
+      if (token != (_textPreparation?.tokens ?? 64).toString()) return false;
+      return aneProgress?.observe(line, DateTime.now()) ?? false;
     }
     final match = _textPreparationLine.firstMatch(line);
     if (match == null) return false;

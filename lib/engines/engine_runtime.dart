@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'ane_progress.dart';
+
 import '../gateway/chat_protocol.dart';
 import '../gateway/embedding_protocol.dart';
 
@@ -68,6 +70,8 @@ class RuntimeInstance {
     required Set<RuntimeCapability> capabilities,
     this.error,
     this.startupProgress,
+    this.preparationStartedAt,
+    this.aneProgress,
     this.capacity,
     this.inferenceConcurrency,
     List<String>? inputModalities,
@@ -88,6 +92,8 @@ class RuntimeInstance {
   final Set<RuntimeCapability> capabilities;
   final String? error;
   final String? startupProgress;
+  final DateTime? preparationStartedAt;
+  final AneProgress? aneProgress;
   final bool temporaryTest;
   final String? launchInstanceId;
   final int? launchRevision;

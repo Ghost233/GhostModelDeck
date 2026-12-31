@@ -7,6 +7,7 @@ import '../engines/engine_catalog.dart';
 import '../engines/launch_instances.dart';
 import '../storage/model_library.dart';
 import 'app_theme.dart';
+import 'ane_preparation_progress.dart';
 import 'byte_size_formatter.dart';
 
 Future<void> showAneCacheDialog(
@@ -418,20 +419,22 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
                 ],
                 if (busy) ...[
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 8),
-                      Text('正在${state.activeAction?.label ?? '查询'}…'),
-                    ],
+                  AnePreparationProgress(
+                    key: ValueKey(state.activeAction),
+                    progress: _controller.preparation,
+                    detailed: true,
+                    phase: '正在${state.activeAction?.label ?? '查询'}…',
                   ),
                 ],
                 if (snapshot != null && snapshot.supported) ...[
                   const SizedBox(height: 12),
+                  if (!busy &&
+                      state.error == null &&
+                      !state.cancelled &&
+                      snapshot.allPrepared)
+                    const Text('100% · 缓存准备完成'),
+                  if (_controller.preparation != null && busy)
+                    const Text('操作前的缓存快照'),
                   Text(
                     '已核实占用：${_summaryBytes(snapshot)} · 档位：${snapshot.buckets.length}'
                     '（已缓存 ${snapshot.countOf(AneCacheBucketState.cached)}'

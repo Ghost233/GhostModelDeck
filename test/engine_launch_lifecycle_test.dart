@@ -27,8 +27,10 @@ void main() {
   for (final preparation in [
     'completed',
     'coreai',
+    'long-specialization',
+    'wrong-bucket',
+    'cancel-compile',
     'cancelled',
-    'stalled',
     'unreported',
   ]) {
     test(
@@ -37,12 +39,15 @@ void main() {
         final fixture = await _LifecycleFixture.create(embedding: true);
         addTearDown(fixture.close);
         final coreAI = preparation == 'coreai';
-        final completes = preparation == 'completed' || coreAI;
+        final cancel = preparation.startsWith('cancel');
         fixture.io
-          ..version = 'ghost-ane-embed 0.1.0'
-          ..healthDelay = Duration(milliseconds: completes ? 450 : 2000)
+          ..version = 'ghost-ane-embed 0.1.3'
+          ..healthDelay = Duration(milliseconds: cancel ? 5000 : 500)
           ..startupLog = switch (preparation) {
             'unreported' => '',
+            'long-specialization' || 'cancel-compile' || 'wrong-bucket' =>
+              'ghost-ane-embed: gemma gguf text preparation: bucket_tokens=8192 step=1/1\n'
+                  'ghost-ane-embed: coreai prepare: specializing bucket=${preparation == 'wrong-bucket' ? 6144 : 8192} bytes=299264616\n',
             'coreai' => 'ghost-ane-embed: coreai prepare: specializing bucket=64 bytes=274099945\n',
             _ => 'ghost-ane-embed: gemma gguf text preparation: bucket_tokens=8192 step=1/1\n',
           };
@@ -55,49 +60,49 @@ void main() {
             fixture.io,
           ),
           loadTimeout: const Duration(milliseconds: 200),
-          textPreparationTimeout: Duration(
-            milliseconds: preparation == 'stalled' ? 300 : 1000,
-          ),
         );
         addTearDown(() async {
           await engine.shutdown();
           engine.close();
         });
         await engine.refreshInstallation();
-        if (completes || preparation == 'cancelled') {
-          final progress = engine.engineLogs.changes.firstWhere(
+        final started = engine.start(fixture.asset.id);
+        if (preparation != 'unreported') {
+          await engine.engineLogs.changes.firstWhere(
             (entry) => entry.message.contains(
               coreAI ? 'coreai prepare:' : 'gemma gguf text preparation:',
             ),
           );
-          final started = engine.start(fixture.asset.id);
-          await progress;
           final preparing = engine.runtimeInstances.single;
           expect(preparing.status, RuntimeInstanceStatus.initializing);
           expect(preparing.acceptingRequests, isFalse);
+          expect(preparing.preparationStartedAt, isNotNull);
           expect(
             preparing.startupProgress,
-            contains(coreAI ? '64 tokens' : '1/1 · 8192 tokens'),
+            contains(coreAI ? '64 tokens' : '第 2/2 档 · 8192 tokens'),
           );
-          if (preparation == 'cancelled') {
-            final rejected = expectLater(
-              started,
-              throwsA(isA<LlamaEngineException>()),
-            );
-            await engine.stop(preparing.id);
-            await rejected;
-            expect(engine.runtimeInstances.single.hasLiveProcess, isFalse);
-          } else {
-            expect((await started).status, LlamaInstanceStatus.ready);
-          }
-          expect(engine.runtimeInstances.single.startupProgress, isNull);
-        } else {
-          await expectLater(
-            engine.start(fixture.asset.id),
+          expect(
+            preparing.startupProgress!.contains('设备编译'),
+            coreAI ||
+                preparation == 'long-specialization' ||
+                preparation == 'cancel-compile',
+          );
+        }
+        if (cancel) {
+          final rejected = expectLater(
+            started,
             throwsA(isA<LlamaEngineException>()),
           );
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          expect(engine.runtimeInstances.single.hasLiveProcess, isTrue);
+          await engine.stop(engine.runtimeInstances.single.id);
+          await rejected;
           expect(engine.runtimeInstances.single.hasLiveProcess, isFalse);
+        } else {
+          expect((await started).status, LlamaInstanceStatus.ready);
         }
+        expect(engine.runtimeInstances.single.startupProgress, isNull);
+        expect(engine.runtimeInstances.single.preparationStartedAt, isNull);
         expect(fixture.io.startedArguments, hasLength(1));
       }, _LifecycleNetwork()),
     );
