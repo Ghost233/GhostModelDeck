@@ -224,6 +224,13 @@ int main(int argc,char **argv) {
         throw const EngineSourceBuildException('自有进程启动器内容发生改变');
       }
       final environment = Map<String, String>.of(Platform.environment)
+        ..['PATH'] = {
+          ...(Platform.environment['PATH'] ?? '/usr/bin:/bin:/usr/sbin:/sbin')
+              .split(':')
+              .where((dir) => dir.isNotEmpty),
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+        }.join(':')
         ..remove('GIT_DIR')
         ..remove('GIT_WORK_TREE')
         ..remove('GIT_INDEX_FILE')
@@ -600,8 +607,9 @@ class EngineSourceBuilder {
       Future<void> probe(
         String key,
         String executable,
-        List<String> arguments,
-      ) async {
+        List<String> arguments, {
+        bool optional = false,
+      }) async {
         try {
           final version = await _command(
             executable,
@@ -615,7 +623,7 @@ class EngineSourceBuilder {
         } on EngineSourceBuildCancelled {
           rethrow;
         } catch (error) {
-          missing.add('$key 不可用：$error');
+          if (!optional) missing.add('$key 不可用：$error');
         }
       }
 
@@ -641,6 +649,23 @@ class EngineSourceBuilder {
       await probe('cmake', cmake, ['--version']);
       if (!executables.containsKey('cmake')) {
         missing.add('请指定已安装的 CMake 可执行路径；不会自动安装');
+      }
+      // Probe with the same PATH as the build and pin the resolved launcher.
+      // Upstream otherwise invokes ccache by name after CMake discovers it.
+      try {
+        final path = (await _command(
+          '/usr/bin/which',
+          ['ccache'],
+          token,
+          timeout: const Duration(seconds: 15),
+        )).trim();
+        if (path.startsWith('/') && !path.contains(';')) {
+          await probe('ccache', path, ['--version'], optional: true);
+        }
+      } on EngineSourceBuildCancelled {
+        rethrow;
+      } on EngineSourceBuildException {
+        // A missing optional cache must not prevent compilation.
       }
       return EngineSourceToolchain(executables, versions, missing);
     } finally {
@@ -795,6 +820,11 @@ class EngineSourceBuilder {
         '-DLLAMA_BUILD_SERVER=ON',
         '-DGGML_METAL=ON',
         '-DGGML_METAL_EMBED_LIBRARY=ON',
+        if (tools.executables['ccache'] case final cache?) ...[
+          '-DCMAKE_C_COMPILER_LAUNCHER=$cache',
+          '-DCMAKE_CXX_COMPILER_LAUNCHER=$cache',
+        ] else
+          '-DGGML_CCACHE=OFF',
         '-DCMAKE_C_COMPILER=${tools.executables['clang']}',
         '-DCMAKE_CXX_COMPILER=${tools.executables['clang++']}',
       ];

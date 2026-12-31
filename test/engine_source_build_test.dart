@@ -365,6 +365,10 @@ void main() {
         result.provenance['configure_arguments'],
         contains('-DGGML_METAL_EMBED_LIBRARY=ON'),
       );
+      expect(
+        result.provenance['configure_arguments'],
+        contains('-DGGML_CCACHE=OFF'),
+      );
       expect(result.provenance['runtime_sha256'], contains('libllama.dylib'));
       expect(result.provenance['runtime_sha256'], contains('libllama.0.dylib'));
       expect(result.provenance['binary_sha256'], matches(r'^[a-f0-9]{64}$'));
@@ -1343,6 +1347,9 @@ class _FixtureIO implements EngineSourceProcessIO {
     required String workingDirectory,
   }) async {
     commands.add(_Command(executable, List.of(arguments)));
+    if (executable == '/usr/bin/which' && arguments.single == 'ccache') {
+      return _Child('', 1);
+    }
     if (executable == '/fixture/missing-cmake') {
       throw const ProcessException('cmake', [], 'not installed');
     }

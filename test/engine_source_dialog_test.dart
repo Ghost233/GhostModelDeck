@@ -331,6 +331,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('缺少编译工具'), findsOneWidget);
+      expect(find.text('brew install ccache'), findsOneWidget);
       expect(find.textContaining('cmake 不可用'), findsOneWidget);
       expect(find.textContaining('请指定已安装的 CMake'), findsOneWidget);
       expect(
@@ -381,6 +382,11 @@ void main() {
         (entry) => entry.name == '本地源码',
       );
       expect(entry.sourceBuild!['supports_systemone'], isFalse);
+      expect(fixture.io.executables, contains('/fixture/broken/ccache'));
+      expect(
+        entry.sourceBuild!['configure_arguments'],
+        contains('-DGGML_CCACHE=OFF'),
+      );
       expect(entry.status, LlamaInstallationStatus.installed);
       expect(fixture.catalog.providerFor(entry.id).executablePath, entry.path);
       expect(
@@ -716,7 +722,11 @@ class _BuildIO implements EngineSourceProcessIO {
       return held!;
     }
     var output = '', code = 0;
-    if (executable == '/usr/bin/uname') {
+    if (executable == '/usr/bin/which' && arguments.single == 'ccache') {
+      output = '/fixture/broken/ccache\n';
+    } else if (executable == '/fixture/broken/ccache') {
+      code = 1;
+    } else if (executable == '/usr/bin/uname') {
       output = 'arm64\n';
     } else if (executable == '/usr/bin/xcrun') {
       output = '/fixture/${arguments.last}\n';

@@ -272,6 +272,14 @@ class _EngineSourceDialogState extends State<EngineSourceDialog> {
                       key: const Key('engine-source-tools-status'),
                     ),
                     for (final missing in tools.missing) Text(_safe(missing)),
+                    if (tools.executables.containsKey('ccache'))
+                      const Text('ccache · 已启用编译缓存')
+                    else ...[
+                      const Text(
+                        'ccache · 可选，当前不可用，将直接编译。可通过 Homebrew 安装后重新检查。',
+                      ),
+                      const SelectableText('brew install ccache'),
+                    ],
                     if (tools.executables.isNotEmpty)
                       ExpansionTile(
                         title: const Text('工具信息'),
