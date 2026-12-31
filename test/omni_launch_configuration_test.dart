@@ -71,7 +71,7 @@ void main() {
             definitions.singleWhere((definition) => definition.name == name);
 
         final ctx = field('--ctx-size');
-        expect(ctx.initial, '8192');
+        expect(ctx.initial, '131072');
         expect(ctx.group, 'context');
         expect(ctx.kind, ParameterKind.integer);
 
@@ -81,7 +81,8 @@ void main() {
         expect(slotBank.kind, ParameterKind.integer);
 
         final decodeWindow = field('--moe-decode-window');
-        expect(decodeWindow.initial, '8');
+        expect(decodeWindow.initial, '48');
+        expect(field('--omni-memory-guard').initial, 'false');
         expect(decodeWindow.group, 'runtime');
         expect(decodeWindow.kind, ParameterKind.integer);
 
@@ -161,6 +162,14 @@ void main() {
         '  -c, --ctx-size N          context size',
         '  --moe-slot-bank N         MoE slot bank',
         '  --moe-decode-window N     MoE decode window',
+        '  -ctk, --cache-type-k N          runtime setting',
+        '  -ctv, --cache-type-v N          runtime setting',
+        '  -fa, --flash-attn N          runtime setting',
+        '  -ngl, --gpu-layers N          runtime setting',
+        '  -b, --batch-size N          runtime setting',
+        '  -ub, --ubatch-size N          runtime setting',
+        '  -t, --threads N          runtime setting',
+        '  -s, --seed N          runtime setting',
         '  -m, --model FNAME         model path',
         '  --host HOST               listen host',
         '  --port PORT               listen port',
@@ -278,7 +287,7 @@ void main() {
               isEmpty,
             );
             expect(options.moeSlotBank, stream ? 256 : 0);
-            expect(options.moeDecodeWindow, stream ? 8 : 0);
+            expect(options.moeDecodeWindow, stream ? 48 : 0);
             final init = options.toInitPayload(outputDirectory: '/tmp');
             expect(init['duplex_mode'], duplex);
             expect(init['use_tts'], false);
@@ -308,12 +317,28 @@ void main() {
         );
       },
     );
+    test('saved Omni configuration retains its own cache and window', () {
+      final command = EngineLaunchConfiguration(
+        family: EngineFamily.llamaCppOmni,
+        formValues: const {
+          '--ctx-size': '8192',
+          '--moe-decode-window': '8',
+          '--omni-memory-guard': 'true',
+        },
+      ).command(executable: 'omni', modelPath: '/m.gguf', hasLesLayout: true);
+      expect(
+        command.arguments,
+        containsAllInOrder(['--ctx-size', '8192', '--moe-decode-window', '8']),
+      );
+      expect(command.arguments, isNot(contains('--cache-type-v')));
+      expect(command.arguments, isNot(contains('--omni-memory-guard')));
+    });
     test('uses OmniDefaults form values, context and concurrency', () {
       final configuration = EngineLaunchConfiguration(
         family: EngineFamily.llamaCppOmni,
       );
       expect(configuration.formValues, OmniDefaults.defaultFormValues());
-      expect(configuration.contextLengthFor(), 8192);
+      expect(configuration.contextLengthFor(), 131072);
       expect(configuration.inferenceConcurrency, 1);
 
       final shortFlag = EngineLaunchConfiguration(
@@ -376,11 +401,25 @@ void main() {
           '--port',
           '18080',
           '--ctx-size',
-          '8192',
+          '131072',
           '--moe-slot-bank',
           '256',
           '--moe-decode-window',
-          '8',
+          '48',
+          '--cache-type-k',
+          'q4_0',
+          '--cache-type-v',
+          'q4_0',
+          '--flash-attn',
+          'on',
+          '--gpu-layers',
+          '99',
+          '--batch-size',
+          '2048',
+          '--ubatch-size',
+          '512',
+          '--seed',
+          '123',
           '--threads',
           '8',
         ]);
