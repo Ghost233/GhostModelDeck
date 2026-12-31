@@ -9,12 +9,12 @@ import 'llama_engine.dart';
 
 /// Verified OpenBMB/llama.cpp-omni defaults and native endpoint definitions.
 abstract final class OmniDefaults {
-  static const int contextSize = 16384;
+  static const int contextSize = 4096;
   static const int moeSlotBank = 256;
-  static const int moeDecodeWindow = 48;
+  static const int moeDecodeWindow = 8;
   static const int mediaType = 2;
   static const bool duplexMode = true;
-  static const bool useTts = true;
+  static const bool useTts = false;
   static const bool fcMode = false;
   static const String visionBackend = 'metal';
   static const int ttsGpuLayers = 100;
@@ -44,12 +44,14 @@ abstract final class OmniDefaults {
   ];
 
   static Map<String, String> defaultFormValues() => const {
-    '--ctx-size': '16384',
+    '--ctx-size': '4096',
+    '--omni-memory-guard': 'true',
+    '--omni-weight-loading': 'auto',
     '--moe-slot-bank': '256',
-    '--moe-decode-window': '48',
+    '--moe-decode-window': '8',
     '--omni-media-type': '2',
     '--omni-duplex-mode': 'true',
-    '--omni-use-tts': 'true',
+    '--omni-use-tts': 'false',
     '--omni-fc-mode': 'false',
     '--omni-vision-backend': 'metal',
     '--omni-tts-gpu-layers': '100',
@@ -129,8 +131,7 @@ class OmniLaunchOptions {
 
     final nextCtx = parseLastInt({'-c', '--ctx-size'}, min: 1) ?? contextSize;
     final nextBank = parseLastInt({'--moe-slot-bank'}) ?? moeSlotBank;
-    final nextWindow =
-        parseLastInt({'--moe-decode-window'}) ?? moeDecodeWindow;
+    final nextWindow = parseLastInt({'--moe-decode-window'}) ?? moeDecodeWindow;
     if (nextCtx == contextSize &&
         nextBank == moeSlotBank &&
         nextWindow == moeDecodeWindow) {
@@ -169,9 +170,19 @@ class OmniLaunchOptions {
     if (maxSliceNums != null) 'max_slice_nums': maxSliceNums,
   };
 
+  static bool streamExperts(Map<String, String> values, bool? hasLesLayout) {
+    return switch (values['--omni-weight-loading']) {
+      'mmap' => false,
+      'les' => true,
+      'auto' || null || '' => hasLesLayout ?? true,
+      _ => throw const FormatException('无法识别 Omni 权重加载方式'),
+    };
+  }
+
   factory OmniLaunchOptions.fromConfiguration(
-    EngineLaunchConfiguration configuration,
-  ) {
+    EngineLaunchConfiguration configuration, {
+    bool? hasLesLayout,
+  }) {
     final values = configuration.formValues;
     int parseInt(String key, int fallback, {int min = 0}) {
       final raw = values[key]?.trim();
@@ -247,13 +258,15 @@ class OmniLaunchOptions {
       );
     }
 
+    final les = streamExperts(values, hasLesLayout);
     return OmniLaunchOptions(
       contextSize: parseInt('--ctx-size', OmniDefaults.contextSize, min: 1),
-      moeSlotBank: parseInt('--moe-slot-bank', OmniDefaults.moeSlotBank),
-      moeDecodeWindow: parseInt(
-        '--moe-decode-window',
-        OmniDefaults.moeDecodeWindow,
-      ),
+      moeSlotBank: les
+          ? parseInt('--moe-slot-bank', OmniDefaults.moeSlotBank, min: 1)
+          : 0,
+      moeDecodeWindow: les
+          ? parseInt('--moe-decode-window', OmniDefaults.moeDecodeWindow)
+          : 0,
       mediaType: parseInt('--omni-media-type', OmniDefaults.mediaType),
       duplexMode: parseBool('--omni-duplex-mode', OmniDefaults.duplexMode),
       useTts: parseBool('--omni-use-tts', OmniDefaults.useTts),
@@ -262,7 +275,10 @@ class OmniLaunchOptions {
         '--omni-vision-backend',
         OmniDefaults.visionBackend,
       ),
-      ttsGpuLayers: parseInt('--omni-tts-gpu-layers', OmniDefaults.ttsGpuLayers),
+      ttsGpuLayers: parseInt(
+        '--omni-tts-gpu-layers',
+        OmniDefaults.ttsGpuLayers,
+      ),
       token2wavDevice: parseText(
         '--omni-token2wav-device',
         OmniDefaults.token2wavDevice,
@@ -306,10 +322,12 @@ class OmniLaunchOptions {
       '$port',
       '-c',
       '$contextSize',
-      '--moe-slot-bank',
-      '$moeSlotBank',
-      '--moe-decode-window',
-      '$moeDecodeWindow',
+      if (moeSlotBank > 0) ...[
+        '--moe-slot-bank',
+        '$moeSlotBank',
+        '--moe-decode-window',
+        '$moeDecodeWindow',
+      ],
       ...extraArguments,
     ];
   }

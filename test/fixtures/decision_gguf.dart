@@ -6,8 +6,10 @@ Future<File> writeDecisionKev(
   Directory root, {
   bool ordinaryChat = false,
   bool missingChatTemplate = false,
+  bool les = false,
 }) => _writeTestGguf(
   root,
+  les: les,
   ordinaryChat: ordinaryChat,
   missingChatTemplate: missingChatTemplate,
 );
@@ -20,8 +22,10 @@ Future<File> _writeTestGguf(
   bool ordinaryChat = false,
   bool embedding = false,
   bool missingChatTemplate = false,
+  bool les = false,
 }) async {
   final fields = <String, Object>{
+    if (les) 'les.moe.layout': '{"layout":"expert_major_packed"}',
     'general.architecture': 'qwen35',
     'qwen35.block_count': 1,
     'qwen35.embedding_length': 1,

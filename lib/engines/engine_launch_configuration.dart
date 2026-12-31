@@ -269,10 +269,23 @@ class EngineLaunchConfiguration {
     List<String> executableArguments = const [],
     Map<String, String> managedArguments = const {},
     bool validateSupport = true,
+    bool? hasLesLayout,
   }) {
     final rules =
         recognition ?? EngineParameterRecognition.builtIn(family: family);
     final formValues = {...this.formValues};
+    if (family == EngineFamily.llamaCppOmni) {
+      final les = OmniLaunchOptions.streamExperts(formValues, hasLesLayout);
+      formValues.remove('--omni-weight-loading');
+      formValues.remove('--omni-memory-guard');
+      for (final name in ['--moe-slot-bank', '--moe-decode-window']) {
+        if (!les) {
+          formValues.remove(name);
+        } else if (formValues[name]?.isNotEmpty != true) {
+          formValues[name] = OmniDefaults.defaultFormValues()[name]!;
+        }
+      }
+    }
     const webUiFlag = '--no-webui';
     if (rules.supportsWebUiSwitch && (formValues[webUiFlag]?.isEmpty ?? true)) {
       formValues[webUiFlag] = 'true';
@@ -461,6 +474,15 @@ class EngineLaunchConfiguration {
         name = '--chat-template-file';
       }
       var controlled = controlledName(name);
+      if (family == EngineFamily.llamaCppOmni &&
+          this.formValues['--omni-weight-loading'] == 'mmap' &&
+          const {
+            '--moe-slot-bank',
+            '--moe-decode-window',
+            '--moe-prefill-resident',
+          }.contains(controlled)) {
+        throw FormatException('常规内存映射与 $name 冲突，请移除该文本参数或选择 LES。');
+      }
       if (controlled == '--activations' ||
           controlled == '--kv-format' ||
           controlled == '--state-format' ||
@@ -493,15 +515,21 @@ class EngineLaunchConfiguration {
         continue;
       }
       if (family == EngineFamily.llamaCppOmni &&
-          definitions[controlled]?.group == 'omni') {
-        notices.add(
-          '$controlled 是 Omni 初始化/WS 配置字段，不是 llama-omni-server CLI 参数；文本设置保留，不进入 CLI 参数。',
-        );
+          (definitions[controlled]?.group == 'omni' ||
+              controlled == '--omni-weight-loading' ||
+              controlled == '--omni-memory-guard')) {
+        notices.add('$controlled 由 Omni 表单配置；文本设置保留，不进入 CLI 参数。');
         final isFlag = definitions[controlled]?.kind == ParameterKind.flag;
-        if (!isFlag &&
-            !argument.contains('=') &&
+        if (!argument.contains('=') &&
             index + 1 < tokens.length &&
-            _isValue(tokens[index + 1])) {
+            _isValue(tokens[index + 1]) &&
+            (!isFlag ||
+                const {
+                  'true',
+                  'false',
+                  '0',
+                  '1',
+                }.contains(tokens[index + 1].value))) {
           index++;
         }
         continue;

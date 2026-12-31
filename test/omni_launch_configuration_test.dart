@@ -12,9 +12,12 @@ import 'package:ghost_model_deck/engines/launch_instances.dart';
 import 'package:ghost_model_deck/engines/llama_engine.dart';
 import 'package:ghost_model_deck/engines/omni_engine.dart';
 import 'package:ghost_model_deck/engines/omni_engine_models.dart';
+import 'package:ghost_model_deck/engines/omni_memory_guard.dart';
+import 'package:ghost_model_deck/storage/model_library.dart';
 import 'package:ghost_model_deck/ui/instances_page.dart';
 
 import 'fixtures/council_runtime.dart';
+import 'fixtures/decision_gguf.dart';
 
 class _NetworkBoundary extends HttpOverrides {}
 
@@ -68,7 +71,7 @@ void main() {
             definitions.singleWhere((definition) => definition.name == name);
 
         final ctx = field('--ctx-size');
-        expect(ctx.initial, '16384');
+        expect(ctx.initial, '4096');
         expect(ctx.group, 'context');
         expect(ctx.kind, ParameterKind.integer);
 
@@ -78,7 +81,7 @@ void main() {
         expect(slotBank.kind, ParameterKind.integer);
 
         final decodeWindow = field('--moe-decode-window');
-        expect(decodeWindow.initial, '48');
+        expect(decodeWindow.initial, '8');
         expect(decodeWindow.group, 'runtime');
         expect(decodeWindow.kind, ParameterKind.integer);
 
@@ -92,7 +95,7 @@ void main() {
 
         for (final (name, initial) in [
           ('--omni-duplex-mode', 'true'),
-          ('--omni-use-tts', 'true'),
+          ('--omni-use-tts', 'false'),
           ('--omni-fc-mode', 'false'),
         ]) {
           final flag = field(name);
@@ -176,12 +179,127 @@ void main() {
   });
 
   group('Omni launch configuration', () {
+    test(
+      'memory guard stops early on either measurement or missing telemetry',
+      () {
+        expect(OmniMemoryGuard.check(3999999999, 1), isNull);
+        expect(OmniMemoryGuard.check(4000000000, 1), isNotNull);
+        expect(OmniMemoryGuard.check(1, 4000000000), isNotNull);
+        expect(OmniMemoryGuard.check(null, null), isNotNull);
+        if (Platform.isMacOS) {
+          final guard = OmniMemoryGuard(pid, (reason) => fail(reason));
+          guard.start();
+          expect(guard.peakRss, greaterThan(0));
+          expect(guard.peakFootprint, greaterThan(0));
+          guard.close();
+          guard.close();
+        }
+      },
+    );
+    test(
+      'preview selects LES by metadata independently of the GGUF filename',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp('gmd-les-');
+        addTearDown(() => tmp.delete(recursive: true));
+        final lib = ModelLibrary();
+        addTearDown(lib.close);
+        await writeDecisionKev(
+          Directory('${tmp.path}/packed'),
+          ordinaryChat: true,
+          les: true,
+        );
+        final plain = await writeDecisionKev(
+          Directory('${tmp.path}/plain'),
+          ordinaryChat: true,
+        );
+        await plain.rename('${plain.parent.path}/LCO-plain.gguf');
+        final assets = await lib.scanPath(tmp.path);
+        expect(assets, hasLength(2));
+        final engine = OmniEngine(
+          library: lib,
+          installationId: 'same',
+          linkedInstallation: LinkedLlamaInstallation(
+            path: '/bin/llama-omni-server',
+            version: 'test',
+            fingerprints: {},
+            familyOverride: EngineFamily.llamaCppOmni,
+          ),
+        );
+        addTearDown(engine.shutdown);
+        for (final a in assets) {
+          final packed = a.files.first.path.contains('/packed/');
+          expect(a.hasLesLayout, packed);
+          final args = engine.previewLaunch(a.id).arguments;
+          expect(args.contains('--moe-slot-bank'), packed);
+          expect(args.contains('--moe-decode-window'), packed);
+        }
+      },
+    );
+    test('one Omni binary supports independent LES, duplex, vision and TTS settings', () {
+      for (final mode in ['auto', 'les', 'mmap']) {
+        for (final packed in [false, true]) {
+          for (final duplex in [false, true]) {
+            final config = EngineLaunchConfiguration(
+              family: EngineFamily.llamaCppOmni,
+              formValues: {
+                ...OmniDefaults.defaultFormValues(),
+                '--omni-weight-loading': mode,
+                '--omni-duplex-mode': '$duplex',
+              },
+            );
+            final cmd = config.command(
+              executable: 'llama-omni-server',
+              modelPath: '/renamed.gguf',
+              hasLesLayout: packed,
+            );
+            final options = OmniLaunchOptions.fromConfiguration(
+              config,
+              hasLesLayout: packed,
+            );
+            final stream = mode == 'les' || mode == 'auto' && packed;
+            expect(cmd.arguments.contains('--moe-slot-bank'), stream);
+            expect(cmd.arguments.contains('--moe-decode-window'), stream);
+            expect(
+              cmd.arguments.where((a) => a.startsWith('--omni-')),
+              isEmpty,
+            );
+            expect(options.moeSlotBank, stream ? 256 : 0);
+            expect(options.moeDecodeWindow, stream ? 8 : 0);
+            final init = options.toInitPayload(outputDirectory: '/tmp');
+            expect(init['duplex_mode'], duplex);
+            expect(init['use_tts'], false);
+            expect(init['media_type'], 2);
+          }
+        }
+      }
+    });
+    test(
+      'saved TTS stays enabled and mapped loading rejects streaming overrides',
+      () {
+        final config = EngineLaunchConfiguration(
+          family: EngineFamily.llamaCppOmni,
+          formValues: const {
+            '--omni-use-tts': 'true',
+            '--omni-weight-loading': 'mmap',
+          },
+          argumentText: '--moe-slot-bank 128',
+        );
+        expect(OmniLaunchOptions.fromConfiguration(config).useTts, isTrue);
+        expect(
+          () => config.command(
+            executable: 'llama-omni-server',
+            modelPath: '/m.gguf',
+          ),
+          throwsFormatException,
+        );
+      },
+    );
     test('uses OmniDefaults form values, context and concurrency', () {
       final configuration = EngineLaunchConfiguration(
         family: EngineFamily.llamaCppOmni,
       );
       expect(configuration.formValues, OmniDefaults.defaultFormValues());
-      expect(configuration.contextLengthFor(), 16384);
+      expect(configuration.contextLengthFor(), 4096);
       expect(configuration.inferenceConcurrency, 1);
 
       final shortFlag = EngineLaunchConfiguration(
@@ -244,11 +362,11 @@ void main() {
           '--port',
           '18080',
           '--ctx-size',
-          '16384',
+          '4096',
           '--moe-slot-bank',
           '256',
           '--moe-decode-window',
-          '48',
+          '8',
           '--threads',
           '8',
         ]);

@@ -120,7 +120,7 @@ class EngineParameterDefinitions {
   static const groupLabels = {
     'resources': '上下文与内存',
     'context': 'Omni 上下文',
-    'runtime': 'Omni 运行时',
+    'runtime': '权重加载',
     'omni': '全双工与 WS 会话',
     'compute': '计算与设备',
     'cache': '缓存与磁盘',
@@ -1121,19 +1121,36 @@ class EngineParameterDefinitions {
 
   /// OpenBMB/llama.cpp-omni launch flags and optional WS session.init overrides.
   /// The --omni-* entries are NOT llama-omni-server CLI options: they are
-  /// sent in POST /v1/stream/omni_init or WS session.init payload.config.
+  /// consumed by GMD or sent through omni_init or WS session.init.
   static const omni = <EngineParameterDefinition>[
     EngineParameterDefinition(
       '--ctx-size',
       '上下文长度',
       'context',
       ParameterKind.integer,
-      initial: '16384',
-      help: '启动参数 -c/--ctx-size；默认 16384。',
+      initial: '4096',
+      help: '默认 4096，缩短上下文可以减少 KV 缓存。',
+    ),
+    EngineParameterDefinition(
+      '--omni-weight-loading',
+      '权重加载方式',
+      'runtime',
+      ParameterKind.choice,
+      choices: ['auto', 'les', 'mmap'],
+      initial: 'auto',
+      help: '自动按 GGUF 的 les.moe.layout 识别。LES 从 SSD 按需读取专家权重。全双工和语音输出可独立设置。',
+    ),
+    EngineParameterDefinition(
+      '--omni-memory-guard',
+      '5 GB 内存目标保护',
+      'runtime',
+      ParameterKind.flag,
+      initial: 'true',
+      help: '采样单个引擎进程，驻留内存或物理占用达到 4 GB 时提前停止。采样期间仍可能超过 5 GB。',
     ),
     EngineParameterDefinition(
       '--moe-slot-bank',
-      'MoE Slot Bank',
+      'LES 专家槽位',
       'runtime',
       ParameterKind.integer,
       initial: '256',
@@ -1141,11 +1158,11 @@ class EngineParameterDefinitions {
     ),
     EngineParameterDefinition(
       '--moe-decode-window',
-      'MoE 解码窗口',
+      'LES 解码驻留窗口',
       'runtime',
       ParameterKind.integer,
-      initial: '48',
-      help: '启动参数；默认 48。',
+      initial: '8',
+      help: '每层保留最近使用的专家，默认 8。设为 0 时只用共享槽位，调高会增加内存占用。',
     ),
     EngineParameterDefinition(
       '--omni-media-type',
@@ -1169,7 +1186,7 @@ class EngineParameterDefinitions {
       '启用 TTS 输出 use_tts',
       'omni',
       ParameterKind.flag,
-      initial: 'true',
+      initial: 'false',
       help: '用于 omni_init；仅控制 TTS 输出，不改变文本推理；WS session.init 可覆盖。',
     ),
     EngineParameterDefinition(
