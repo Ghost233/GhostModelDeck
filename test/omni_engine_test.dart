@@ -158,9 +158,9 @@ void main() {
           formValues: OmniDefaults.defaultFormValues(),
         ),
       );
-      expect(options.contextSize, 8192);
+      expect(options.contextSize, 131072);
       expect(options.moeSlotBank, 256);
-      expect(options.moeDecodeWindow, 8);
+      expect(options.moeDecodeWindow, 48);
       expect(options.mediaType, 2);
       expect(options.duplexMode, true);
       expect(options.useTts, false);
@@ -179,11 +179,11 @@ void main() {
         '--port',
         '12345',
         '-c',
-        '8192',
+        '131072',
         '--moe-slot-bank',
         '256',
         '--moe-decode-window',
-        '8',
+        '48',
       ]);
       expect(
         () => options.serverArguments(
@@ -497,8 +497,12 @@ void main() {
         io: _FakeProcessIO((exe, args, env) {
           final portIdx = args.indexOf('--port') + 1;
           final port = int.parse(args[portIdx]);
-          expect(args, containsAllInOrder(['--moe-slot-bank', '256', '--moe-decode-window', '8']));
-          expect(env?['LLAMA_MOE_LOOKAHEAD_PREFETCH'], '0');
+          expect(args, containsAllInOrder(['--moe-slot-bank', '256', '--moe-decode-window', '48']));
+          expect(args, containsAllInOrder(['--cache-type-k', 'q4_0', '--cache-type-v', 'q4_0', '--flash-attn', 'on']));
+          expect(env?['LLAMA_MOE_LOOKAHEAD_PREFETCH'], '1');
+          expect(env?['LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH'], '8');
+          expect(env?['LLAMA_MOE_F_NOCACHE'], '0');
+          expect(env?['LLAMA_MOE_IO_THREADS'], '8');
           spawnedTmpDir = env?['TMPDIR'];
           final child = _FakeChild(4242, environment: env);
           unawaited(HttpServer.bind(InternetAddress.loopbackIPv4, port).then((s) {
@@ -740,7 +744,7 @@ void main() {
       addTearDown(() => mockServer?.close(force: true));
       final config = EngineLaunchConfiguration(
         family: EngineFamily.llamaCppOmni,
-        formValues: OmniDefaults.defaultFormValues(),
+        formValues: {...OmniDefaults.defaultFormValues(), '--omni-memory-guard': 'true'},
         argumentText: '--host 0.0.0.0 -c 32768 --moe-slot-bank 128 --moe-decode-window 32 --omni-use-tts false',
       );
       final engine = OmniEngine(
@@ -762,6 +766,8 @@ void main() {
               uri: Uri.parse('ws://127.0.0.1:45679/backend'),
             ),
         io: _FakeProcessIO((exe, args, env) {
+          expect(env?['LLAMA_MOE_LOOKAHEAD_PREFETCH'], '0');
+          expect(env?['LLAMA_MOE_F_NOCACHE'], '1');
           spawnedArgs = List.of(args);
           final port = int.parse(args[args.indexOf('--port') + 1]);
           unawaited(HttpServer.bind(InternetAddress.loopbackIPv4, port).then((s) {

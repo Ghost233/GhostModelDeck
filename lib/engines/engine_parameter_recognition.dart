@@ -206,7 +206,19 @@ class EngineParameterRecognition {
         : family == EngineFamily.llamaCpp
         ? _llamaAliases
         : family == EngineFamily.llamaCppOmni
-        ? const {'-c': '--ctx-size', '-m': '--model'}
+        ? const {
+            '-c': '--ctx-size',
+            '-m': '--model',
+            '--n-gpu-layers': '--gpu-layers',
+            '-ctk': '--cache-type-k',
+            '-ctv': '--cache-type-v',
+            '-fa': '--flash-attn',
+            '-ngl': '--gpu-layers',
+            '-b': '--batch-size',
+            '-ub': '--ubatch-size',
+            '-t': '--threads',
+            '-s': '--seed',
+          }
         : family == EngineFamily.ghostAneEmbed
         ? const {
             '-m': '--model',

@@ -9,9 +9,9 @@ import 'llama_engine.dart';
 
 /// Verified OpenBMB/llama.cpp-omni defaults and native endpoint definitions.
 abstract final class OmniDefaults {
-  static const int contextSize = 8192;
+  static const int contextSize = 131072;
   static const int moeSlotBank = 256;
-  static const int moeDecodeWindow = 8;
+  static const int moeDecodeWindow = 48;
   static const int mediaType = 2;
   static const bool duplexMode = true;
   static const bool useTts = false;
@@ -43,12 +43,31 @@ abstract final class OmniDefaults {
     '/props',
   ];
 
+  static const realtimeEnvironment = {
+    'LLAMA_MOE_KEEP_DECODE': '1',
+    'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1',
+    'LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH': '8',
+    'LLAMA_MOE_IO_THREADS': '8',
+    'LLAMA_MOE_F_NOCACHE': '0',
+    'OMNI_O5_WINDOW_MODE': 'capacity',
+    'OMNI_O5_EAGER_PCM': '1',
+    'OMNI_O5_AUDIO_GRACE_MS': '120',
+  };
+
   static Map<String, String> defaultFormValues() => const {
-    '--ctx-size': '8192',
-    '--omni-memory-guard': 'true',
+    '--ctx-size': '131072',
+    '--omni-memory-guard': 'false',
     '--omni-weight-loading': 'auto',
     '--moe-slot-bank': '256',
-    '--moe-decode-window': '8',
+    '--moe-decode-window': '48',
+    '--cache-type-k': 'q4_0',
+    '--cache-type-v': 'q4_0',
+    '--flash-attn': 'on',
+    '--gpu-layers': '99',
+    '--batch-size': '2048',
+    '--ubatch-size': '512',
+    '--threads': '4',
+    '--seed': '123',
     '--omni-media-type': '2',
     '--omni-duplex-mode': 'true',
     '--omni-use-tts': 'false',

@@ -637,6 +637,8 @@ class OmniEngine
               args,
               environment: {
                 'TMPDIR': tmpCanonical,
+                if (!guarded && options.moeSlotBank > 0)
+                  ...OmniDefaults.realtimeEnvironment,
                 if (guarded && options.moeSlotBank > 0) ...{
                   'LLAMA_MOE_LOOKAHEAD_PREFETCH': '0',
                   'LLAMA_PREFETCH_LIMIT': '0',
