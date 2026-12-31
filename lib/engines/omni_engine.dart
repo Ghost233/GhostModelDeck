@@ -941,7 +941,10 @@ class OmniEngine
     final tracker = process.tracker;
     String? metricsError;
     final child = process.child;
-    if (child != null && live?.sessions != 0 && !tracker.ended) {
+    // A reconnect can leave the previous CSV on disk until session.created.
+    final awaitingId = tracker.session?.relayConnected == true &&
+        tracker.session?.sessionId == null;
+    if (child != null && live?.sessions != 0 && !tracker.ended && !awaitingId) {
       final read = await metricsReader.readLatest(
         privateTmpDir: process.privateTmpDir, pid: child.pid,
       );

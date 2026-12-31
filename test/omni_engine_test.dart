@@ -588,6 +588,7 @@ void main() {
         'payload': {'mode': 'turn_based', 'use_tts': false, 'fc_duplex': true},
       });
 
+      relay!.onEvent({'type': 'session.created', 'session_id': 's1'});
       // /live 503 stalled + metrics.csv frames
       liveMode = 'stalled';
       final stalled = await engine.readTelemetry(run.id, cancellation: DecisionCancellation());
@@ -612,6 +613,17 @@ void main() {
       expect(idle.omni?.frames, hasLength(2));
       expect(idle.omni?.sessionEnded, true);
       relay!.onEvent({'type':'session.init','payload':{'mode':'full_duplex'}});
+      liveMode = 'stalled';
+      final reconnect = await engine.readTelemetry(
+        run.id, cancellation: DecisionCancellation(),
+      );
+      expect(reconnect.omni!.frames, isEmpty);
+      relay!.onEvent({'type': 'session.created', 'session_id': 's2'});
+      final active = await engine.readTelemetry(
+        run.id, cancellation: DecisionCancellation(),
+      );
+      expect(active.omni!.frames, isEmpty);
+      liveMode = 'active';
       relay!.onEvent({'type':'response.output.delta','kind':'text','response_id':'s2_resp_1','metrics':{'p_speak':0.8}});
       relay!.onEvent({'type':'response.done','response_id':'s2_resp_1','metrics':{'wall_clock_ms':45,'kv_cache_length':83}});
       relay!.onEvent({'type':'session.closed'});
