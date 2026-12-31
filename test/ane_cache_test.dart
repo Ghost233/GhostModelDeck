@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_model_deck/engines/ane_cache.dart';
+import 'package:ghost_model_deck/engines/ane_progress.dart';
 import 'package:ghost_model_deck/engines/engine_catalog.dart';
 import 'package:ghost_model_deck/engines/engine_launch_configuration.dart';
 import 'package:ghost_model_deck/engines/engine_runtime.dart';
@@ -226,6 +227,11 @@ void main() {
     ))!;
     final runtime = _PreparingRuntime();
     const phase = 'Core AI 设备编译 · 第 7/7 档 · 8192 tokens';
+    final progress = AneProgress(8192)
+      ..observe(
+        'ghost-ane-embed: coreai prepare: specializing bucket=8192 bytes=299264616',
+        DateTime.now(),
+      );
     runtime.runtimeInstances = [
       RuntimeInstance(
         id: 'ane',
@@ -238,6 +244,7 @@ void main() {
         hasLiveProcess: true,
         capabilities: const {},
         startupProgress: phase,
+        aneProgress: progress,
         preparationStartedAt: DateTime.now().subtract(
           const Duration(minutes: 37, seconds: 12),
         ),
@@ -267,6 +274,19 @@ void main() {
           .value,
       isNull,
     );
+    expect(find.text('本地缓存待核实'), findsOneWidget);
+    progress.cacheBytes = 4248288848;
+    for (final n in progress.buckets) {
+      progress.weights[n] = 120000;
+    }
+    final now = DateTime.now();
+    progress.activity.update({1: 1}, now.subtract(const Duration(seconds: 2)));
+    progress.activity.update({1: 2}, now);
+    await tester.pump(const Duration(milliseconds: 50));
+    await show();
+    expect(find.text('本地缓存 3.96 GiB'), findsOneWidget);
+    expect(find.textContaining('预计还需'), findsOneWidget);
+    expect(find.textContaining('CPU 50.0%'), findsOneWidget);
     runtime.runtimeInstances = [];
     await show();
     expect(find.text(phase), findsNothing);

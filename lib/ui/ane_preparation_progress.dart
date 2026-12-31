@@ -108,6 +108,12 @@ class _AnePreparationProgressState extends State<AnePreparationProgress> {
                     '本档 ${_duration(now.difference(at))}',
                     style: theme.textTheme.bodyMedium,
                   ),
+                Text(
+                  p.cacheBytes == null
+                      ? '本地缓存待核实'
+                      : '本地缓存 ${formatByteSize(p.cacheBytes!)}',
+                  style: theme.textTheme.bodyMedium,
+                ),
                 if (p.compiling)
                   Text(
                     _estimateLabel(p, now),
@@ -196,12 +202,6 @@ class _BucketDetails extends StatelessWidget {
                 '本档模型 ${formatByteSize(bytes)}',
                 style: theme.textTheme.bodyMedium,
               ),
-            Text(
-              p.cacheBytes == null
-                  ? '本地缓存待核实'
-                  : '本地缓存 ${formatByteSize(p.cacheBytes!)}',
-              style: theme.textTheme.bodyMedium,
-            ),
           ],
         ),
         const SizedBox(height: 6),

@@ -49,6 +49,10 @@ void main() {
     final values = compilerTimes(
       ' 72  1:02:03.12 /System/ANECompilerService\n42 0:01.00 /bin/other',
     );
+    expect(
+      compilerTimes(' 73 1-00:01:02.00 /System/ANECompilerService')[73],
+      86462,
+    );
     expect(values.keys, [72]);
     expect(values[72], closeTo(3723.12, 0.001));
     final a = CompilerActivity();

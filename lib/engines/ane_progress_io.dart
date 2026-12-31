@@ -52,10 +52,8 @@ class AneArtifacts {
     final sha = digest ?? await sha256FileInIsolate(model.path);
     if (before != await statFileIdentity(model.path)) return null;
     final source = aneSource(model.uri.pathSegments.last, before.size, sha);
-    final base =
-        cacheDir ??
-        Platform.environment['GHOST_ANE_EMBED_CACHE_DIR'] ??
-        '$home/Library/Caches/GhostAneEmbed';
+    // Managed engines inherit HOME but not the host cache override.
+    final base = cacheDir ?? '$home/Library/Caches/GhostAneEmbed';
     return AneArtifacts(
       Directory('$base/coreai_cache'),
       source,
@@ -114,11 +112,10 @@ class AneArtifacts {
     final data = <String, Map<String, int>>{};
     for (final n in aneBuckets) {
       final all = {...?prior[n], ...?fresh[n]};
-      final dates = all.keys.toList()..sort();
+      final dates = all.keys.toList()
+        ..sort((a, b) => DateTime.parse(b).compareTo(DateTime.parse(a)));
       if (dates.isNotEmpty) {
-        data['$n'] = {
-          for (final stamp in dates.reversed.take(5)) stamp: all[stamp]!,
-        };
+        data['$n'] = {for (final stamp in dates.take(5)) stamp: all[stamp]!};
       }
     }
     if (data.isEmpty) return;
@@ -126,8 +123,12 @@ class AneArtifacts {
     final temp = File(
       '${history.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
     );
-    await temp.writeAsString(jsonEncode(data));
-    await temp.rename(history.path);
+    try {
+      await temp.writeAsString(jsonEncode(data));
+      await temp.rename(history.path);
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
   }
 
   Future<int?> bytes(List<int> buckets) async {
@@ -155,15 +156,16 @@ class AneArtifacts {
 Map<int, double> compilerTimes(String text) {
   final values = <int, double>{};
   final row = RegExp(
-    r'^\s*(\d+)\s+(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)\s+\S*/ANECompilerService$',
+    r'^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)\s+\S*/ANECompilerService$',
   );
   for (final line in text.split('\n')) {
     final m = row.firstMatch(line.trimRight());
     if (m != null) {
       values[int.parse(m[1]!)] =
-          (int.tryParse(m[2] ?? '') ?? 0) * 3600 +
-          int.parse(m[3]!) * 60 +
-          double.parse(m[4]!);
+          (int.tryParse(m[2] ?? '') ?? 0) * 86400 +
+          (int.tryParse(m[3] ?? '') ?? 0) * 3600 +
+          int.parse(m[4]!) * 60 +
+          double.parse(m[5]!);
     }
   }
   return values;
