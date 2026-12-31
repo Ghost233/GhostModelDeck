@@ -8,7 +8,13 @@ import 'monitor_instruments.dart';
 
 String _ms(double? v) =>
     v == null ? '—' : '${v.toStringAsFixed(v == v.roundToDouble() ? 0 : 1)} ms';
-String _percent(double v) => '${(100 * v).round()}%';
+String _percent(double v) {
+  final percent = v * 100;
+  if (percent > 0 && percent < 0.01) return '<0.01%';
+  if (percent > 99.99 && percent < 100) return '>99.99%';
+  return '${percent.toStringAsFixed(percent == percent.roundToDouble() ? 0 : 2)}%';
+}
+
 Color _color(BuildContext context, OmniFrameKind kind) {
   final dark = Theme.of(context).brightness == Brightness.dark;
   return switch (kind) {
@@ -33,10 +39,11 @@ class OmniActivity extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final live = data.live;
-    final idle = data.idleCleared || live?.sessions == 0;
-    final frames = idle ? const <OmniFrameMetric>[] : data.frames;
+    final frames = data.frames;
     final last = frames.lastOrNull;
-    final session = idle ? null : data.session;
+    final ended = data.sessionEnded && last != null;
+    final idle = ended || (live?.sessions == 0 && last == null);
+    final session = data.session;
     final stalled = live?.isStalled == true;
     final phase = last?.kind ?? OmniFrameKind.unknown;
     final tone = stalled ? colors.error : _color(context, phase);
@@ -69,9 +76,15 @@ class OmniActivity extends StatelessWidget {
         context,
         '听说状态',
         stalled ? Icons.warning_amber_rounded : icon,
-        stalled ? '已卡顿' : state,
+        ended
+            ? '会话已结束'
+            : stalled
+            ? '已卡顿'
+            : state,
         tone,
-        stalled
+        ended
+            ? '上次会话 · ${last.kind.label}'
+            : stalled
             ? '等待 ${_ms(live?.oldestStallMs)}'
             : idle
             ? '等待连接'
@@ -103,16 +116,35 @@ class OmniActivity extends StatelessWidget {
         Icons.memory_rounded,
         ratio == null ? '—' : _percent(ratio),
         ratio != null && ratio >= 1 ? colors.error : violet,
-        used == null
-            ? '容量 $capacity Token'
-            : '剩余 ${math.max(0, capacity - used)} Token',
+        used == null ? '容量 $capacity Token' : '$used / $capacity Token',
         level: ratio,
       ),
     ];
+    final profile = last?.profile;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         monitorGrid(cards),
+        if (data.inputTokens > 0 || data.outputTokens > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(
+              spacing: 18,
+              runSpacing: 4,
+              children: [
+                small('累计输入 ${data.inputTokens} Token'),
+                small('累计解码 ${data.outputTokens} Token'),
+                if (profile != null && profile.prefill > 0)
+                  small(
+                    '末帧预填充 ${(1000 * profile.input / profile.prefill).toStringAsFixed(1)} Token/s',
+                  ),
+                if (profile != null && profile.decode > 0)
+                  small(
+                    '末帧解码 ${(1000 * profile.output / profile.decode).toStringAsFixed(1)} Token/s',
+                  ),
+              ],
+            ),
+          ),
         if (data.liveError != null ||
             data.metricsError != null ||
             live?.stallCheckOff == true)
@@ -433,6 +465,30 @@ class _HistoryState extends State<_History> {
                           ),
                       ],
                     ),
+                    if (frame.profile case final p?)
+                      Wrap(
+                        spacing: 14,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            '输入 ${p.input} · 解码 ${p.output} Token',
+                            style: axis,
+                          ),
+                          if (p.audioTokens != null)
+                            Text('音频 ${p.audioTokens} Token', style: axis),
+                          if (p.imageTokens != null && p.imageTokens! > 0)
+                            Text('缩略图 ${p.imageTokens} Token', style: axis),
+                          if (p.vision != null)
+                            Text('视觉编码 ${_ms(p.vision)}', style: axis),
+                          if (p.audio != null)
+                            Text('音频编码 ${_ms(p.audio)}', style: axis),
+                          if (p.probability != null)
+                            Text(
+                              '说话概率 ${_percent(p.probability!)}',
+                              style: axis,
+                            ),
+                        ],
+                      ),
                     const SizedBox(height: 7),
                     Wrap(
                       spacing: 18,
@@ -445,7 +501,7 @@ class _HistoryState extends State<_History> {
                             _color(context, OmniFrameKind.listen),
                           ),
                           (
-                            '生成',
+                            frame.profile == null ? '生成' : '解码',
                             frame.generateMs,
                             _color(context, OmniFrameKind.speak),
                           ),

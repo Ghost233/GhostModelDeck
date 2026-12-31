@@ -92,7 +92,7 @@ class OmniMonitorPanel extends StatelessWidget {
               _section(
                 context,
                 keyName: 'omni-frames',
-                title: '实时逐帧监控（metrics.csv）',
+                title: '逐帧性能',
                 subtitle: '显示最近完成的帧，耗时单位为毫秒。',
                 children: _frameChildren(context),
               ),
@@ -106,7 +106,7 @@ class OmniMonitorPanel extends StatelessWidget {
               _section(
                 context,
                 keyName: 'omni-endpoints',
-                title: 'WS /backend 地址与可用端点',
+                title: '连接地址',
                 children: _endpointChildren(context),
               ),
               _section(
@@ -321,24 +321,7 @@ class OmniMonitorPanel extends StatelessWidget {
         ),
       );
     }
-    children.add(const SizedBox(height: 4));
-    children.add(
-      Text(
-        '原生端点：${omni.nativeEndpoints.join(' · ')}',
-        key: const Key('omni-native-endpoints'),
-        style: theme.textTheme.bodySmall,
-      ),
-    );
-    children.add(const SizedBox(height: 2));
-    children.add(
-      Text(
-        '不支持普通 OpenAI 端点：${omni.unsupportedEndpoints.join('、')}',
-        key: const Key('omni-unsupported-endpoints'),
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.error,
-        ),
-      ),
-    );
+
     return children;
   }
 
@@ -405,8 +388,7 @@ class OmniMonitorPanel extends StatelessWidget {
   List<Widget> _frameChildren(BuildContext context) {
     final theme = Theme.of(context);
     final frames = omni.frames;
-    final idle =
-        omni.idleCleared || (omni.live?.sessions == 0 && frames.isEmpty);
+    final idle = frames.isEmpty && omni.live?.sessions == 0;
     final children = <Widget>[];
     if (omni.metricsSessionDir != null) {
       children.add(
@@ -422,7 +404,7 @@ class OmniMonitorPanel extends StatelessWidget {
     if (idle) {
       children.add(
         Text(
-          '空闲，已清除旧帧',
+          '等待新会话',
           key: const Key('omni-frames-idle'),
           style: theme.textTheme.bodySmall?.copyWith(
             fontWeight: FontWeight.w600,

@@ -169,7 +169,7 @@ class OmniRelay {
     final event = _decode(message);
     if (event == null) return;
     _emit({
-      for (final key in ['type', 'session_id', 'mode', 'metrics'])
+      for (final key in ['type', 'session_id', 'mode', 'kind', 'response_id', 'metrics'])
         if (event.containsKey(key)) key: event[key],
     });
   }
