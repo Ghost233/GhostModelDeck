@@ -538,24 +538,36 @@ class _Running {
   static final _textPreparationLine = RegExp(
     r'^ghost-ane-embed: gemma gguf text preparation: bucket_tokens=(\d+) step=(\d+)/(\d+)$',
   );
-  static final _primarySpecialization = RegExp(
-    r'^ghost-ane-embed: coreai prepare: specializing bucket=64 bytes=[1-9]\d*$',
+  static final _specialization = RegExp(
+    r'^ghost-ane-embed: coreai prepare: specializing bucket=([1-9]\d*) bytes=[1-9]\d*$',
   );
-  bool _specializingPrimary = false;
+  static final _specialized = RegExp(
+    r'^ghost-ane-embed: coreai ready: bucket=([1-9]\d*) state=cached bytes=\d+ compile_ms=\d+$',
+  );
+  int? _lastSpecializedBucket;
+  bool specializing = false;
   ({int tokens, int step, int total})? _textPreparation;
   String? get textPreparationProgress {
     final progress = _textPreparation;
     if (progress == null) {
-      return _specializingPrimary ? 'Core AI 设备编译 · 64 tokens' : null;
+      return specializing ? 'Core AI 设备编译 · 64 tokens' : null;
     }
-    return '准备模型 ${progress.step}/${progress.total} · ${progress.tokens} tokens';
+    final phase = specializing ? 'Core AI 设备编译' : '准备模型';
+    return '$phase ${progress.step}/${progress.total} · ${progress.tokens} tokens';
   }
 
   bool observeTextPreparation(String line) {
-    if (_textPreparation == null &&
-        !_specializingPrimary &&
-        _primarySpecialization.hasMatch(line)) {
-      _specializingPrimary = true;
+    // Only one transition per bucket may reset the stall timer.
+    final current = _textPreparation?.tokens ?? 64;
+    if (specializing &&
+        _specialized.firstMatch(line)?[1] == current.toString()) {
+      specializing = false;
+      return true;
+    }
+    if (_lastSpecializedBucket != current &&
+        _specialization.firstMatch(line)?[1] == current.toString()) {
+      _lastSpecializedBucket = current;
+      specializing = true;
       return true;
     }
     final match = _textPreparationLine.firstMatch(line);
@@ -573,6 +585,7 @@ class _Running {
         (previous != null && total != previous.total)) {
       return false;
     }
+    specializing = false;
     _textPreparation = (tokens: tokens, step: step, total: total);
     return true;
   }

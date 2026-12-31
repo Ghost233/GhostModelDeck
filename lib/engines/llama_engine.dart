@@ -48,6 +48,7 @@ class LlamaEngine
     ModelUseRegistry? useRegistry,
     this.loadTimeout = const Duration(seconds: 120),
     this.textPreparationTimeout = const Duration(minutes: 10),
+    this.specializationTimeout = const Duration(minutes: 30),
     this.linkedInstallation,
     Map<String, Object?>? sourceBuild,
     String? installationId,
@@ -140,6 +141,7 @@ class LlamaEngine
   final ModelUseRegistry useRegistry;
   final Duration loadTimeout;
   final Duration textPreparationTimeout;
+  final Duration specializationTimeout;
   LinkedLlamaInstallation? linkedInstallation;
   final String? installationId;
   final Map<String, Object?>? sourceBuild;
@@ -662,10 +664,14 @@ class LlamaEngine
           );
           checkStartup();
           healthy = false;
-          while (watch.elapsed <
-                  (owned.textPreparationProgress == null
-                      ? loadTimeout
-                      : textPreparationTimeout) &&
+          Duration phaseTimeout() {
+            if (owned.specializing) return specializationTimeout;
+            return owned.textPreparationProgress == null
+                ? loadTimeout
+                : textPreparationTimeout;
+          }
+
+          while (watch.elapsed < phaseTimeout() &&
               !startupCancellation.isCancelled &&
               owned.exitCode == null &&
               !_shuttingDown &&
@@ -706,6 +712,15 @@ class LlamaEngine
         }
         checkStartup();
         if (!healthy || owned.exitCode != null) {
+          if (!healthy &&
+              owned.exitCode == null &&
+              owned.specializing &&
+              !owned.stopping &&
+              !_shuttingDown) {
+            throw LlamaEngineException(
+              '${owned.textPreparationProgress} 等待超时（${specializationTimeout.inMinutes} 分钟）。请在「Core AI 缓存」中准备缺失档位后重试。',
+            );
+          }
           throw LlamaEngineException(
             '引擎未完成冷加载${owned.log.isEmpty ? '' : ': ${_failureReason(owned.log)}'}',
           );

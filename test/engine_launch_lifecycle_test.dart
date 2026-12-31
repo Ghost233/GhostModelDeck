@@ -27,6 +27,9 @@ void main() {
   for (final preparation in [
     'completed',
     'coreai',
+    'long-specialization',
+    'wrong-bucket',
+    'compile-stalled',
     'cancelled',
     'stalled',
     'unreported',
@@ -37,12 +40,20 @@ void main() {
         final fixture = await _LifecycleFixture.create(embedding: true);
         addTearDown(fixture.close);
         final coreAI = preparation == 'coreai';
-        final completes = preparation == 'completed' || coreAI;
+        final longCompile = preparation == 'long-specialization';
+        final completes = preparation == 'completed' || coreAI || longCompile;
         fixture.io
           ..version = 'ghost-ane-embed 0.1.0'
-          ..healthDelay = Duration(milliseconds: completes ? 450 : 2000)
+          ..healthDelay = Duration(
+            milliseconds: completes || preparation == 'wrong-bucket'
+                ? 500
+                : 2000,
+          )
           ..startupLog = switch (preparation) {
             'unreported' => '',
+            'long-specialization' || 'compile-stalled' || 'wrong-bucket' =>
+              'ghost-ane-embed: gemma gguf text preparation: bucket_tokens=8192 step=1/1\n'
+                  'ghost-ane-embed: coreai prepare: specializing bucket=${preparation == 'wrong-bucket' ? 6144 : 8192} bytes=299264616\n',
             'coreai' => 'ghost-ane-embed: coreai prepare: specializing bucket=64 bytes=274099945\n',
             _ => 'ghost-ane-embed: gemma gguf text preparation: bucket_tokens=8192 step=1/1\n',
           };
@@ -55,8 +66,16 @@ void main() {
             fixture.io,
           ),
           loadTimeout: const Duration(milliseconds: 200),
+          specializationTimeout: Duration(
+            milliseconds: preparation == 'compile-stalled' ? 350 : 1000,
+          ),
           textPreparationTimeout: Duration(
-            milliseconds: preparation == 'stalled' ? 300 : 1000,
+            milliseconds:
+                preparation == 'stalled' ||
+                    longCompile ||
+                    preparation == 'wrong-bucket'
+                ? 300
+                : 1000,
           ),
         );
         addTearDown(() async {
@@ -94,7 +113,15 @@ void main() {
         } else {
           await expectLater(
             engine.start(fixture.asset.id),
-            throwsA(isA<LlamaEngineException>()),
+            throwsA(
+              preparation == 'compile-stalled'
+                  ? isA<LlamaEngineException>().having(
+                      (e) => e.message,
+                      'reason',
+                      contains('8192 tokens 等待超时'),
+                    )
+                  : isA<LlamaEngineException>(),
+            ),
           );
           expect(engine.runtimeInstances.single.hasLiveProcess, isFalse);
         }
