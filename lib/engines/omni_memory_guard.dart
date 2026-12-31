@@ -11,7 +11,12 @@ final _usage = DynamicLibrary.process()
       int Function(int, int, Pointer<Uint64>)
     >('proc_pid_rusage');
 
-/// A sampling guard, not an OS allocation limit. Leave headroom for Metal bursts.
+final _errno = DynamicLibrary.process()
+    .lookupFunction<Pointer<Int32> Function(), Pointer<Int32> Function()>(
+      '__error',
+    );
+
+/// Sampling leaves headroom for Metal bursts but cannot bound allocations.
 class OmniMemoryGuard {
   OmniMemoryGuard(this.pid, this.onStop);
   final int pid;
@@ -19,6 +24,7 @@ class OmniMemoryGuard {
   static const stopBytes = 4000000000;
   int peakFootprint = 0;
   int peakRss = 0;
+  int? _started;
   Timer? _timer;
   Pointer<Uint64>? _buffer;
 
@@ -32,9 +38,18 @@ class OmniMemoryGuard {
   void _sample() {
     final p = _buffer;
     if (p == null) return;
+    final error = _errno();
     final ok = _usage(pid, 4, p) == 0;
+    // ESRCH or a different ri_proc_start_abstime means this child exited.
+    // Leave its diagnosis to exitCode and never signal the replacement.
+    if ((!ok && error.value == 3) ||
+        (ok && _started != null && p[10] != _started)) {
+      close();
+      return;
+    }
     // ri_resident_size, ri_phys_footprint and ri_lifetime_max_phys_footprint.
     if (ok) {
+      _started ??= p[10];
       if (p[8] > peakRss) peakRss = p[8];
       if (p[9] > peakFootprint) peakFootprint = p[9];
       if (p[30] > peakFootprint) peakFootprint = p[30];

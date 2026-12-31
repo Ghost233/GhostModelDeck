@@ -173,6 +173,9 @@ class OmniLaunchOptions {
   static bool streamExperts(Map<String, String> values, bool? hasLesLayout) {
     return switch (values['--omni-weight-loading']) {
       'mmap' => false,
+      'les' when hasLesLayout == false => throw const FormatException(
+        '主模型未声明 les.moe.layout，无法启用 LES 按需加载。',
+      ),
       'les' => true,
       'auto' || null || '' => hasLesLayout ?? true,
       _ => throw const FormatException('无法识别 Omni 权重加载方式'),

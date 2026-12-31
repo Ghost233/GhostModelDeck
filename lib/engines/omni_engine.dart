@@ -577,7 +577,7 @@ class OmniEngine
       _processes[id] = process;
       _publish();
 
-      final guarded = configuration.formValues['--omni-memory-guard'] == 'true';
+      final guarded = configuration.formValues['--omni-memory-guard'] != 'false';
       final child = io is EnvironmentEngineProcessIO
           ? await (io as EnvironmentEngineProcessIO).startWithEnvironment(
               linkedInstallation.path,
@@ -612,7 +612,7 @@ class OmniEngine
         final owned = process;
         owned.memoryGuard = OmniMemoryGuard(child.pid, (message) {
           if (exited.isCompleted || owned.stopping) return;
-          owned.error = message;
+          owned.error ??= message;
           child.kill(ProcessSignal.sigkill);
           unawaited(_stopProcess(owned, markFailed: true));
         })..start();

@@ -274,8 +274,10 @@ class EngineLaunchConfiguration {
     final rules =
         recognition ?? EngineParameterRecognition.builtIn(family: family);
     final formValues = {...this.formValues};
-    if (family == EngineFamily.llamaCppOmni) {
-      final les = OmniLaunchOptions.streamExperts(formValues, hasLesLayout);
+    final isOmni = family == EngineFamily.llamaCppOmni;
+    final les =
+        isOmni && OmniLaunchOptions.streamExperts(formValues, hasLesLayout);
+    if (isOmni) {
       formValues.remove('--omni-weight-loading');
       formValues.remove('--omni-memory-guard');
       for (final name in ['--moe-slot-bank', '--moe-decode-window']) {
@@ -474,8 +476,8 @@ class EngineLaunchConfiguration {
         name = '--chat-template-file';
       }
       var controlled = controlledName(name);
-      if (family == EngineFamily.llamaCppOmni &&
-          this.formValues['--omni-weight-loading'] == 'mmap' &&
+      if (isOmni &&
+          !les &&
           const {
             '--moe-slot-bank',
             '--moe-decode-window',

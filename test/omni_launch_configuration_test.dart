@@ -193,6 +193,9 @@ void main() {
           expect(guard.peakFootprint, greaterThan(0));
           guard.close();
           guard.close();
+          final gone = OmniMemoryGuard(2147483647, (reason) => fail(reason));
+          gone.start();
+          gone.close();
         }
       },
     );
@@ -247,6 +250,17 @@ void main() {
                 '--omni-duplex-mode': '$duplex',
               },
             );
+            if (mode == 'les' && !packed) {
+              expect(
+                () => config.command(
+                  executable: 'llama-omni-server',
+                  modelPath: '/renamed.gguf',
+                  hasLesLayout: packed,
+                ),
+                throwsFormatException,
+              );
+              continue;
+            }
             final cmd = config.command(
               executable: 'llama-omni-server',
               modelPath: '/renamed.gguf',
