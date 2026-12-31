@@ -421,11 +421,20 @@ class _AneCacheDialogState extends State<AneCacheDialog> {
                   const SizedBox(height: 12),
                   AnePreparationProgress(
                     key: ValueKey(state.activeAction),
+                    progress: _controller.preparation,
+                    detailed: true,
                     phase: '正在${state.activeAction?.label ?? '查询'}…',
                   ),
                 ],
                 if (snapshot != null && snapshot.supported) ...[
                   const SizedBox(height: 12),
+                  if (!busy &&
+                      state.error == null &&
+                      !state.cancelled &&
+                      snapshot.allPrepared)
+                    const Text('100% · 缓存准备完成'),
+                  if (_controller.preparation != null && busy)
+                    const Text('操作前的缓存快照'),
                   Text(
                     '已核实占用：${_summaryBytes(snapshot)} · 档位：${snapshot.buckets.length}'
                     '（已缓存 ${snapshot.countOf(AneCacheBucketState.cached)}'

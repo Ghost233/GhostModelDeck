@@ -779,6 +779,7 @@ class _InstancesPageState extends State<InstancesPage> {
                   key: ValueKey((run.id, run.generation)),
                   name: definition.name,
                   startedAt: start,
+                  progress: run.aneProgress,
                   phase: run.startupProgress ?? '正在加载模型…',
                 ),
       ];

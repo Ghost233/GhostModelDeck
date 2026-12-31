@@ -252,6 +252,8 @@ class _InstanceMonitorState extends State<_InstanceMonitor> {
             if (target.run?.preparationStartedAt case final start?)
               AnePreparationProgress(
                 startedAt: start,
+                progress: target.run?.aneProgress,
+                detailed: true,
                 phase: target.run?.startupProgress ?? '正在加载模型…',
               ),
           ],

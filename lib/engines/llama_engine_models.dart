@@ -517,6 +517,7 @@ class _Running {
     this.startupCancellation,
     List<String> apiKeys, {
     required this.resolvedModelPath,
+    this.aneProgress,
   }) : apiKeys = List.unmodifiable(apiKeys);
   final List<String> apiKeys;
   final String resolvedModelPath;
@@ -539,37 +540,22 @@ class _Running {
   static final _textPreparationLine = RegExp(
     r'^ghost-ane-embed: gemma gguf text preparation: bucket_tokens=(\d+) step=(\d+)/(\d+)$',
   );
-  static final _specialization = RegExp(
-    r'^ghost-ane-embed: coreai prepare: specializing bucket=([1-9]\d*) bytes=[1-9]\d*$',
-  );
-  static final _specialized = RegExp(
-    r'^ghost-ane-embed: coreai ready: bucket=([1-9]\d*) state=cached bytes=\d+ compile_ms=\d+$',
-  );
-  int? _lastSpecializedBucket;
-  bool specializing = false;
+  final AneProgress? aneProgress;
   ({int tokens, int step, int total})? _textPreparation;
   String? get textPreparationProgress {
     final progress = _textPreparation;
-    if (progress == null) {
-      return specializing ? 'Core AI 设备编译 · 64 tokens' : null;
-    }
-    final phase = specializing ? 'Core AI 设备编译' : '准备模型';
+    if (progress == null) return aneProgress?.phase;
+    final phase = aneProgress?.current == progress.tokens
+        ? aneProgress!.stage
+        : '准备模型';
     return '$phase · 第 ${progress.step + 1}/${progress.total + 1} 档 · ${progress.tokens} tokens';
   }
 
   bool observeTextPreparation(String line) {
-    // Native step numbers count only the buckets after the primary graph.
-    final current = _textPreparation?.tokens ?? 64;
-    if (specializing &&
-        _specialized.firstMatch(line)?[1] == current.toString()) {
-      specializing = false;
-      return true;
-    }
-    if (_lastSpecializedBucket != current &&
-        _specialization.firstMatch(line)?[1] == current.toString()) {
-      _lastSpecializedBucket = current;
-      specializing = true;
-      return true;
+    if (line.startsWith('ghost-ane-embed: coreai ')) {
+      final token = RegExp(r' bucket=(\d+)').firstMatch(line)?[1];
+      if (token != (_textPreparation?.tokens ?? 64).toString()) return false;
+      return aneProgress?.observe(line, DateTime.now()) ?? false;
     }
     final match = _textPreparationLine.firstMatch(line);
     if (match == null) return false;
@@ -586,7 +572,6 @@ class _Running {
         (previous != null && total != previous.total)) {
       return false;
     }
-    specializing = false;
     _textPreparation = (tokens: tokens, step: step, total: total);
     return true;
   }

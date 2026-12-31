@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../gateway/jev_debug.dart';
 import '../storage/model_library.dart';
 import 'engine_catalog.dart';
+import 'ane_progress.dart';
 import 'engine_runtime.dart';
 import 'launch_instances.dart';
 import 'llama_engine.dart';
@@ -112,6 +113,15 @@ class AneCacheSnapshot {
 
   int countOf(AneCacheBucketState state) =>
       buckets.where((b) => b.state == state).length;
+
+  bool get allPrepared =>
+      supported &&
+      (action == AneCacheAction.prepare || action == AneCacheAction.rebuild) &&
+      AneProgress.bucketsFor(ctxSize).every(
+        (n) => buckets.any(
+          (b) => b.tokens == n && b.state == AneCacheBucketState.cached,
+        ),
+      );
 
   bool get hasMissingOrInvalid => buckets.any(
     (b) =>
@@ -723,6 +733,7 @@ class AneCacheController extends ChangeNotifier {
   bool get isModelRunning => hasLiveInstances?.call() ?? false;
   int get otherReferenceCount => referencingInstanceCount?.call() ?? 0;
 
+  AneProgress? preparation;
   AneCacheCancellationToken? _activeToken;
   int _generation = 0;
   bool _disposed = false;
@@ -810,6 +821,20 @@ class AneCacheController extends ChangeNotifier {
     final token = AneCacheCancellationToken();
     _activeToken = token;
     final previousSnapshot = _state.snapshot;
+    final session = preparation =
+        action == AneCacheAction.prepare || action == AneCacheAction.rebuild
+        ? AneProgress(targetCtx, modelPath: modelPath)
+        : null;
+    if (session != null) {
+      for (final bucket
+          in previousSnapshot?.buckets ?? const <AneCacheBucket>[]) {
+        final ms = bucket.compileMs;
+        if (ms != null && ms > 0) {
+          session.weights[bucket.tokens] = ms.toDouble();
+        }
+      }
+      session.begin();
+    }
     final progress = <String>[];
     _emit(
       AneCacheState(
@@ -832,6 +857,7 @@ class AneCacheController extends ChangeNotifier {
         cancellation: token,
         onProgressLine: (line) {
           if (_disposed || generation != _generation) return;
+          session?.observe(line, DateTime.now());
           progress.add(line);
           if (progress.length > 200) progress.removeAt(0);
           _emit(
@@ -902,7 +928,9 @@ class AneCacheController extends ChangeNotifier {
       );
       return null;
     } finally {
+      unawaited(session?.finish());
       if (identical(_activeToken, token)) {
+        preparation = null;
         _activeToken = null;
       }
     }

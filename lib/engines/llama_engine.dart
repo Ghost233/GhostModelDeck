@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'engine_redownload.dart';
+import 'ane_progress.dart';
 
 import 'package:crypto/crypto.dart';
 
@@ -257,6 +258,9 @@ class LlamaEngine
     activeRequests: instance.activeRequests,
     acceptingRequests: instance.acceptingRequests,
     hasLiveProcess: instance.hasLiveProcess,
+    aneProgress: instance.status == LlamaInstanceStatus.starting
+        ? _running[instance.id]?.aneProgress
+        : null,
     preparationStartedAt:
         _isGhostAne &&
             instance.asset.format == 'GGUF' &&
@@ -582,7 +586,26 @@ class LlamaEngine
             startupCancellation,
             apiKeys,
             resolvedModelPath: path,
+            aneProgress: _isGhostAne && asset.format == 'GGUF'
+                ? AneProgress(
+                    selectedConfiguration.contextLengthFor(
+                          recognition: recognition,
+                        ) ??
+                        8192,
+                    cacheDir: selectedConfiguration.argumentValue(
+                      '--cache-dir',
+                      recognition: recognition,
+                    ),
+                    modelPath: path,
+                    digest: files
+                        .where((f) => f.path == selectedPath)
+                        .firstOrNull
+                        ?.sha256,
+                  )
+                : null,
           );
+          // Capture existing manifests before a rebuild invalidates them.
+          if (running.aneProgress?.digest != null) running.aneProgress?.begin();
           _running[alias] = running;
           _instances[alias] = instance;
           _publishInstances();
@@ -704,6 +727,7 @@ class LlamaEngine
           // Port collided with another local process before llama-server bound;
           // reset the exited attempt and retry with a fresh ephemeral port.
           unexpectedStartupExit = false;
+          unawaited(owned.aneProgress?.finish());
           _running.remove(alias);
         }
         checkStartup();
@@ -821,6 +845,7 @@ class LlamaEngine
         }
         throw LlamaEngineException(reason);
       } finally {
+        unawaited(running?.aneProgress?.finish());
         portReservation?.release();
         _pendingStarts.remove(alias);
       }
