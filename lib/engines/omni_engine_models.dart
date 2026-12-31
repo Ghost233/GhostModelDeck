@@ -9,7 +9,7 @@ import 'llama_engine.dart';
 
 /// Verified OpenBMB/llama.cpp-omni defaults and native endpoint definitions.
 abstract final class OmniDefaults {
-  static const int contextSize = 4096;
+  static const int contextSize = 8192;
   static const int moeSlotBank = 256;
   static const int moeDecodeWindow = 8;
   static const int mediaType = 2;
@@ -44,7 +44,7 @@ abstract final class OmniDefaults {
   ];
 
   static Map<String, String> defaultFormValues() => const {
-    '--ctx-size': '4096',
+    '--ctx-size': '8192',
     '--omni-memory-guard': 'true',
     '--omni-weight-loading': 'auto',
     '--moe-slot-bank': '256',

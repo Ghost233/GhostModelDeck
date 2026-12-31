@@ -13,6 +13,7 @@ import 'engine_parameter_recognition.dart';
 import '../storage/model_library.dart';
 import 'omlx_engine.dart';
 import 'omni_engine.dart';
+import 'omni_encoders.dart';
 import 'omni_engine_models.dart';
 import '../storage/model_use_registry.dart';
 import 'splash_engine.dart';
@@ -297,6 +298,14 @@ class EngineCatalog {
       ? officialId
       : id;
   final EngineSourceBuilder? sourceBuilder;
+  late final omniEncoders = {
+    for (final kind in OmniEncoder.values)
+      kind: OmniEncoderDownload(
+        Directory('${registryFile.parent.path}/omni-encoders/5_5'),
+        kind,
+        _publishDownload,
+      ),
+  };
   Iterable<EngineRuntime> get runtimes => {
     ..._providers,
     ..._omni.values,
@@ -1165,6 +1174,7 @@ class EngineCatalog {
       io: io,
       sourceBuild: sourceBuild,
       runtimeRoot: Directory('${registryFile.parent.path}/omni-runtime/$id'),
+      encoders: omniEncoders,
     );
     provider.engineLogs.files = logFiles;
     if (!runtimeEnabled) _holdRuntime(provider);
@@ -2811,6 +2821,7 @@ class EngineCatalog {
   Future<void> _drainAndStop() async {
     final errors = <Object>[];
     try {
+      await Future.wait(omniEncoders.values.map((e) => e.close()));
       await sourceBuilder?.close();
     } catch (error) {
       errors.add(error);
@@ -2864,6 +2875,9 @@ class EngineCatalog {
   }
 
   void close() {
+    for (final encoder in omniEncoders.values) {
+      unawaited(encoder.close());
+    }
     unawaited(_sourceSubscription?.cancel());
     for (final subscription in _splashSubscriptionsById.values) {
       unawaited(subscription.cancel());

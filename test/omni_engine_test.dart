@@ -158,7 +158,7 @@ void main() {
           formValues: OmniDefaults.defaultFormValues(),
         ),
       );
-      expect(options.contextSize, 4096);
+      expect(options.contextSize, 8192);
       expect(options.moeSlotBank, 256);
       expect(options.moeDecodeWindow, 8);
       expect(options.mediaType, 2);
@@ -179,7 +179,7 @@ void main() {
         '--port',
         '12345',
         '-c',
-        '4096',
+        '8192',
         '--moe-slot-bank',
         '256',
         '--moe-decode-window',

@@ -1128,8 +1128,8 @@ class EngineParameterDefinitions {
       '上下文长度',
       'context',
       ParameterKind.integer,
-      initial: '4096',
-      help: '默认 4096，缩短上下文可以减少 KV 缓存。',
+      initial: '8192',
+      help: '默认 8192，缩短上下文可以减少 KV 缓存。',
     ),
     EngineParameterDefinition(
       '--omni-weight-loading',
@@ -1154,7 +1154,7 @@ class EngineParameterDefinitions {
       'runtime',
       ParameterKind.integer,
       initial: '256',
-      help: '启动参数；默认 256。',
+      help: '跨层共享 256 个槽位。减小可降低内存占用，但会增加预填充读取量。',
     ),
     EngineParameterDefinition(
       '--moe-decode-window',

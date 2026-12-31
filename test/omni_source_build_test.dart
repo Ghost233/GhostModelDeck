@@ -404,6 +404,9 @@ void main() {
     expect(find.text('引擎家族：llama.cpp-omni'), findsOneWidget);
     expect(find.text('构建目标：llama-omni-server'), findsOneWidget);
     expect(find.byKey(const Key('engine-source-systemone')), findsNothing);
+    expect(find.byKey(const ValueKey('omni-vision-download')), findsOneWidget);
+    expect(find.byKey(const ValueKey('omni-audio-download')), findsOneWidget);
+    expect(find.text('构建并补齐组件'), findsOneWidget);
     String field(String id) =>
         tester.widget<TextFormField>(find.byKey(Key(id))).controller!.text;
     final preset = EngineCatalog.omniSourceRequest;

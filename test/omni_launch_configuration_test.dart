@@ -71,7 +71,7 @@ void main() {
             definitions.singleWhere((definition) => definition.name == name);
 
         final ctx = field('--ctx-size');
-        expect(ctx.initial, '4096');
+        expect(ctx.initial, '8192');
         expect(ctx.group, 'context');
         expect(ctx.kind, ParameterKind.integer);
 
@@ -313,7 +313,7 @@ void main() {
         family: EngineFamily.llamaCppOmni,
       );
       expect(configuration.formValues, OmniDefaults.defaultFormValues());
-      expect(configuration.contextLengthFor(), 4096);
+      expect(configuration.contextLengthFor(), 8192);
       expect(configuration.inferenceConcurrency, 1);
 
       final shortFlag = EngineLaunchConfiguration(
@@ -376,7 +376,7 @@ void main() {
           '--port',
           '18080',
           '--ctx-size',
-          '4096',
+          '8192',
           '--moe-slot-bank',
           '256',
           '--moe-decode-window',
